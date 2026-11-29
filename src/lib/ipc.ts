@@ -1,0 +1,87 @@
+import { invoke, isTauri, type Channel } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ProviderPreset, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SidebarTotals } from "./types";
+import type { AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, Outgoing, Rule, RuleResult, Signature } from "./types";
+import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationUpdate } from "./types";
+
+interface Commands {
+  get_bootstrap: { args: undefined; result: Bootstrap };
+  save_preferences: { args: { preferences: Preferences }; result: void };
+  get_email_ai_settings: { args: undefined; result: EmailAiSettings };
+  save_email_ai_provider: { args: { draft: EmailAiProviderDraft }; result: EmailAiSettings };
+  delete_email_ai_provider: { args: { id: string }; result: EmailAiSettings };
+  select_email_ai_model: { args: { selection: EmailAiModelSelection | null }; result: EmailAiSettings };
+  select_email_ai_features: { args: { selection: EmailAiFeatures }; result: EmailAiSettings };
+  retry_email_ai_cleanup: { args: undefined; result: EmailAiSettings };
+  test_email_ai_connection: { args: { draft: EmailAiProviderDraft; model: string }; result: EmailAiConnectionTest };
+  run_email_ai: { args: { messageId: string; action: EmailAiAction; configurationVersion: string; onBatch?: Channel<EmailTranslationUpdate> }; result: EmailAiResult };
+  test_desktop_notification: { args: undefined; result: boolean };
+  search_messages: { args: { request: SearchRequest }; result: SearchPage };
+  rebuild_search: { args: undefined; result: void };
+  list_accounts: { args: undefined; result: Account[] };
+  provider_presets: { args: undefined; result: ProviderPreset[] };
+  test_account: { args: { id?: string; settings: AccountSettings; password?: string }; result: void };
+  save_account: { args: { id?: string; settings: AccountSettings; password?: string }; result: Account };
+  authorize_account: { args: { id?: string; settings: AccountSettings; clientSecret?: string }; result: Account };
+  delete_account: { args: { id: string }; result: void };
+  get_account_avatar: { args: { id: string }; result: AccountAvatar | null };
+  upload_account_avatar: { args: { id: string; path: string }; result: AccountAvatar | null };
+  refresh_account_avatar: { args: { id: string }; result: AccountAvatar | null };
+  reset_account_avatar: { args: { id: string }; result: AccountAvatar | null };
+  get_folders: { args: undefined; result: FolderList };
+  change_folder: { args: { accountId: string; action: FolderAction }; result: void };
+  get_sidebar_totals: { args: undefined; result: SidebarTotals };
+  list_messages: { args: { request: MailListRequest }; result: MessageSummary[] };
+  list_message_groups: { args: { request: MailListRequest }; result: GroupedMessage[] };
+  list_selectable_messages: { args: { scope: SelectionScope }; result: SelectableMessage[] };
+  get_inbox_counts: { args: { folderId?: string }; result: InboxCounts };
+  search_rows: { args: { request: SearchRequest }; result: SearchRows };
+  sync_mailboxes: { args: { accountId?: string }; result: void };
+  mutate_messages: { args: { ids: string[]; action: Mutation; folderId?: string }; result: void };
+  read_message: { args: { id: string; loadImages: boolean }; result: ReadingMessage };
+  trust_sender: { args: { id: string }; result: void };
+  export_message: { args: { id: string }; result: boolean };
+  list_signatures: { args: { accountId?: string }; result: Signature[] };
+  save_signature: { args: { signature: Signature }; result: Signature };
+  delete_signature: { args: { id: string }; result: void };
+  list_drafts: { args: { accountId?: string }; result: Draft[] };
+  save_draft: { args: { draft: Draft; immediate: boolean }; result: void };
+  delete_draft: { args: { id: string }; result: void };
+  list_compose_assets: { args: { composeId: string }; result: ComposeAsset[] };
+  select_compose_assets: { args: { composeId: string; accountId: string; inline: boolean }; result: ComposeAsset[] };
+  remove_compose_asset: { args: { composeId: string; id: string }; result: void };
+  queue_send: { args: { draft: Draft }; result: void };
+  list_outbox: { args: undefined; result: Outgoing[] };
+  retry_outbox: { args: { id: string }; result: void };
+  edit_outbox: { args: { id: string }; result: Draft };
+  list_attachments: { args: { request: AttachmentQuery }; result: AttachmentEntry[] };
+  preview_attachment: { args: { id: string }; result: AttachmentPreview };
+  save_attachment: { args: { id: string }; result: boolean };
+  open_attachment: { args: { id: string }; result: void };
+  list_rules: { args: undefined; result: Rule[] };
+  save_rule: { args: { rule: Rule }; result: Rule };
+  delete_rule: { args: { id: string }; result: void };
+  reorder_rules: { args: { ids: string[] }; result: void };
+  run_rules: { args: { folderId: string }; result: RuleResult };
+}
+
+export class CommandError extends Error {
+  readonly code: string;
+  readonly retryable: boolean;
+  constructor(error: IpcError) { super(error.message); this.code = error.code; this.retryable = error.retryable; }
+}
+
+export const native = isTauri();
+export async function command<K extends keyof Commands>(name: K, ...parameters: Commands[K]["args"] extends undefined ? [] : [Commands[K]["args"]]): Promise<Commands[K]["result"]> {
+  if (!native) throw new CommandError({ code: "internal", message: "请在桌面应用中使用此功能", retryable: false });
+  try { return await invoke(name, parameters[0] as Record<string, unknown> | undefined); }
+  catch (error) {
+    if (typeof error === "object" && error && "message" in error) throw new CommandError(error as IpcError);
+    throw new CommandError({ code: "internal", message: String(error), retryable: false });
+  }
+}
+
+export async function onCoreEvent(handler: (event: CoreEvent) => void) {
+  if (!native) return () => {};
+  return listen<CoreEvent>("pipit:event", (event) => handler(event.payload));
+}

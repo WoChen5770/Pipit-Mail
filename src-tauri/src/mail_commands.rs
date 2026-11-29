@@ -1,0 +1,263 @@
+use crate::AppState;
+use pipit_core::{
+    error::IpcError,
+    mailbox::{
+        self, FolderList, GroupedMessage, InboxCounts, MailListRequest, MailListScope,
+        MessageSummary, SelectableMessage, SidebarTotals,
+    },
+    reader::ReadingMessage,
+    search::SearchRequest,
+    sync::{FolderAction, Mutation},
+    CoreError,
+};
+use serde::{Deserialize, Serialize};
+use tauri::{http, AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+#[tauri::command]
+pub fn get_folders(state: State<'_, AppState>) -> Result<FolderList, IpcError> {
+    Ok(mailbox::folders(&state.database)?)
+}
+
+#[tauri::command]
+pub async fn change_folder(
+    state: State<'_, AppState>,
+    account_id: String,
+    action: FolderAction,
+) -> Result<(), IpcError> {
+    Ok(state.mail.change_folder(&account_id, action).await?)
+}
+
+#[tauri::command]
+pub async fn get_sidebar_totals(state: State<'_, AppState>) -> Result<SidebarTotals, IpcError> {
+    Ok(mailbox::sidebar_totals(&state.database)?)
+}
+
+#[tauri::command]
+pub fn list_messages(
+    state: State<'_, AppState>,
+    request: MailListRequest,
+) -> Result<Vec<MessageSummary>, IpcError> {
+    Ok(mailbox::messages(&state.database, &request)?)
+}
+
+#[tauri::command]
+pub async fn list_message_groups(
+    state: State<'_, AppState>,
+    request: MailListRequest,
+) -> Result<Vec<GroupedMessage>, IpcError> {
+    Ok(mailbox::message_groups(&state.database, &request)?)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SelectionScope {
+    Mailbox(MailListScope),
+    Search(SearchRequest),
+}
+
+#[tauri::command]
+pub async fn list_selectable_messages(
+    state: State<'_, AppState>,
+    scope: SelectionScope,
+) -> Result<Vec<SelectableMessage>, IpcError> {
+    Ok(match scope {
+        SelectionScope::Mailbox(request) => {
+            mailbox::selectable_messages(&state.database, &request)?
+        }
+        SelectionScope::Search(request) => {
+            let ids = state.search.matching_ids(request).await?;
+            mailbox::selectable_search_messages(&state.database, &ids)?
+        }
+    })
+}
+
+#[tauri::command]
+pub fn get_inbox_counts(
+    state: State<'_, AppState>,
+    folder_id: Option<String>,
+) -> Result<InboxCounts, IpcError> {
+    Ok(mailbox::inbox_counts(
+        &state.database,
+        folder_id.as_deref(),
+    )?)
+}
+
+#[derive(Serialize)]
+pub struct SearchRows {
+    messages: Vec<MessageSummary>,
+    snippets: std::collections::HashMap<String, String>,
+    total: usize,
+    rebuilding: bool,
+    indexing_error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn search_rows(
+    state: State<'_, AppState>,
+    request: SearchRequest,
+) -> Result<SearchRows, IpcError> {
+    let page = state.search.query(request).await?;
+    let ids = page
+        .hits
+        .iter()
+        .map(|hit| hit.id.clone())
+        .collect::<Vec<_>>();
+    let messages = mailbox::summaries(&state.database, &ids)?;
+    let snippets = page
+        .hits
+        .into_iter()
+        .map(|hit| (hit.id, hit.snippet))
+        .collect();
+    Ok(SearchRows {
+        messages,
+        snippets,
+        total: page.total,
+        rebuilding: page.rebuilding,
+        indexing_error: page.indexing_error,
+    })
+}
+
+#[tauri::command]
+pub async fn sync_mailboxes(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<(), IpcError> {
+    state.accounts.retry_credential_access();
+    state.mail.wake(account_id.as_deref()).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn mutate_messages(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    action: Mutation,
+    folder_id: Option<String>,
+) -> Result<(), IpcError> {
+    Ok(state
+        .mail
+        .mutate(&ids, &action, folder_id.as_deref())
+        .await?)
+}
+
+#[tauri::command]
+pub async fn read_message(
+    state: State<'_, AppState>,
+    id: String,
+    load_images: bool,
+) -> Result<ReadingMessage, IpcError> {
+    let load_images = load_images
+        || state
+            .preferences
+            .lock()
+            .map_err(|_| CoreError::Internal("设置锁不可用".into()))?
+            .load_remote_images;
+    let origin = if cfg!(target_os = "windows") {
+        "http://pipit-cid.localhost"
+    } else {
+        "pipit-cid://localhost"
+    };
+    Ok(state.mail.read_message(&id, load_images, origin).await?)
+}
+
+#[tauri::command]
+pub fn trust_sender(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
+    Ok(state.mail.trust_sender(&id)?)
+}
+
+#[tauri::command]
+pub async fn export_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, IpcError> {
+    let headers = mailbox::headers(&state.database, &id)?;
+    let title = safe_filename(&headers.summary.subject, "message");
+    let Some(destination) = app
+        .dialog()
+        .file()
+        .set_file_name(format!("{title}.eml"))
+        .add_filter("EML", &["eml"])
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let destination = destination
+        .into_path()
+        .map_err(|_| CoreError::InvalidInput("请选择本地文件路径".into()))?;
+    if state.mail.cached_path(&id).is_err() {
+        state.mail.raw_message(&id).await?;
+    }
+    let path = state.mail.cached_path(&id)?;
+    state.mail.blobs.export_eml(&path, &destination)?;
+    Ok(true)
+}
+
+pub fn cid_response(app: &AppHandle, request: http::Request<Vec<u8>>) -> http::Response<Vec<u8>> {
+    let Ok((mime, bytes)) = (|| -> pipit_core::Result<_> {
+        if request.method() != http::Method::GET {
+            return Err(CoreError::NotFound("图片不存在".into()));
+        }
+        let (id, part) = request
+            .uri()
+            .path()
+            .trim_start_matches('/')
+            .split_once('/')
+            .ok_or_else(|| CoreError::NotFound("图片不存在".into()))?;
+        if id == "attachment" {
+            return app.state::<AppState>().mail.preview_cached_attachment(part);
+        }
+        if id == "compose" {
+            return app.state::<AppState>().mail.compose_inline(part);
+        }
+        let part = part
+            .parse::<u32>()
+            .map_err(|_| CoreError::NotFound("图片不存在".into()))?;
+        app.state::<AppState>().mail.cached_inline_image(id, part)
+    })() else {
+        return http::Response::builder()
+            .status(404)
+            .body(Vec::new())
+            .unwrap();
+    };
+    http::Response::builder()
+        .header(http::header::CONTENT_TYPE, mime)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", "default-src 'none'")
+        .header("Cache-Control", "private, max-age=300")
+        .body(bytes)
+        .unwrap_or_else(|_| http::Response::new(Vec::new()))
+}
+
+pub(crate) fn safe_filename(name: &str, fallback: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || ['<', '>', ':', '"', '/', '\\', '|', '?', '*'].contains(&ch) {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .take(100)
+        .collect();
+    let cleaned = cleaned.trim_matches(|ch: char| ch.is_whitespace() || ch == '.');
+    let stem = cleaned
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit())
+    {
+        return format!("_{cleaned}");
+    }
+    if cleaned.is_empty() {
+        fallback.into()
+    } else {
+        cleaned.into()
+    }
+}

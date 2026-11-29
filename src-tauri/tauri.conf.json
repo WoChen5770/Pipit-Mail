@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pipit Mail",
+  "version": "0.1.0",
+  "identifier": "io.pipit.mail",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{ "label": "main", "create": false, "title": "Pipit Mail", "width": 1280, "height": 820, "minWidth": 900, "minHeight": 600, "center": true, "titleBarStyle": "Overlay", "hiddenTitle": true }],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https: pipit-cid: http://pipit-cid.localhost https://pipit-cid.localhost; font-src 'self' data:; connect-src ipc: http://ipc.localhost https://ipc.localhost; frame-src 'self' blob: pipit-cid: http://pipit-cid.localhost https://pipit-cid.localhost; object-src 'none'; base-uri 'self'"
+    }
+  },
+  "bundle": { "active": true, "targets": "all", "category": "Productivity", "shortDescription": "Lightweight local-first desktop mail", "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"] }
+}

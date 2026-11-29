@@ -1,0 +1,131 @@
+export type UiStyle = "warm_editorial" | "quiet_paper" | "floating_island" | "obsidian_precision";
+export type SidebarCountMode = "unread" | "all";
+export interface Preferences {
+  ui_style: UiStyle;
+  show_list_avatars: boolean;
+  sidebar_count_mode: SidebarCountMode;
+  group_matching_messages: boolean;
+  full_sync_interval_minutes: number;
+  fallback_poll_interval_seconds: number;
+  load_remote_images: boolean;
+  close_to_tray: boolean;
+  close_to_tray_hint_shown: boolean;
+  notifications_muted: boolean;
+  gmail_client_id: string;
+  outlook_client_id: string;
+  sidebar_width: number;
+  list_width: number;
+}
+export interface DataPaths { root: string; config: string; database: string; search_index: string; eml: string; attachments: string; avatars: string }
+export interface Bootstrap { version: string; paths: DataPaths; preferences: Preferences }
+export interface IpcError { code: "invalid_input" | "not_found" | "storage" | "authentication" | "network" | "internal"; message: string; retryable: boolean }
+export type EmailAiAction = "translate" | "summarize";
+export type TargetLanguage = "zh_cn" | "zh_tw" | "en" | "ja" | "ko" | "fr" | "de" | "es";
+export interface EmailAiModel { model: string; enabled: boolean }
+export interface EmailAiProvider { id: string; name: string; endpoint: string; models: EmailAiModel[]; has_api_key: boolean }
+export interface EmailAiModelSelection { id: string; model: string }
+export interface EmailAiFeatures { translation_enabled: boolean; summarization_enabled: boolean; target_language: TargetLanguage }
+export interface EmailAiSettings extends EmailAiFeatures { providers: EmailAiProvider[]; translation_version: string; summarization_version: string; cleanup_pending: number }
+export type ModelCredentialUpdate = { mode: "keep" } | { mode: "replace"; key: string } | { mode: "remove" };
+export interface EmailAiProviderDraft extends Omit<EmailAiProvider, "id" | "has_api_key"> { id: string | null; credential: ModelCredentialUpdate }
+export interface EmailAiConnectionTest { model: string; endpoint_host: string }
+export interface EmailBodyTextEdit { index: number; source: string; text: string }
+export interface EmailTranslationUpdate { translated_subject: string | null; body_edits: EmailBodyTextEdit[] }
+export type EmailAiResult = {
+  message_id: string; configuration_version: string; provider_id: string; provider_name: string; model: string; endpoint_host: string;
+} & (
+  | ({ action: "translate" } & EmailTranslationUpdate)
+  | { action: "summarize"; text: string }
+);
+export interface SearchRequest { query: string; account_id?: string; folder_id?: string; unread_only?: boolean; retained_read_ids?: string[]; starred_only?: boolean; offset?: number; limit?: number }
+export interface SearchPage { hits: { id: string; score: number; snippet: string }[]; total: number; rebuilding: boolean; indexing_error: string | null }
+export type Provider = "qq" | "generic" | "gmail" | "outlook";
+export type AuthType = "password" | "oauth2";
+export interface Endpoint { host: string; port: number; tls: "tls" | "starttls" }
+export interface ProviderPreset {
+  provider: Provider;
+  imap: Endpoint;
+  smtp: Endpoint;
+  auth_types: AuthType[];
+  auto_saves_sent: boolean;
+}
+export interface AccountSettings {
+  display_name: string;
+  email: string;
+  username: string;
+  provider: Provider;
+  auth_type: AuthType;
+  imap: Endpoint;
+  smtp: Endpoint;
+  auto_saves_sent: boolean;
+  sync_window_days: number;
+  color: string;
+  enabled: boolean;
+  muted: boolean;
+}
+export interface Account extends AccountSettings { id: string; auth_state: "ready" | "reauth_required" }
+export interface AccountAvatar { account_id: string; source: string; data_url: string; updated_at: number }
+export interface Folder {
+  id: string; account_id: string; name: string; delimiter: string | null; role: string | null;
+  unread_count: number; selectable: boolean;
+}
+export interface FolderList { folders: Folder[]; inbox_unread: number; outbox_count: number }
+export type FolderAction =
+  | { type: "create"; name: string; parent_id?: string }
+  | { type: "rename"; folder_id: string; name: string }
+  | { type: "delete"; folder_id: string };
+export interface SidebarTotals { inbox: number; account_inboxes: Record<string, number>; folders: Record<string, number> }
+export type MailView = "inbox" | "starred" | "drafts" | "sent" | "folder";
+export type MailFilter = "all" | "unread" | "starred";
+export type InboxCounts = Record<MailFilter, number>;
+export interface SenderSubject { sender_address: string; subject: string }
+export interface MessageGroup extends SenderSubject { count: number; unread: number }
+export interface MailListScope { view: MailView; folder_id?: string; filter: MailFilter; retained_read_ids?: string[]; group?: SenderSubject }
+export interface MailListRequest extends MailListScope { offset: number; limit: number }
+export type SelectionScope = ({ type: "mailbox" } & MailListScope) | ({ type: "search" } & SearchRequest);
+export type SelectableMessage = Pick<MessageSummary, "id" | "account_id" | "is_read" | "is_starred"> & { group_key?: SenderSubject };
+export interface MessageSummary {
+  id: string; account_id: string; subject: string; sender_name: string; sender_address: string;
+  date: number; preview: string; is_read: boolean; is_starred: boolean; has_attachments: boolean;
+}
+export type GroupedMessage = MessageSummary & { group?: MessageGroup; group_key?: SenderSubject };
+export interface MailAddress { name: string; address: string }
+export interface MessageHeaders extends MessageSummary { to: MailAddress[]; cc: MailAddress[]; reply_to: MailAddress[]; message_id_header: string | null }
+export interface ReadingMessage {
+  headers: MessageHeaders; html: string; stylesheet: string; text: string; references: string[];
+  remote_images_blocked: boolean; remote_images_allowed: boolean;
+}
+export interface SearchRows { messages: MessageSummary[]; snippets: Record<string, string>; total: number; rebuilding: boolean; indexing_error: string | null }
+export type Mutation = { type: "read" | "star"; value: boolean } | { type: "move"; folder_id: string } | { type: "archive" | "delete" };
+export interface Signature { id: string; account_id: string; name: string; html: string; is_default_new: boolean; is_default_reply: boolean }
+export type ComposeKind = "new" | "reply" | "reply_all" | "forward";
+export interface Draft {
+  id: string; account_id: string; subject: string; to: MailAddress[]; cc: MailAddress[]; bcc: MailAddress[];
+  html: string; asset_ids: string[]; in_reply_to: string | null; references: string[];
+  signature_id: string | null; signature_html: string; kind: ComposeKind; updated_at: number;
+}
+export interface ComposeAsset { id: string; filename: string; mime_type: string; size: number; inline: boolean }
+export interface Outgoing { id: string; account_id: string; draft: Draft; state: string; last_error: string | null; smtp_accepted: boolean }
+export type AttachmentCategory = "all" | "documents" | "images" | "archives" | "other";
+export type AttachmentSort = "newest" | "oldest" | "name" | "size";
+export interface AttachmentQuery { query?: string; account_id?: string; message_id?: string; category?: AttachmentCategory; sort?: AttachmentSort; offset?: number; limit: number }
+export interface AttachmentEntry {
+  id: string; message_id: string; account_id: string; filename: string; mime_type: string; size: number;
+  sender_name: string; sender_address: string; subject: string; date: number; downloaded: boolean;
+}
+export interface AttachmentPreview { mime_type: string; url: string }
+export type RuleField = "account" | "sender" | "recipient" | "subject" | "body" | "has_attachment";
+export interface RuleCondition { field: RuleField; operator: "contains" | "equals"; value: string }
+export type RuleAction = { type: "move"; folder_id: string } | { type: "mark_read" | "star" | "mute_notification" | "delete" };
+export interface Rule { id: string; name: string; enabled: boolean; priority: number; match_mode: "all" | "any"; conditions: RuleCondition[]; actions: RuleAction[] }
+export interface RuleResult { matched: number; skipped: number }
+export type CoreEvent =
+  | { type: "accounts_changed" }
+  | { type: "mail_changed"; account_id: string }
+  | { type: "sync_status"; account_id: string; phase: string; message: string | null }
+  | { type: "attachment_progress"; attachment_id: string; downloaded: number; total: number }
+  | { type: "open_message"; message_id: string }
+  | { type: "unread_changed"; count: number }
+  | { type: "preferences_changed" }
+  | { type: "email_ai_settings_changed" }
+  | { type: "new_mail"; messages: { message_id: string; account_id: string; subject: string; sender: string }[] };

@@ -1,0 +1,27 @@
+pub mod accounts;
+pub mod attachments;
+pub mod avatars;
+pub mod blobs;
+pub mod compose;
+pub mod config;
+pub mod database;
+pub mod email_ai;
+pub mod error;
+pub mod events;
+pub mod mailbox;
+mod oauth;
+pub mod protocol;
+pub mod provider;
+pub mod reader;
+pub mod rules;
+pub mod search;
+pub mod secrets;
+pub mod signatures;
+pub mod sync;
+
+pub use error::{CoreError, Result};
+
+pub const APP_NAME: &str = "Pipit Mail";
+
+#[cfg(test)]
+mod workflow_tests;

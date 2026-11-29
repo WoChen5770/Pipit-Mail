@@ -1,0 +1,248 @@
+mod account_commands;
+mod attachment_commands;
+mod compose_commands;
+mod desktop;
+mod email_ai_commands;
+mod mail_commands;
+mod rule_commands;
+
+use pipit_core::{
+    accounts::Accounts,
+    blobs::BlobStore,
+    config::{DataPaths, Preferences},
+    database::Database,
+    email_ai::EmailAi,
+    error::IpcError,
+    events::{CoreEvent, EVENT_NAME},
+    search::{SearchHandle, SearchPage, SearchRequest},
+    secrets::{OsSecretStore, SecretStore},
+    sync::MailSync,
+};
+use serde::Serialize;
+use tauri::{webview::NewWindowResponse, Emitter, Manager, State, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
+
+struct AppState {
+    paths: DataPaths,
+    database: std::sync::Arc<Database>,
+    search: SearchHandle,
+    accounts: std::sync::Arc<Accounts>,
+    mail: std::sync::Arc<MailSync>,
+    email_ai: std::sync::Mutex<Option<std::sync::Arc<EmailAi>>>,
+    model_secrets: std::sync::Arc<dyn SecretStore>,
+    preferences: std::sync::Mutex<Preferences>,
+    exit: std::sync::atomic::AtomicU8,
+}
+
+impl AppState {
+    fn email_ai(&self) -> Result<std::sync::Arc<EmailAi>, IpcError> {
+        let mut current = self.email_ai.lock().map_err(|_| {
+            IpcError::from(pipit_core::CoreError::Internal("AI 设置锁不可用".into()))
+        })?;
+        if current.is_none() {
+            *current = Some(std::sync::Arc::new(EmailAi::open(
+                self.paths.root.join("email-ai-providers.toml"),
+                self.model_secrets.clone(),
+            )?));
+        }
+        Ok(current.as_ref().unwrap().clone())
+    }
+}
+
+#[tauri::command]
+async fn search_messages(
+    state: State<'_, AppState>,
+    request: SearchRequest,
+) -> Result<SearchPage, IpcError> {
+    Ok(state.search.query(request).await?)
+}
+
+#[tauri::command]
+async fn rebuild_search(state: State<'_, AppState>) -> Result<(), IpcError> {
+    Ok(state.search.rebuild().await?)
+}
+
+#[derive(Serialize)]
+struct Bootstrap {
+    version: &'static str,
+    paths: DataPaths,
+    preferences: Preferences,
+}
+
+#[tauri::command]
+fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, IpcError> {
+    let preferences = state
+        .preferences
+        .lock()
+        .map_err(|_| IpcError::from(pipit_core::CoreError::Internal("设置锁不可用".into())))?
+        .clone();
+    Ok(Bootstrap {
+        version: env!("CARGO_PKG_VERSION"),
+        paths: state.paths.clone(),
+        preferences,
+    })
+}
+
+#[tauri::command]
+fn save_preferences(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    mut preferences: Preferences,
+) -> Result<(), IpcError> {
+    let mut current = state
+        .preferences
+        .lock()
+        .map_err(|_| IpcError::from(pipit_core::CoreError::Internal("设置锁不可用".into())))?;
+    preferences.close_to_tray_hint_shown |= current.close_to_tray_hint_shown;
+    preferences.normalize_sync_intervals();
+    state.paths.save_preferences(&preferences)?;
+    state.mail.set_sync_intervals(&preferences);
+    *current = preferences;
+    let _ = app.emit(EVENT_NAME, CoreEvent::PreferencesChanged);
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .register_uri_scheme_protocol("pipit-cid", |context, request| {
+            mail_commands::cid_response(context.app_handle(), request)
+        })
+        .setup(|app| {
+            let paths = DataPaths::initialize(app.path().app_data_dir()?)?;
+            let database = std::sync::Arc::new(Database::open(&paths.database)?);
+            let blobs = BlobStore::new(paths.clone(), database.clone());
+            let model_secrets =
+                std::sync::Arc::new(OsSecretStore::new_model(&app.config().identifier));
+            let accounts = std::sync::Arc::new(Accounts::new(
+                database.clone(),
+                blobs.clone(),
+                std::sync::Arc::new(OsSecretStore::new(&app.config().identifier)),
+            )?);
+            let search =
+                SearchHandle::start(paths.search_index.clone(), database.clone(), blobs.clone())?;
+            let event_app = app.handle().clone();
+            let notices = desktop::notifications(app.handle());
+            let mail =
+                MailSync::new(
+                    database.clone(),
+                    blobs,
+                    accounts.clone(),
+                    move |event| match event {
+                        CoreEvent::NewMail { messages } => {
+                            let _ = notices.send(messages);
+                        }
+                        CoreEvent::UnreadChanged { count } => {
+                            desktop::update_tray(&event_app, count);
+                            let _ = event_app.emit(EVENT_NAME, CoreEvent::UnreadChanged { count });
+                        }
+                        event => {
+                            let _ = event_app.emit(EVENT_NAME, event);
+                        }
+                    },
+                );
+            pipit_core::compose::recover_outbox(&database)?;
+            let preferences = paths.preferences()?;
+            mail.set_sync_intervals(&preferences);
+            app.manage(AppState {
+                paths,
+                database,
+                search,
+                accounts,
+                mail: mail.clone(),
+                email_ai: std::sync::Mutex::new(None),
+                model_secrets,
+                preferences: std::sync::Mutex::new(preferences),
+                exit: desktop::exit_state(),
+            });
+            attachment_commands::cleanup_opened(&app.state::<AppState>());
+            let main = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .ok_or("Missing main window configuration")?;
+            let opener_app = app.handle().clone();
+            WebviewWindowBuilder::from_config(app, main)?
+                .on_new_window(move |url, _| {
+                    if matches!(url.scheme(), "https" | "http" | "mailto") {
+                        let _ = opener_app.opener().open_url(url.as_str(), None::<&str>);
+                    }
+                    NewWindowResponse::Deny
+                })
+                .build()?;
+            desktop::setup(app.handle())?;
+            tauri::async_runtime::spawn(async move {
+                let _ = mail.start().await;
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap,
+            desktop::test_desktop_notification,
+            save_preferences,
+            email_ai_commands::get_email_ai_settings,
+            email_ai_commands::save_email_ai_provider,
+            email_ai_commands::delete_email_ai_provider,
+            email_ai_commands::select_email_ai_model,
+            email_ai_commands::select_email_ai_features,
+            email_ai_commands::retry_email_ai_cleanup,
+            email_ai_commands::test_email_ai_connection,
+            email_ai_commands::run_email_ai,
+            search_messages,
+            rebuild_search,
+            account_commands::list_accounts,
+            account_commands::provider_presets,
+            account_commands::test_account,
+            account_commands::save_account,
+            account_commands::authorize_account,
+            account_commands::delete_account,
+            account_commands::get_account_avatar,
+            account_commands::upload_account_avatar,
+            account_commands::refresh_account_avatar,
+            account_commands::reset_account_avatar,
+            mail_commands::get_folders,
+            mail_commands::change_folder,
+            mail_commands::get_sidebar_totals,
+            mail_commands::list_messages,
+            mail_commands::list_message_groups,
+            mail_commands::list_selectable_messages,
+            mail_commands::get_inbox_counts,
+            mail_commands::search_rows,
+            mail_commands::sync_mailboxes,
+            mail_commands::mutate_messages,
+            mail_commands::read_message,
+            mail_commands::trust_sender,
+            mail_commands::export_message,
+            compose_commands::list_signatures,
+            compose_commands::save_signature,
+            compose_commands::delete_signature,
+            compose_commands::list_drafts,
+            compose_commands::save_draft,
+            compose_commands::delete_draft,
+            compose_commands::list_compose_assets,
+            compose_commands::select_compose_assets,
+            compose_commands::remove_compose_asset,
+            compose_commands::queue_send,
+            compose_commands::list_outbox,
+            compose_commands::retry_outbox,
+            compose_commands::edit_outbox,
+            attachment_commands::list_attachments,
+            attachment_commands::preview_attachment,
+            attachment_commands::save_attachment,
+            attachment_commands::open_attachment,
+            rule_commands::list_rules,
+            rule_commands::save_rule,
+            rule_commands::delete_rule,
+            rule_commands::reorder_rules,
+            rule_commands::run_rules,
+        ])
+        .on_window_event(desktop::window_event)
+        .build(tauri::generate_context!())
+        .expect("failed to start Pipit Mail")
+        .run(desktop::run_event);
+}

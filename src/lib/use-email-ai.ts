@@ -1,0 +1,92 @@
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Channel } from "@tauri-apps/api/core";
+import { CommandError, command } from "./ipc";
+import { useEmailAiStore } from "./email-ai-store";
+import { EmailAiRequestContext, emailAiRoutes, sameEmailAiRoute, type EmailAiTicket } from "./email-ai-context";
+import type { EmailAiAction, EmailAiResult, EmailTranslationUpdate } from "./types";
+
+export type EmailAiViewResult = { ticket: EmailAiTicket } & (
+  | { status: "loading"; translation?: EmailTranslationUpdate }
+  | { status: "success"; output: EmailAiResult }
+  | { status: "error"; error: string; retryable: boolean }
+);
+type Results = Partial<Record<EmailAiAction, EmailAiViewResult>>;
+
+export function useEmailAiReader(messageId: string | null) {
+  const settings = useEmailAiStore((state) => state.settings);
+  const context = useRef(new EmailAiRequestContext());
+  const activeId = useRef(messageId);
+  const [results, setResults] = useState<Results>({});
+  const routes = useMemo(() => emailAiRoutes(settings), [settings]);
+  const synchronize = (id: string | null, current = emailAiRoutes(useEmailAiStore.getState().settings)) => {
+    const changed = context.current.synchronize(id, current);
+    if (changed.length) setResults((previous) => {
+      const next = { ...previous };
+      for (const action of changed) delete next[action];
+      return next;
+    });
+  };
+  useLayoutEffect(() => {
+    activeId.current = messageId;
+    synchronize(messageId, routes);
+  }, [messageId, routes]);
+  useLayoutEffect(() => () => {
+    activeId.current = null;
+    context.current.synchronize(null, { translate: null, summarize: null });
+  }, []);
+
+  const run = async (action: EmailAiAction) => {
+    const expected = routes[action];
+    if (messageId !== activeId.current || !expected) return;
+
+    // Settings can change between drawing the button and submitting its request.
+    synchronize(messageId);
+    const ticket = context.current.begin(action, expected);
+    if (!ticket) return;
+    setResults((previous) => ({ ...previous, [action]: { ticket, status: "loading" } }));
+
+    let result: EmailAiViewResult;
+    try {
+      const onBatch = action === "translate" ? new Channel<EmailTranslationUpdate>((batch) => {
+        if (activeId.current !== ticket.messageId) return;
+        synchronize(ticket.messageId);
+        if (!context.current.isPending(ticket)) return;
+        setResults((previous) => {
+          const current = previous.translate;
+          if (current?.ticket !== ticket || current.status !== "loading") return previous;
+          const edits = new Map(current.translation?.body_edits.map((edit) => [edit.index, edit]));
+          for (const edit of batch.body_edits) edits.set(edit.index, edit);
+          const translation = {
+            translated_subject: batch.translated_subject ?? current.translation?.translated_subject ?? null,
+            body_edits: Array.from(edits.values()),
+          };
+          return { ...previous, translate: { ...current, translation } };
+        });
+      }) : undefined;
+      const output = await command("run_email_ai", { messageId: ticket.messageId, action, configurationVersion: ticket.version, onBatch });
+      result = { ticket, status: "success", output };
+    } catch (error) {
+      result = { ticket, status: "error", error: (error as Error).message, retryable: error instanceof CommandError && error.retryable };
+    }
+    if (activeId.current !== ticket.messageId) return;
+    // A settings update can also arrive before React commits the new reader view.
+    synchronize(ticket.messageId);
+    if (!context.current.finish(ticket)) return;
+    if (result.status === "success" && (!result.output || !context.current.matches(ticket, result.output))) {
+      result = { ticket, status: "error", error: "AI 结果与当前邮件或设置不匹配，请重试", retryable: true };
+    }
+    setResults((previous) => ({ ...previous, [action]: result }));
+  };
+  const view = (action: EmailAiAction) => {
+    const route = routes[action];
+    if (!messageId || !route) return null;
+    const result = results[action];
+    const current = result?.ticket.messageId === messageId && sameEmailAiRoute(result.ticket, route);
+    return { result: current ? result : undefined };
+  };
+  const dismiss = (action: EmailAiAction) => {
+    context.current.dismiss(action);
+    setResults((previous) => { const next = { ...previous }; delete next[action]; return next; });
+  };
+  return { translate: view("translate"), summarize: view("summarize"), run, dismiss };
+}

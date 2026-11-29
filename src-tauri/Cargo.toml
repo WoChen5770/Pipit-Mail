@@ -1,0 +1,38 @@
+[package]
+name = "pipit-mail"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pipit Mail desktop application"
+
+[lib]
+name = "pipit_mail_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+pipit-core = { path = "../crates/pipit-core" }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-dialog = "2"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+infer = "0.22"
+uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSBundle", "NSError", "NSObject", "NSString",
+] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std", "block2", "UNError", "UNNotification", "UNNotificationContent", "UNNotificationRequest",
+    "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }

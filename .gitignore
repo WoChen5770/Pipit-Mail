@@ -1,0 +1,26 @@
+node_modules/
+dist/
+target/
+.vite/
+coverage/
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
+!.env.example
+src-tauri/gen/
+test-results/
+playwright-report/
+
+# Local mail data and credentials never belong in source control.
+*.db
+*.db-shm
+*.db-wal
+*.eml
+*.eml.zst
+search_index/
+blobs/
+config.toml
+email-ai-providers.toml

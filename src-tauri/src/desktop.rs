@@ -1,0 +1,356 @@
+#[cfg(target_os = "macos")]
+mod macos_notifications;
+
+use crate::AppState;
+use pipit_core::{
+    error::IpcError,
+    events::{CoreEvent, MailNotice, EVENT_NAME},
+    mailbox, CoreError,
+};
+use std::{
+    sync::atomic::{AtomicU64, AtomicU8, Ordering},
+    time::Duration,
+};
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, RunEvent, Window, WindowEvent,
+};
+use tauri_plugin_notification::NotificationExt;
+use tokio::sync::mpsc;
+
+const TRAY_ID: &str = "mail";
+const EXIT_RUNNING: u8 = 0;
+const EXIT_FLUSHING: u8 = 1;
+const EXIT_READY: u8 = 2;
+
+struct TrayStatus {
+    status: MenuItem<tauri::Wry>,
+    base: Image<'static>,
+    unread: Image<'static>,
+    count: AtomicU64,
+}
+
+pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    app.set_menu(Menu::default(app)?)?;
+
+    let base = tauri::include_image!("icons/tray-icon.png");
+    let unread = unread_icon(&base);
+    let open = MenuItem::with_id(app, "tray-open", "打开 Pipit Mail", true, None::<&str>)?;
+    let status = MenuItem::with_id(app, "tray-unread", "收件箱无未读邮件", false, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray-quit", "退出 Pipit Mail", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&open, &status, &separator, &quit])?;
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(base.clone())
+        .icon_as_template(true)
+        .tooltip("Pipit Mail")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray-open" => focus(app),
+            "tray-quit" => quit_app(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                focus(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    app.manage(TrayStatus {
+        status,
+        base,
+        unread,
+        count: AtomicU64::new(u64::MAX),
+    });
+    let count = mailbox::folders(&app.state::<AppState>().database)?.inbox_unread;
+    update_tray(app, count);
+
+    #[cfg(target_os = "macos")]
+    if macos_notifications::install(app) {
+        return Ok(());
+    }
+
+    let handle = app.clone();
+    app.notification().on_action(move |action| {
+        if action.action_id() != "tap" && action.action_id() != "open" {
+            return;
+        }
+        let message_id = action
+            .notification()
+            .and_then(|notification| notification.extra().get("message_id"))
+            .and_then(|value| value.as_str())
+            .map(str::to_owned);
+        open_from_notification(&handle, message_id);
+    })?;
+    Ok(())
+}
+
+fn open_from_notification(app: &AppHandle, message_id: Option<String>) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        focus(&handle);
+        if let Some(message_id) = message_id {
+            let _ = handle.emit(EVENT_NAME, CoreEvent::OpenMessage { message_id });
+        }
+    });
+}
+
+fn focus(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn unread_icon(base: &Image<'_>) -> Image<'static> {
+    let width = base.width();
+    let height = base.height();
+    let mut bytes = base.rgba().to_vec();
+    let radius = width.min(height) / 6;
+    let outer = i64::from(radius.max(1));
+    let inner = (outer - 1).max(1);
+    let cx = i64::from(width) - outer - 1;
+    let cy = outer + 1;
+    for y in 0..height {
+        for x in 0..width {
+            let distance = (i64::from(x) - cx).pow(2) + (i64::from(y) - cy).pow(2);
+            if distance <= outer.pow(2) {
+                let index = ((y * width + x) * 4) as usize;
+                let color = if distance <= inner.pow(2) {
+                    [229, 109, 83, 255]
+                } else {
+                    [255, 250, 243, 255]
+                };
+                bytes[index..index + 4].copy_from_slice(&color);
+            }
+        }
+    }
+    Image::new_owned(bytes, width, height)
+}
+
+pub fn update_tray(app: &AppHandle, count: u64) {
+    let Some(state) = app.try_state::<TrayStatus>() else {
+        return;
+    };
+    if state.count.swap(count, Ordering::AcqRel) == count {
+        return;
+    }
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let text = if count == 0 {
+        "收件箱无未读邮件".into()
+    } else {
+        format!("收件箱 {count} 封未读")
+    };
+    let _ = state.status.set_text(&text);
+    let _ = tray.set_tooltip(Some(format!("Pipit Mail · {text}")));
+    let _ = tray.set_icon(Some(if count == 0 {
+        state.base.clone()
+    } else {
+        state.unread.clone()
+    }));
+    #[cfg(target_os = "macos")]
+    let _ = tray.set_icon_as_template(count == 0);
+}
+
+pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> {
+    let (push, mut queue) = mpsc::unbounded_channel::<Vec<MailNotice>>();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Some(mut batch) = queue.recv().await {
+            let until = tokio::time::Instant::now() + Duration::from_millis(1500);
+            while let Ok(Some(more)) = tokio::time::timeout_at(until, queue.recv()).await {
+                batch.extend(more);
+            }
+            let state = handle.state::<AppState>();
+            if state.exit.load(Ordering::Acquire) != EXIT_RUNNING
+                || state
+                    .preferences
+                    .lock()
+                    .map_or(true, |settings| settings.notifications_muted)
+            {
+                continue;
+            }
+            let accounts = state.accounts.list().unwrap_or_default();
+            batch.retain(|notice| {
+                accounts.iter().any(|entry| {
+                    entry.id == notice.account_id && entry.settings.enabled && !entry.settings.muted
+                })
+            });
+            let Some(first) = batch.first() else {
+                continue;
+            };
+            let title = if batch.len() == 1 {
+                if first.sender.is_empty() {
+                    "Pipit Mail".to_owned()
+                } else {
+                    first.sender.chars().take(120).collect()
+                }
+            } else {
+                format!("Pipit Mail · {} 封新邮件", batch.len())
+            };
+            let title: String = title.chars().filter(|c| !c.is_control()).collect();
+            let body = if first.subject.trim().is_empty() {
+                "无主题".into()
+            } else {
+                first
+                    .subject
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(150)
+                    .collect::<String>()
+            };
+            show_notification(&handle, title, body, Some(first.message_id.clone())).await;
+        }
+    });
+    push
+}
+
+async fn show_notification(
+    app: &AppHandle,
+    title: String,
+    body: String,
+    message_id: Option<String>,
+) {
+    #[cfg(target_os = "macos")]
+    if macos_notifications::active(app) {
+        let identifier = message_id.as_ref().map_or_else(
+            || "pipit:tray".to_owned(),
+            |id| format!("{}{id}", macos_notifications::MAIL_PREFIX),
+        );
+        if let Err(error) = macos_notifications::send(app, identifier, title, body).await {
+            eprintln!("macOS 通知提交失败 {error}");
+        }
+        return;
+    }
+
+    let mut notification = app.notification().builder().title(title).body(body);
+    if let Some(message_id) = message_id {
+        notification = notification.extra("message_id", message_id);
+    }
+    let _ = notification.show();
+}
+
+#[tauri::command]
+pub async fn test_desktop_notification(app: AppHandle) -> Result<bool, IpcError> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_notifications::send(
+            &app,
+            macos_notifications::TEST_ID.into(),
+            "Pipit Mail 测试通知".into(),
+            "新邮件通知测试。".into(),
+        )
+        .await
+        .map_err(|error| CoreError::InvalidInput(error).into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err(CoreError::InvalidInput("请在 macOS 版 Pipit Mail 中测试通知。".into()).into())
+    }
+}
+
+pub fn window_event(window: &Window, event: &WindowEvent) {
+    if window.label() != "main" {
+        return;
+    }
+    let WindowEvent::CloseRequested { api, .. } = event else {
+        return;
+    };
+    let state = window.state::<AppState>();
+    if state.exit.load(Ordering::Acquire) == EXIT_READY {
+        return;
+    }
+    api.prevent_close();
+    if state.exit.load(Ordering::Acquire) != EXIT_RUNNING {
+        return;
+    }
+    let (hide, hint) = if let Ok(mut settings) = state.preferences.lock() {
+        let hint = settings.close_to_tray && !settings.close_to_tray_hint_shown;
+        if hint {
+            settings.close_to_tray_hint_shown = true;
+            let _ = state.paths.save_preferences(&settings);
+        }
+        (settings.close_to_tray, hint)
+    } else {
+        (false, false)
+    };
+    if hide {
+        let _ = window.hide();
+        if hint {
+            let _ = window.emit(EVENT_NAME, CoreEvent::PreferencesChanged);
+            let app = window.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                show_notification(
+                    &app,
+                    "Pipit Mail 仍在后台运行".into(),
+                    "从系统托盘重新打开，或选择退出停止同步。".into(),
+                    None,
+                )
+                .await;
+            });
+        }
+    } else {
+        quit_app(window.app_handle());
+    }
+}
+
+fn quit_app(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state
+        .exit
+        .compare_exchange(
+            EXIT_RUNNING,
+            EXIT_FLUSHING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<AppState>();
+        state.mail.shutdown().await;
+        let _ = state.search.shutdown().await;
+        let _ = state.database.checkpoint();
+        state.exit.store(EXIT_READY, Ordering::Release);
+        handle.exit(0);
+    });
+}
+
+pub fn run_event(app: &AppHandle, event: RunEvent) {
+    match event {
+        RunEvent::ExitRequested { api, .. } => {
+            if app
+                .try_state::<AppState>()
+                .is_some_and(|state| state.exit.load(Ordering::Acquire) != EXIT_READY)
+            {
+                api.prevent_exit();
+                quit_app(app);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => focus(app),
+        _ => {}
+    }
+}
+
+pub fn exit_state() -> AtomicU8 {
+    AtomicU8::new(EXIT_RUNNING)
+}
