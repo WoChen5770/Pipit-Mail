@@ -1,9 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="112 112 800 800">
   <defs>
-    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#fffdf6"/>
-      <stop offset="100%" stop-color="#f2e4ce"/>
-    </linearGradient>
     <linearGradient id="env" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#fffbf3"/>
       <stop offset="100%" stop-color="#f8eedc"/>
@@ -17,12 +13,10 @@
       <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#5a2614" flood-opacity="0.22"/>
     </filter>
   </defs>
-  <rect x="36" y="36" width="952" height="952" rx="220" fill="url(#paper)"/>
-  <rect x="58" y="58" width="908" height="908" rx="200" fill="none" stroke="#dec6a5" stroke-width="4.5"/>
   <g fill="none" stroke-linejoin="round" stroke-linecap="round">
-    <rect x="176" y="286" width="672" height="452" rx="34" fill="url(#env)" stroke="#cfb28d" stroke-width="10"/>
-    <path d="M188 724 L424 522 M836 724 L600 522" stroke="#d8be9b" stroke-width="9"/>
-    <path d="M188 308 L512 560 L836 308" stroke="#c8a880" stroke-width="10"/>
+    <rect x="176" y="286" width="672" height="452" rx="34" fill="url(#env)" stroke="#af8961" stroke-width="20"/>
+    <path d="M188 724 L424 522 M836 724 L600 522" stroke="#c6a47e" stroke-width="13"/>
+    <path d="M188 308 L512 560 L836 308" stroke="#b89065" stroke-width="16"/>
     <path d="M204 316 L512 544 L820 316" stroke="#edd8ba" stroke-width="5"/>
   </g>
   <g filter="url(#sealShadow)">

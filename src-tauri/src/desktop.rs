@@ -32,11 +32,27 @@ struct TrayStatus {
     count: AtomicU64,
 }
 
+#[cfg(all(target_os = "windows", not(debug_assertions)))]
+pub fn set_windows_app_id(identifier: &str) {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    }
+
+    // The NSIS shortcuts use the same bundle identifier for taskbar grouping.
+    let app_id: Vec<u16> = identifier.encode_utf16().chain([0]).collect();
+    // SAFETY: The buffer is null-terminated and remains valid for the call.
+    let result = unsafe { SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr()) };
+    if result < 0 {
+        eprintln!("Could not set the Windows application ID ({result:#010x})");
+    }
+}
+
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     app.set_menu(Menu::default(app)?)?;
 
-    let base = tauri::include_image!("icons/tray-icon.png");
+    let base = tauri::include_image!("icons/64x64.png");
     let unread = unread_icon(&base);
     let open = MenuItem::with_id(app, "tray-open", "打开 Pipit Mail", true, None::<&str>)?;
     let status = MenuItem::with_id(app, "tray-unread", "收件箱无未读邮件", false, None::<&str>)?;
@@ -45,7 +61,6 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let menu = Menu::with_items(app, &[&open, &status, &separator, &quit])?;
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(base.clone())
-        .icon_as_template(true)
         .tooltip("Pipit Mail")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -162,8 +177,6 @@ pub fn update_tray(app: &AppHandle, count: u64) {
     } else {
         state.unread.clone()
     }));
-    #[cfg(target_os = "macos")]
-    let _ = tray.set_icon_as_template(count == 0);
 }
 
 pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> {

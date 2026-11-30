@@ -7,6 +7,7 @@ import { MailboxPanes } from "./components/MessageList";
 import type { ReplyMode } from "./components/Reader";
 import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
+import { WindowsTitleBar } from "./components/WindowsTitleBar";
 import { useAppLifecycle, useAppStore } from "./lib/app-state";
 import { command, native, onCoreEvent } from "./lib/ipc";
 import type { Draft, ReadingMessage } from "./lib/types";
@@ -150,7 +151,7 @@ export function App() {
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
   }, [selection, selectedMessageId, clearSelection, accounts, setAccountForm]);
-  return <div className="workspace">
+  const workspace = <div className="workspace">
     <Sidebar width={sidebarWidth} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
     {view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> :
@@ -161,4 +162,7 @@ export function App() {
     {composeRequest && <Composer request={composeRequest} onClose={() => setComposeRequest(null)} />}
     {error && <div role="alert" className="app-error"><span>{error}</span><button className="text-muted-foreground" aria-label="关闭提示" onClick={() => setError(null)}>×</button></div>}
   </div>;
+  return native && "__PIPIT_WINDOWS_TITLE_BAR__" in window
+    ? <div className="windows-shell"><WindowsTitleBar />{workspace}</div>
+    : workspace;
 }

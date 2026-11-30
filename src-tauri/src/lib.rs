@@ -5,6 +5,8 @@ mod desktop;
 mod email_ai_commands;
 mod mail_commands;
 mod rule_commands;
+#[cfg(target_os = "windows")]
+mod windows_titlebar;
 
 use pipit_core::{
     accounts::Accounts,
@@ -104,6 +106,10 @@ fn save_preferences(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(all(target_os = "windows", not(debug_assertions)))]
+    desktop::set_windows_app_id(&context.config().identifier);
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -167,7 +173,12 @@ pub fn run() {
                 .find(|window| window.label == "main")
                 .ok_or("Missing main window configuration")?;
             let opener_app = app.handle().clone();
-            WebviewWindowBuilder::from_config(app, main)?
+            let main_window = WebviewWindowBuilder::from_config(app, main)?;
+            #[cfg(target_os = "windows")]
+            let main_window = main_window
+                .decorations(false)
+                .initialization_script("window.__PIPIT_WINDOWS_TITLE_BAR__ = true;");
+            let _main_window = main_window
                 .on_new_window(move |url, _| {
                     if matches!(url.scheme(), "https" | "http" | "mailto") {
                         let _ = opener_app.opener().open_url(url.as_str(), None::<&str>);
@@ -175,6 +186,10 @@ pub fn run() {
                     NewWindowResponse::Deny
                 })
                 .build()?;
+            #[cfg(target_os = "windows")]
+            if let Err(error) = windows_titlebar::attach(&_main_window) {
+                eprintln!("Could not enable the Windows snap layout button: {error}");
+            }
             desktop::setup(app.handle())?;
             tauri::async_runtime::spawn(async move {
                 let _ = mail.start().await;
@@ -242,7 +257,7 @@ pub fn run() {
             rule_commands::run_rules,
         ])
         .on_window_event(desktop::window_event)
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to start Pipit Mail")
         .run(desktop::run_event);
 }
