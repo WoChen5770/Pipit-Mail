@@ -29,8 +29,8 @@ CI builds are ad-hoc signed on macOS and unsigned on Windows.
 <details>
 <summary>Connect a mail account</summary>
 
-- **Gmail** supports an app password or OAuth. For OAuth, enter your Google Desktop App Client ID and the Client Secret if required. [Google desktop OAuth setup](https://developers.google.com/identity/protocols/oauth2/native-app)
-- **Outlook** uses a Microsoft Entra public client with the `http://127.0.0.1/callback` loopback redirect and delegated Exchange Online IMAP and SMTP permissions. [Redirect setup](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url#prefer-127001-over-localhost) · [Exchange OAuth permissions](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth)
+- **Gmail** supports an app password or OAuth. OAuth uses Pipit Mail's built-in desktop Client ID by default. To use your own Google desktop client, enter its Client ID and supply its Client Secret if required. [Google desktop OAuth setup](https://developers.google.com/identity/protocols/oauth2/native-app)
+- **Outlook** uses Pipit Mail's built-in desktop Client ID by default. To use your own, register a Microsoft Entra public client with the `http://127.0.0.1/callback` loopback redirect and delegated Exchange Online IMAP and SMTP permissions, then enter its Client ID. [Redirect setup](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url#prefer-127001-over-localhost) · [Exchange OAuth permissions](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth)
 - **QQ Mail** uses an IMAP/SMTP authorization code. For other providers, enter the IMAP and SMTP endpoints, encryption modes, and credentials.
 
 </details>

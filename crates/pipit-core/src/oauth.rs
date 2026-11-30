@@ -1,4 +1,6 @@
-use crate::{provider::ProviderDialect, secrets::Secret, CoreError, Result};
+use crate::{
+    config::DEFAULT_GMAIL_CLIENT_ID, provider::ProviderDialect, secrets::Secret, CoreError, Result,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -145,8 +147,12 @@ impl OAuthClient {
             ("redirect_uri", &redirect),
             ("code_verifier", verifier.expose()),
         ];
-        if let Some(secret) = &client_secret {
-            form.push(("client_secret", secret.expose()));
+        if let Some(secret) = client_secret_for(
+            dialect,
+            client_id,
+            client_secret.as_ref().map(Secret::expose),
+        ) {
+            form.push(("client_secret", secret));
         }
         let tokens = self.exchange(&provider, &form).await?;
         let (access_token, expires_at) = access_token(&tokens)?;
@@ -176,7 +182,11 @@ impl OAuthClient {
             ("client_id", &credential.client_id),
             ("refresh_token", &credential.refresh_token),
         ];
-        if let Some(secret) = &credential.client_secret {
+        if let Some(secret) = client_secret_for(
+            dialect,
+            &credential.client_id,
+            credential.client_secret.as_deref(),
+        ) {
             form.push(("client_secret", secret));
         }
         let response = self.exchange(&provider, &form).await?;
@@ -217,6 +227,22 @@ impl OAuthClient {
         }
         Ok(tokens)
     }
+}
+
+fn client_secret_for<'a>(
+    dialect: ProviderDialect,
+    client_id: &str,
+    configured: Option<&'a str>,
+) -> Option<&'a str> {
+    if configured.is_some()
+        || dialect != ProviderDialect::Gmail
+        || client_id != DEFAULT_GMAIL_CLIENT_ID
+    {
+        return configured;
+    }
+    option_env!("PIPIT_GMAIL_CLIENT_SECRET")
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
 }
 
 fn access_token(tokens: &TokenResponse) -> Result<(String, i64)> {
@@ -331,6 +357,30 @@ fn parse_callback(request: &str, port: u16, expected_state: &str) -> Option<Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_builtin_gmail_client_uses_the_bundled_secret() {
+        let bundled = option_env!("PIPIT_GMAIL_CLIENT_SECRET")
+            .map(str::trim)
+            .filter(|secret| !secret.is_empty());
+        assert!(
+            client_secret_for(ProviderDialect::Gmail, DEFAULT_GMAIL_CLIENT_ID, None) == bundled
+        );
+        assert_eq!(
+            client_secret_for(ProviderDialect::Gmail, "custom-client", None),
+            None
+        );
+        assert!(
+            client_secret_for(ProviderDialect::Outlook, DEFAULT_GMAIL_CLIENT_ID, None).is_none()
+        );
+        assert!(
+            client_secret_for(
+                ProviderDialect::Gmail,
+                DEFAULT_GMAIL_CLIENT_ID,
+                Some("user-provided"),
+            ) == Some("user-provided")
+        );
+    }
 
     #[test]
     fn callback_accepts_only_its_own_host_path_and_state() {

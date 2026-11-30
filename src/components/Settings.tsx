@@ -96,7 +96,32 @@ export function Settings() {
         {tab === "signatures" && <Signatures />}
         {tab === "rules" && <Rules />}
         {tab === "ai" && <EmailAiSettings />}
-        {tab === "advanced" && <section className="settings-section"><div className="settings-section-heading"><div><h2>OAuth 与高级</h2><p>连接你注册的服务商桌面应用。</p></div></div><div className="settings-card settings-card-padded"><p className="settings-help">使用你注册的桌面应用 Client ID 连接 Gmail 或 Outlook。</p><label className="field-label">Gmail Client ID<input className="field-input" value={preferences.gmail_client_id} onChange={(event) => update({ gmail_client_id: event.target.value.trim() })} autoComplete="off" /></label><label className="field-label">Outlook Client ID<input className="field-input" value={preferences.outlook_client_id} onChange={(event) => update({ outlook_client_id: event.target.value.trim() })} autoComplete="off" /></label><div className="settings-local-note"><LayoutGrid size={19} /><span>所有邮件与主题偏好均保存在本地。</span></div></div></section>}
+        {tab === "advanced" && <section className="settings-section">
+          <div className="settings-section-heading"><div><h2>OAuth 与高级</h2><p>管理邮箱授权使用的 Client ID。</p></div></div>
+          <div className="settings-card settings-card-padded">
+            <label className="field-label">
+              Gmail Client ID
+              <input
+                className="field-input"
+                value={preferences.gmail_client_id}
+                placeholder="留空使用 Pipit Mail 默认 Client ID"
+                onChange={(event) => update({ gmail_client_id: event.target.value.trim() })}
+                autoComplete="off"
+              />
+            </label>
+            <label className="field-label">
+              Outlook Client ID
+              <input
+                className="field-input"
+                value={preferences.outlook_client_id}
+                placeholder="留空使用 Pipit Mail 默认 Client ID"
+                onChange={(event) => update({ outlook_client_id: event.target.value.trim() })}
+                autoComplete="off"
+              />
+            </label>
+            <div className="settings-local-note"><LayoutGrid size={19} /><span>所有邮件与主题偏好均保存在本地。</span></div>
+          </div>
+        </section>}
         </div>
       </div>
     </div>

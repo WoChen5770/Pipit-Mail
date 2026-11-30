@@ -6,6 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) const DEFAULT_GMAIL_CLIENT_ID: &str =
+    "612026589484-1t63veldpvhsbbqb2tpgdintmdcvlvo5.apps.googleusercontent.com";
+const DEFAULT_OUTLOOK_CLIENT_ID: &str = "b775cdeb-2dd3-4265-8440-2aa4816fda97";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DataPaths {
     pub root: PathBuf,
@@ -127,6 +131,23 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    pub fn gmail_oauth_client_id(&self) -> &str {
+        Self::oauth_client_id_or_default(&self.gmail_client_id, DEFAULT_GMAIL_CLIENT_ID)
+    }
+
+    pub fn outlook_oauth_client_id(&self) -> &str {
+        Self::oauth_client_id_or_default(&self.outlook_client_id, DEFAULT_OUTLOOK_CLIENT_ID)
+    }
+
+    fn oauth_client_id_or_default<'a>(configured: &'a str, default: &'static str) -> &'a str {
+        let configured = configured.trim();
+        if configured.is_empty() {
+            default
+        } else {
+            configured
+        }
+    }
+
     pub fn normalize_sync_intervals(&mut self) {
         self.full_sync_interval_minutes = self.full_sync_interval_minutes.clamp(1, 60);
         self.fallback_poll_interval_seconds = self.fallback_poll_interval_seconds.clamp(15, 300);
@@ -157,6 +178,39 @@ impl Default for Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_uses_builtin_ids_when_config_is_blank() {
+        for config in [
+            "",
+            "gmail_client_id = \"\"\noutlook_client_id = \"\"",
+            "gmail_client_id = \"   \"\noutlook_client_id = \"   \"",
+        ] {
+            let preferences: Preferences = toml::from_str(config).unwrap();
+            assert_eq!(preferences.gmail_oauth_client_id(), DEFAULT_GMAIL_CLIENT_ID);
+            assert_eq!(
+                preferences.outlook_oauth_client_id(),
+                DEFAULT_OUTLOOK_CLIENT_ID
+            );
+        }
+    }
+
+    #[test]
+    fn configured_oauth_client_ids_take_precedence() {
+        let preferences = Preferences {
+            gmail_client_id: " custom-client.apps.googleusercontent.com ".into(),
+            outlook_client_id: " 6ffdc6aa-4c8c-4444-8b73-fca4effb348b ".into(),
+            ..Preferences::default()
+        };
+        assert_eq!(
+            preferences.gmail_oauth_client_id(),
+            "custom-client.apps.googleusercontent.com"
+        );
+        assert_eq!(
+            preferences.outlook_oauth_client_id(),
+            "6ffdc6aa-4c8c-4444-8b73-fca4effb348b"
+        );
+    }
 
     #[test]
     fn layout_and_preferences_survive_restart() {

@@ -161,7 +161,16 @@ function AccountForm({ original }: { original: Account | null }) {
         <Select ariaLabel="登录方式" value={settings.auth_type} disabled={Boolean(busy)} onValueChange={(auth_type) => update({ auth_type: auth_type as AccountSettings["auth_type"] })} options={[{ value: "oauth2", label: "使用浏览器授权" }, { value: "password", label: "应用专用密码" }]} />
       </div>}
       {oauth ? <>
-        <label className="field-label">桌面应用 Client ID<input className="field-input" value={clientId} onChange={(event) => (settings.provider === "gmail" ? setGmailClientId : setOutlookClientId)(event.target.value)} autoComplete="off" /></label>
+        <label className="field-label">
+          桌面应用 Client ID
+          <input
+            className="field-input"
+            value={clientId}
+            placeholder="留空使用 Pipit Mail 默认 Client ID"
+            onChange={(event) => (settings.provider === "gmail" ? setGmailClientId : setOutlookClientId)(event.target.value)}
+            autoComplete="off"
+          />
+        </label>
         {settings.provider === "gmail" && <label className="field-label">App Client Secret（服务商要求时）<input className="field-input" type="password" value={clientSecret} onChange={(event) => setClientSecret(event.target.value)} autoComplete="new-password" /></label>}
       </> : <label className="field-label">{passwordLabel}<input className="field-input" type="password" autoComplete="new-password" required={!canReuse} placeholder={canReuse ? "留空以使用已保存的凭据" : ""} value={password} onChange={(event) => setPassword(event.target.value)} /></label>}
       <div className="grid grid-cols-2 gap-3">

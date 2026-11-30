@@ -67,8 +67,8 @@ pub async fn authorize_account(
             .lock()
             .map_err(|_| CoreError::Internal("设置锁不可用".into()))?;
         match settings.provider {
-            ProviderDialect::Gmail => preferences.gmail_client_id.clone(),
-            ProviderDialect::Outlook => preferences.outlook_client_id.clone(),
+            ProviderDialect::Gmail => preferences.gmail_oauth_client_id().to_owned(),
+            ProviderDialect::Outlook => preferences.outlook_oauth_client_id().to_owned(),
             _ => return Err(CoreError::InvalidInput("此服务商不支持 OAuth 登录".into()).into()),
         }
     };
