@@ -412,9 +412,11 @@ impl MailSync {
             if outcome.is_none() && !body_connection_failed {
                 match self.raw_message(&id).await {
                     Ok(_) => outcome = self.apply_folder_rules(&rules, folder_id, &id)?,
-                    Err(CoreError::Network(_) | CoreError::Authentication(_)) => {
-                        body_connection_failed = true
-                    }
+                    Err(
+                        CoreError::Network(_)
+                        | CoreError::Authentication(_)
+                        | CoreError::ReauthorizationRequired(_),
+                    ) => body_connection_failed = true,
                     Err(_) => {}
                 }
             }

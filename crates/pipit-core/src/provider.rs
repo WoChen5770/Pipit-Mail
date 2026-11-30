@@ -32,7 +32,7 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    fn new(host: &str, port: u16, tls: TlsMode) -> Self {
+    pub(crate) fn new(host: &str, port: u16, tls: TlsMode) -> Self {
         Self {
             host: host.into(),
             port,
@@ -84,18 +84,7 @@ impl FolderRole {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct ProviderPreset {
-    pub provider: ProviderDialect,
-    pub imap: Endpoint,
-    pub smtp: Endpoint,
-    pub auth_types: &'static [AuthType],
-    pub auto_saves_sent: bool,
-}
-
 impl ProviderDialect {
-    pub const ALL: [Self; 4] = [Self::Qq, Self::Generic, Self::Gmail, Self::Outlook];
-
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Qq => "qq",
@@ -105,44 +94,17 @@ impl ProviderDialect {
         }
     }
 
-    pub fn preset(self) -> ProviderPreset {
-        use AuthType::{Oauth2, Password};
-        use TlsMode::{Starttls, Tls};
-        let (imap, smtp, auth_types): (_, _, &[_]) = match self {
-            Self::Qq => (
-                Endpoint::new("imap.qq.com", 993, Tls),
-                Endpoint::new("smtp.qq.com", 465, Tls),
-                &[Password],
-            ),
-            Self::Gmail => (
-                Endpoint::new("imap.gmail.com", 993, Tls),
-                Endpoint::new("smtp.gmail.com", 587, Starttls),
-                &[Oauth2, Password],
-            ),
-            Self::Outlook => (
-                Endpoint::new("outlook.office365.com", 993, Tls),
-                Endpoint::new("smtp.office365.com", 587, Starttls),
-                &[Oauth2],
-            ),
-            Self::Generic => (
-                Endpoint::new("", 993, Tls),
-                Endpoint::new("", 587, Starttls),
-                &[Password],
-            ),
-        };
-        ProviderPreset {
-            provider: self,
-            imap,
-            smtp,
-            auth_types,
-            auto_saves_sent: self.saves_sent_on_server(false),
-        }
-    }
-
     pub(crate) fn saves_sent_on_server(self, configured: bool) -> bool {
         match self {
             Self::Qq | Self::Gmail | Self::Outlook => true,
             Self::Generic => configured,
+        }
+    }
+
+    pub(crate) fn supports_auth_type(self, auth_type: AuthType) -> bool {
+        match auth_type {
+            AuthType::Password => self != Self::Outlook,
+            AuthType::Oauth2 => matches!(self, Self::Gmail | Self::Outlook),
         }
     }
 
@@ -237,9 +199,9 @@ mod tests {
             ProviderDialect::Gmail.folder_role("[Google Mail]/All Mail", &[]),
             Some(FolderRole::All)
         );
-        assert_eq!(ProviderDialect::Qq.preset().smtp.port, 465);
-        assert!(ProviderDialect::Qq.preset().auto_saves_sent);
-        assert!(!ProviderDialect::Generic.preset().auto_saves_sent);
-        assert!(ProviderDialect::Outlook.preset().auto_saves_sent);
+        assert!(ProviderDialect::Qq.saves_sent_on_server(false));
+        assert!(ProviderDialect::Qq.sends_imap_id(false));
+        assert!(!ProviderDialect::Generic.saves_sent_on_server(false));
+        assert!(ProviderDialect::Outlook.saves_sent_on_server(false));
     }
 }

@@ -1,8 +1,10 @@
 import { invoke, isTauri, type Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ProviderPreset, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SidebarTotals } from "./types";
+import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals } from "./types";
 import type { AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, Outgoing, Rule, RuleResult, Signature } from "./types";
 import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationUpdate } from "./types";
+
+interface AccountDraft { id?: string; settings: AccountSettings; profile?: SetupProfileId }
 
 interface Commands {
   get_bootstrap: { args: undefined; result: Bootstrap };
@@ -19,10 +21,13 @@ interface Commands {
   search_messages: { args: { request: SearchRequest }; result: SearchPage };
   rebuild_search: { args: undefined; result: void };
   list_accounts: { args: undefined; result: Account[] };
-  provider_presets: { args: undefined; result: ProviderPreset[] };
-  test_account: { args: { id?: string; settings: AccountSettings; password?: string }; result: void };
-  save_account: { args: { id?: string; settings: AccountSettings; password?: string }; result: Account };
-  authorize_account: { args: { id?: string; settings: AccountSettings; clientSecret?: string }; result: Account };
+  match_account_setup: { args: { email: string }; result: SetupMatch };
+  discover_account_servers: { args: { domain: string }; result: DomainDiscovery };
+  test_account: { args: AccountDraft & { password?: string }; result: void };
+  save_account: { args: AccountDraft & { password?: string }; result: Account };
+  begin_account_authorization: { args: undefined; result: string };
+  cancel_account_authorization: { args: { attemptId: string }; result: boolean };
+  authorize_account: { args: AccountDraft & { attemptId: string; clientSecret?: string }; result: Account };
   delete_account: { args: { id: string }; result: void };
   get_account_avatar: { args: { id: string }; result: AccountAvatar | null };
   upload_account_avatar: { args: { id: string; path: string }; result: AccountAvatar | null };

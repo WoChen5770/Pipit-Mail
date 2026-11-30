@@ -175,6 +175,9 @@ pub(crate) async fn deliver_in_background(sync: &MailSync, account: &Account) {
         };
         sync.changed(&account.id);
         if let Err((error, uncertain)) = deliver(sync, account, &work).await {
+            if matches!(error, CoreError::ReauthorizationRequired(_)) {
+                sync.emit(crate::events::CoreEvent::AccountsChanged);
+            }
             let state = if uncertain {
                 "uncertain"
             } else if matches!(error, CoreError::Network(_)) {
@@ -262,12 +265,8 @@ async fn send_smtp(
     let envelope = Envelope::new(Some(sender), recipients)
         .map_err(|_| certain(CoreError::InvalidInput("请至少填写一位收件人".into())))?;
     let settings = &account.settings;
+    let mut secret = sync.accounts.auth_secret(account).await.map_err(certain)?;
     for refresh in [false, true] {
-        let secret = sync
-            .accounts
-            .auth_secret(account, refresh)
-            .await
-            .map_err(certain)?;
         let transport = smtp_transport(
             &settings.smtp,
             &settings.username,
@@ -283,6 +282,11 @@ async fn send_smtp(
                     && settings.auth_type == AuthType::Oauth2
                     && !refresh
                 {
+                    secret = sync
+                        .accounts
+                        .refresh_after_rejection(account, &secret)
+                        .await
+                        .map_err(certain)?;
                     continue;
                 }
                 return Err(certain(error));
@@ -307,9 +311,16 @@ async fn send_smtp(
                     && settings.auth_type == AuthType::Oauth2
                     && !refresh
                 {
+                    secret = sync
+                        .accounts
+                        .refresh_after_rejection(account, &secret)
+                        .await
+                        .map_err(certain)?;
                     continue;
                 }
-                if matches!(error, CoreError::Authentication(_)) {
+                if settings.auth_type == AuthType::Password
+                    && matches!(error, CoreError::Authentication(_))
+                {
                     let _ = sync
                         .accounts
                         .set_auth_state(&account.id, AuthState::ReauthRequired);
@@ -328,7 +339,7 @@ async fn send_smtp(
         }
     }
     Err(certain(CoreError::Authentication(
-        "SMTP 授权失败，请重新登录".into(),
+        "SMTP 登录被拒绝，请检查邮件服务商的发送设置".into(),
     )))
 }
 

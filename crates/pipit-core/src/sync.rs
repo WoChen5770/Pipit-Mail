@@ -14,6 +14,7 @@ use crate::{
     events::CoreEvent,
     mailbox::inbox_unread,
     protocol::{imap_request, ImapConnection},
+    provider::AuthType,
     CoreError, Result,
 };
 use async_imap::extensions::idle::IdleResponse;
@@ -37,6 +38,11 @@ use tokio::{
 };
 
 const IDLE_HEARTBEAT: Duration = Duration::from_secs(120);
+
+fn needs_reauthorization(auth_type: AuthType, error: &CoreError) -> bool {
+    matches!(error, CoreError::ReauthorizationRequired(_))
+        || (auth_type == AuthType::Password && matches!(error, CoreError::Authentication(_)))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SyncIntervals {
@@ -251,10 +257,12 @@ impl MailSync {
             self.status(&account.id, "syncing", None);
             match self.cycle(account, wake, &mut delay).await {
                 Ok(()) => {}
-                Err(error @ CoreError::Authentication(_)) => {
-                    let _ = self
-                        .accounts
-                        .set_auth_state(&account.id, AuthState::ReauthRequired);
+                Err(error) if needs_reauthorization(account.settings.auth_type, &error) => {
+                    if account.settings.auth_type == AuthType::Password {
+                        let _ = self
+                            .accounts
+                            .set_auth_state(&account.id, AuthState::ReauthRequired);
+                    }
                     self.status(&account.id, "reauth_required", Some(error.to_string()));
                     self.emit(CoreEvent::AccountsChanged);
                     wake.notified().await;
@@ -545,6 +553,17 @@ impl Drop for Foreground<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_imap_rejection_allows_background_retry() {
+        let imap_rejection = CoreError::Authentication("IMAP login refused".into());
+        assert!(!needs_reauthorization(AuthType::Oauth2, &imap_rejection));
+        assert!(needs_reauthorization(AuthType::Password, &imap_rejection));
+        let revoked = CoreError::ReauthorizationRequired("Refresh grant revoked".into());
+        assert!(needs_reauthorization(AuthType::Oauth2, &revoked));
+        let unavailable = CoreError::Network("Token service unavailable".into());
+        assert!(!needs_reauthorization(AuthType::Oauth2, &unavailable));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn waits_for_the_next_due_check_in_idle_and_polling() {

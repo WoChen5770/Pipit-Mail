@@ -1,21 +1,25 @@
 use crate::AppState;
 use pipit_core::{
-    accounts::{Account, AccountSettings},
+    accounts::{Account, AccountDraft, AccountSettings, AuthState},
+    discovery::{discover_domain, DomainDiscovery},
     error::IpcError,
     events::{CoreEvent, EVENT_NAME},
-    provider::{ProviderDialect, ProviderPreset},
+    provider::ProviderDialect,
     secrets::Secret,
+    setup::{match_email_setup, SetupMatch, SetupProfileId},
     CoreError,
 };
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
-pub fn provider_presets() -> Vec<ProviderPreset> {
-    ProviderDialect::ALL
-        .into_iter()
-        .map(ProviderDialect::preset)
-        .collect()
+pub fn match_account_setup(email: String) -> Result<SetupMatch, IpcError> {
+    Ok(match_email_setup(&email)?)
+}
+
+#[tauri::command]
+pub async fn discover_account_servers(domain: String) -> Result<DomainDiscovery, IpcError> {
+    Ok(discover_domain(&domain).await?)
 }
 
 #[tauri::command]
@@ -25,15 +29,33 @@ pub fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, IpcErro
 
 #[tauri::command]
 pub async fn test_account(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: Option<String>,
     settings: AccountSettings,
+    profile: Option<SetupProfileId>,
     password: Option<String>,
 ) -> Result<(), IpcError> {
-    Ok(state
+    let previous = id.as_deref().map(|id| state.accounts.get(id)).transpose()?;
+    let result = state
         .accounts
-        .test(id.as_deref(), settings, password.map(Secret::new))
-        .await?)
+        .test(
+            id.as_deref(),
+            AccountDraft { settings, profile },
+            password.map(Secret::new),
+        )
+        .await;
+    if let Some(previous) = previous {
+        if let Ok(account) = state.accounts.get(&previous.id) {
+            if account.auth_state != previous.auth_state {
+                let _ = app.emit(EVENT_NAME, CoreEvent::AccountsChanged);
+                if account.auth_state == AuthState::Ready {
+                    state.mail.wake(Some(&account.id)).await;
+                }
+            }
+        }
+    }
+    Ok(result?)
 }
 
 #[tauri::command]
@@ -42,15 +64,33 @@ pub async fn save_account(
     state: State<'_, AppState>,
     id: Option<String>,
     settings: AccountSettings,
+    profile: Option<SetupProfileId>,
     password: Option<String>,
 ) -> Result<Account, IpcError> {
     let account = state
         .accounts
-        .save(id.as_deref(), settings, password.map(Secret::new))
+        .save(
+            id.as_deref(),
+            AccountDraft { settings, profile },
+            password.map(Secret::new),
+        )
         .await?;
     state.mail.restart(&account.id).await?;
     let _ = app.emit(EVENT_NAME, CoreEvent::AccountsChanged);
     Ok(account)
+}
+
+#[tauri::command]
+pub fn begin_account_authorization(state: State<'_, AppState>) -> Result<uuid::Uuid, IpcError> {
+    Ok(state.accounts.begin_authorization()?)
+}
+
+#[tauri::command]
+pub fn cancel_account_authorization(
+    state: State<'_, AppState>,
+    attempt_id: uuid::Uuid,
+) -> Result<bool, IpcError> {
+    Ok(state.accounts.cancel_authorization(attempt_id)?)
 }
 
 #[tauri::command]
@@ -59,7 +99,9 @@ pub async fn authorize_account(
     state: State<'_, AppState>,
     id: Option<String>,
     settings: AccountSettings,
+    profile: Option<SetupProfileId>,
     client_secret: Option<String>,
+    attempt_id: uuid::Uuid,
 ) -> Result<Account, IpcError> {
     let client_id = {
         let preferences = state
@@ -76,9 +118,10 @@ pub async fn authorize_account(
         .accounts
         .authorize(
             id.as_deref(),
-            settings,
+            AccountDraft { settings, profile },
             &client_id,
             client_secret.map(Secret::new),
+            attempt_id,
             |url| {
                 app.opener()
                     .open_url(url, None::<&str>)

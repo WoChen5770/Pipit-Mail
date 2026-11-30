@@ -5,6 +5,7 @@ pub mod blobs;
 pub mod compose;
 pub mod config;
 pub mod database;
+pub mod discovery;
 pub mod email_ai;
 pub mod error;
 pub mod events;
@@ -16,6 +17,7 @@ pub mod reader;
 pub mod rules;
 pub mod search;
 pub mod secrets;
+pub mod setup;
 pub mod signatures;
 pub mod sync;
 

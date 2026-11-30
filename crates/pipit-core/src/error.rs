@@ -16,6 +16,8 @@ pub enum CoreError {
     #[error("{0}")]
     Authentication(String),
     #[error("{0}")]
+    ReauthorizationRequired(String),
+    #[error("{0}")]
     Network(String),
     #[error("{0}")]
     Internal(String),
@@ -40,7 +42,9 @@ impl From<CoreError> for IpcError {
             CoreError::InvalidInput(_) => ("invalid_input", false),
             CoreError::NotFound(_) => ("not_found", false),
             CoreError::Io(_) | CoreError::Storage(_) => ("storage", false),
-            CoreError::Authentication(_) => ("authentication", false),
+            CoreError::Authentication(_) | CoreError::ReauthorizationRequired(_) => {
+                ("authentication", false)
+            }
             CoreError::Network(_) => ("network", true),
             CoreError::Internal(_) => ("internal", false),
         };

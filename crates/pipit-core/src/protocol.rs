@@ -24,6 +24,12 @@ use zeroize::Zeroizing;
 
 pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(25);
 
+pub(crate) fn mail_tls_connector() -> std::result::Result<TlsConnector, native_tls::Error> {
+    let mut tls = native_tls::TlsConnector::builder();
+    tls.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
+    tls.build().map(TlsConnector::from)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum MetadataFetch {
     BodyStructure,
@@ -95,12 +101,8 @@ impl ImapConnection {
                 })?;
             stream = plain.into_inner();
         }
-        let mut tls = native_tls::TlsConnector::builder();
-        tls.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
-        let connector = TlsConnector::from(
-            tls.build()
-                .map_err(|_| CoreError::Internal("无法初始化 TLS".into()))?,
-        );
+        let connector =
+            mail_tls_connector().map_err(|_| CoreError::Internal("无法初始化 IMAP TLS".into()))?;
         let stream = connector
             .connect(&endpoint.host, stream)
             .await
@@ -140,6 +142,13 @@ impl ImapConnection {
             }
         }
         .map_err(|(error, _)| match error {
+            ImapError::No(_) | ImapError::Bad(_)
+                if kind == AuthType::Oauth2 && provider == ProviderDialect::Outlook =>
+            {
+                CoreError::Authentication(
+                    "Microsoft IMAP 拒绝了登录，请确认浏览器授权使用了对应的 Microsoft 账户，并检查邮箱的 IMAP 设置".into(),
+                )
+            }
             ImapError::No(_) | ImapError::Bad(_) => CoreError::Authentication(
                 "IMAP 登录被拒绝，请检查账户凭据并确保服务商已启用 IMAP".into(),
             ),

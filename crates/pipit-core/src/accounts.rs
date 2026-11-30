@@ -5,6 +5,7 @@ use crate::{
     protocol::{smtp_error, smtp_transport, ImapConnection, NETWORK_TIMEOUT},
     provider::{AuthType, Endpoint, ProviderDialect},
     secrets::{Secret, SecretKind, SecretStore},
+    setup::{approved_oauth_endpoints, normalize_email, SetupProfileId},
     CoreError, Result,
 };
 use rusqlite::{params, OptionalExtension, Row};
@@ -12,6 +13,11 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+mod authorization;
+#[cfg(test)]
+mod tests;
+use authorization::{cancelled_error, Authorizations};
 
 const SELECT: &str = "SELECT id, display_name, email, username, provider, auth_type,
     imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls,
@@ -33,6 +39,11 @@ pub struct AccountSettings {
     pub muted: bool,
 }
 
+pub struct AccountDraft {
+    pub settings: AccountSettings,
+    pub profile: Option<SetupProfileId>,
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthState {
@@ -52,6 +63,12 @@ pub struct Account {
 enum Credential {
     Password(String),
     Oauth2(OAuthCredential),
+}
+
+enum TokenRefresh<'a> {
+    IfExpiring,
+    AfterRejection(&'a Secret),
+    VerifySaved,
 }
 
 impl Credential {
@@ -85,6 +102,8 @@ pub struct Accounts {
     secrets: Arc<dyn SecretStore>,
     oauth: OAuthClient,
     credentials_lock: Mutex<()>,
+    submission: Mutex<()>,
+    authorizations: Authorizations,
 }
 
 impl Accounts {
@@ -101,6 +120,8 @@ impl Accounts {
             secrets,
             oauth: OAuthClient::new()?,
             credentials_lock: Mutex::new(()),
+            submission: Mutex::new(()),
+            authorizations: Authorizations::default(),
         })
     }
 
@@ -123,11 +144,10 @@ impl Accounts {
     pub async fn test(
         &self,
         id: Option<&str>,
-        mut settings: AccountSettings,
+        draft: AccountDraft,
         password: Option<Secret>,
     ) -> Result<()> {
-        settings.validate()?;
-        let original = self.check_identity(id, &settings)?;
+        let (original, settings) = self.prepare(id, draft)?;
         let candidate = password
             .map(|value| password_credential(settings.provider, value))
             .transpose()?;
@@ -137,56 +157,73 @@ impl Accounts {
                     "请选择密码登录或通过浏览器授权".into(),
                 ));
             }
-            verify(&settings, &credential.secret()).await
+            verify(&settings, &credential.secret(), false).await
         } else {
             let original = original.ok_or_else(|| credentials_required(settings.auth_type))?;
             if original.settings.auth_type != settings.auth_type {
                 return Err(credentials_required(settings.auth_type));
             }
-            let secret = self.auth_secret(&original, false).await?;
-            verify(&settings, &secret).await
+            self.verify_saved(&original, &settings).await
         }
     }
 
     pub async fn save(
         &self,
         id: Option<&str>,
-        mut settings: AccountSettings,
+        draft: AccountDraft,
         password: Option<Secret>,
     ) -> Result<Account> {
-        settings.validate()?;
-        let original = self.check_identity(id, &settings)?;
+        let _submission = self
+            .submission
+            .try_lock()
+            .map_err(|_| submission_in_progress())?;
+        let (original, settings) = self.prepare(id, draft)?;
         let candidate = password
             .map(|value| password_credential(settings.provider, value))
             .transpose()?;
-        let secret = match &candidate {
-            Some(credential) if credential.kind() == settings.auth_type => credential.secret(),
+        match &candidate {
+            Some(credential) if credential.kind() == settings.auth_type => {
+                verify(&settings, &credential.secret(), false).await?;
+            }
             Some(_) => return Err(credentials_required(settings.auth_type)),
             None => {
                 let account = original
                     .as_ref()
                     .filter(|account| account.settings.auth_type == settings.auth_type)
                     .ok_or_else(|| credentials_required(settings.auth_type))?;
-                self.auth_secret(account, false).await?
+                self.verify_saved(account, &settings).await?;
             }
         };
-        verify(&settings, &secret).await?;
-        self.persist(original, settings, candidate.as_ref()).await
+        self.persist(original, settings, candidate.as_ref(), None)
+            .await
+    }
+
+    pub fn begin_authorization(&self) -> Result<Uuid> {
+        self.authorizations.begin()
+    }
+
+    pub fn cancel_authorization(&self, attempt_id: Uuid) -> Result<bool> {
+        self.authorizations.cancel(attempt_id)
     }
 
     pub async fn authorize(
         &self,
         id: Option<&str>,
-        mut settings: AccountSettings,
+        draft: AccountDraft,
         client_id: &str,
         client_secret: Option<Secret>,
+        attempt_id: Uuid,
         open_browser: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Account> {
-        settings.validate()?;
+        let mut attempt = self.authorizations.claim(attempt_id)?;
+        let _submission = self
+            .submission
+            .try_lock()
+            .map_err(|_| submission_in_progress())?;
+        let (original, settings) = self.prepare(id, draft)?;
         if settings.auth_type != AuthType::Oauth2 {
             return Err(CoreError::InvalidInput("请选择 OAuth 登录".into()));
         }
-        let original = self.check_identity(id, &settings)?;
         let saved_client_secret = match (&original, client_secret) {
             (_, Some(secret)) => Some(secret),
             (Some(account), None) if account.settings.auth_type == AuthType::Oauth2 => {
@@ -204,27 +241,40 @@ impl Accounts {
             }
             _ => None,
         };
-        let credential = Credential::Oauth2(
-            self.oauth
-                .authorize(
+        tokio::select! {
+            biased;
+            _ = &mut attempt.cancelled => Err(cancelled_error()),
+            result = async {
+                let credential = Credential::Oauth2(self.oauth.authorize(
                     settings.provider,
                     &settings.username,
                     client_id,
                     saved_client_secret,
                     open_browser,
-                )
-                .await?,
-        );
-        verify(&settings, &credential.secret()).await?;
-        self.persist(original, settings, Some(&credential)).await
+                ).await?);
+                verify(&settings, &credential.secret(), settings.provider == ProviderDialect::Outlook).await?;
+                self.persist(original, settings, Some(&credential), Some(attempt_id)).await
+            } => result,
+        }
     }
 
-    fn check_identity(
+    fn prepare(
         &self,
         id: Option<&str>,
-        settings: &AccountSettings,
-    ) -> Result<Option<Account>> {
+        AccountDraft {
+            mut settings,
+            profile,
+        }: AccountDraft,
+    ) -> Result<(Option<Account>, AccountSettings)> {
         let original = id.map(|id| self.get(id)).transpose()?;
+        if original.is_none() {
+            settings.apply_setup(profile)?;
+        } else if profile.is_some() {
+            return Err(CoreError::InvalidInput(
+                "已保存的账户使用编辑器中的服务器设置".into(),
+            ));
+        }
+        settings.validate()?;
         if let Some(original) = &original {
             let previous = &original.settings;
             if previous.provider != settings.provider
@@ -236,8 +286,15 @@ impl Accounts {
                     "请添加新账户以连接另一个邮箱地址、用户名或 IMAP 服务器".into(),
                 ));
             }
+            if settings.provider != ProviderDialect::Generic
+                && (previous.imap != settings.imap || previous.smtp != settings.smtp)
+            {
+                return Err(CoreError::InvalidInput(
+                    "此账户使用已保存的 IMAP 和 SMTP 设置".into(),
+                ));
+            }
         }
-        Ok(original)
+        Ok((original, settings))
     }
 
     async fn persist(
@@ -245,6 +302,7 @@ impl Accounts {
         original: Option<Account>,
         settings: AccountSettings,
         credential: Option<&Credential>,
+        authorization: Option<Uuid>,
     ) -> Result<Account> {
         let _guard = self.credentials_lock.lock().await;
         let id = original
@@ -263,6 +321,10 @@ impl Accounts {
         } else {
             None
         };
+        if let Some(attempt_id) = authorization {
+            // Cancellation and the start of persistence are serialized by the attempt state.
+            self.authorizations.commit(attempt_id)?;
+        }
         if let Some(credential) = credential {
             self.write_credential(&id, credential)?;
         }
@@ -323,14 +385,40 @@ impl Accounts {
         if account.settings.auth_type != AuthType::Oauth2 {
             return Ok(None);
         }
-        self.auth_secret(account, false).await.map(Some)
+        self.auth_secret(account).await.map(Some)
     }
 
     pub fn retry_credential_access(&self) {
         self.secrets.retry_access();
     }
 
-    pub async fn auth_secret(&self, account: &Account, force_refresh: bool) -> Result<Secret> {
+    pub async fn auth_secret(&self, account: &Account) -> Result<Secret> {
+        self.credential_for(account, TokenRefresh::IfExpiring).await
+    }
+
+    pub(crate) async fn refresh_after_rejection(
+        &self,
+        account: &Account,
+        rejected: &Secret,
+    ) -> Result<Secret> {
+        self.credential_for(account, TokenRefresh::AfterRejection(rejected))
+            .await
+    }
+
+    async fn verify_saved(&self, account: &Account, settings: &AccountSettings) -> Result<()> {
+        let secret = self
+            .credential_for(account, TokenRefresh::VerifySaved)
+            .await?;
+        match verify(settings, &secret, false).await {
+            Err(CoreError::Authentication(_)) if settings.auth_type == AuthType::Oauth2 => {
+                let secret = self.refresh_after_rejection(account, &secret).await?;
+                verify(settings, &secret, false).await
+            }
+            result => result,
+        }
+    }
+
+    async fn credential_for(&self, account: &Account, refresh: TokenRefresh<'_>) -> Result<Secret> {
         let _guard = self.credentials_lock.lock().await;
         let latest = self.get(&account.id)?;
         if latest.settings.auth_type != account.settings.auth_type {
@@ -338,20 +426,36 @@ impl Accounts {
                 "账户登录方式已变更，请重试".into(),
             ));
         }
-        if latest.auth_state == AuthState::ReauthRequired && !force_refresh {
+        let reauth_required = latest.auth_state == AuthState::ReauthRequired;
+        if reauth_required
+            && !(matches!(refresh, TokenRefresh::VerifySaved)
+                && latest.settings.auth_type == AuthType::Oauth2)
+        {
             return Err(credentials_required(latest.settings.auth_type));
         }
-        let mut credential = self.read_credential(&account.id, account.settings.auth_type)?;
+        let mut credential = match self.read_credential(&account.id, account.settings.auth_type) {
+            Err(error @ CoreError::ReauthorizationRequired(_)) => {
+                self.set_auth_state(&account.id, AuthState::ReauthRequired)?;
+                return Err(error);
+            }
+            result => result?,
+        };
         if let Credential::Oauth2(token) = &mut credential {
-            if force_refresh || token.needs_refresh() {
+            let rejected = matches!(
+                refresh,
+                TokenRefresh::AfterRejection(secret) if token.access_token == secret.expose()
+            );
+            if reauth_required || rejected || token.needs_refresh() {
                 if let Err(error) = self.oauth.refresh(account.settings.provider, token).await {
-                    if matches!(error, CoreError::Authentication(_)) {
+                    if matches!(error, CoreError::ReauthorizationRequired(_)) {
                         self.set_auth_state(&account.id, AuthState::ReauthRequired)?;
                     }
                     return Err(error);
                 }
                 self.write_credential(&account.id, &credential)?;
-                self.set_auth_state(&account.id, AuthState::Ready)?;
+                if reauth_required {
+                    self.set_auth_state(&account.id, AuthState::Ready)?;
+                }
             }
         }
         Ok(credential.secret())
@@ -359,24 +463,11 @@ impl Accounts {
 
     pub async fn imap(&self, account: &Account) -> Result<ImapConnection> {
         let settings = &account.settings;
-        let secret = self.auth_secret(account, false).await?;
-        let connect = |secret: Secret| async move {
-            ImapConnection::connect(
-                &settings.imap,
-                settings.provider,
-                &settings.username,
-                settings.auth_type,
-                &secret,
-            )
-            .await
-        };
-        match connect(secret).await {
+        let secret = self.auth_secret(account).await?;
+        match connect_imap(settings, &secret).await {
             Err(CoreError::Authentication(_)) if settings.auth_type == AuthType::Oauth2 => {
-                let result = connect(self.auth_secret(account, true).await?).await;
-                if matches!(result, Err(CoreError::Authentication(_))) {
-                    self.set_auth_state(&account.id, AuthState::ReauthRequired)?;
-                }
-                result
+                let refreshed = self.refresh_after_rejection(account, &secret).await?;
+                connect_imap(settings, &refreshed).await
             }
             result => result,
         }
@@ -400,8 +491,8 @@ impl Accounts {
 
     fn read_credential(&self, id: &str, kind: AuthType) -> Result<Credential> {
         if let Some(value) = self.secrets.get(id, SecretKind::MailCredential)? {
-            let credential: Credential = serde_json::from_str(value.expose())
-                .map_err(|_| CoreError::Authentication("账户凭据无法读取，请重新登录".into()))?;
+            let credential: Credential =
+                serde_json::from_str(value.expose()).map_err(|_| credentials_required(kind))?;
             if credential.kind() == kind {
                 return Ok(credential);
             }
@@ -452,25 +543,27 @@ fn password_credential(provider: ProviderDialect, value: Secret) -> Result<Crede
 }
 
 fn credentials_required(kind: AuthType) -> CoreError {
-    CoreError::Authentication(
-        match kind {
-            AuthType::Password => "请填写账户密码、授权码或应用专用密码",
-            AuthType::Oauth2 => "请通过浏览器重新授权此账户",
+    match kind {
+        AuthType::Password => {
+            CoreError::Authentication("请填写账户密码、授权码或应用专用密码".into())
         }
-        .into(),
-    )
+        AuthType::Oauth2 => CoreError::ReauthorizationRequired("请通过浏览器重新授权此账户".into()),
+    }
 }
 
-async fn verify(settings: &AccountSettings, secret: &Secret) -> Result<()> {
+fn submission_in_progress() -> CoreError {
+    CoreError::InvalidInput("正在验证并保存邮箱账户，请稍候".into())
+}
+
+async fn verify(settings: &AccountSettings, secret: &Secret, retry_imap: bool) -> Result<()> {
     let imap = async {
-        let mut connection = ImapConnection::connect(
-            &settings.imap,
-            settings.provider,
-            &settings.username,
-            settings.auth_type,
-            secret,
-        )
-        .await?;
+        let mut connection = match connect_imap(settings, secret).await {
+            Err(CoreError::Authentication(_)) if retry_imap => {
+                tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+                connect_imap(settings, secret).await?
+            }
+            result => result?,
+        };
         let _ = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             connection.session.logout(),
@@ -497,7 +590,48 @@ async fn verify(settings: &AccountSettings, secret: &Secret) -> Result<()> {
     tokio::try_join!(imap, smtp).map(|_| ())
 }
 
+async fn connect_imap(settings: &AccountSettings, secret: &Secret) -> Result<ImapConnection> {
+    ImapConnection::connect(
+        &settings.imap,
+        settings.provider,
+        &settings.username,
+        settings.auth_type,
+        secret,
+    )
+    .await
+}
+
 impl AccountSettings {
+    fn apply_setup(&mut self, profile: Option<SetupProfileId>) -> Result<()> {
+        let (email, domain) = normalize_email(&self.email)?;
+        if self.username.trim().is_empty() || self.username.trim() == self.email.trim() {
+            self.username.clone_from(&email);
+        }
+        self.email = email;
+        if let Some(profile) = profile {
+            let profile = profile.for_domain(&domain)?;
+            if self.provider != profile.provider
+                || self.imap != profile.imap
+                || self.smtp != profile.smtp
+                || (!profile.allow_username_override && self.username != self.email)
+            {
+                return Err(CoreError::InvalidInput(
+                    "设置与所选服务商不匹配，请重新选择服务商".into(),
+                ));
+            }
+            if !profile
+                .sign_in
+                .iter()
+                .any(|option| option.auth_type == self.auth_type)
+            {
+                return Err(CoreError::InvalidInput("该服务商不支持此登录方式".into()));
+            }
+        } else if self.provider != ProviderDialect::Generic {
+            return Err(CoreError::InvalidInput("请选择邮箱服务商或手动设置".into()));
+        }
+        Ok(())
+    }
+
     fn validate(&mut self) -> Result<()> {
         self.email = self.email.trim().into();
         self.username = self.username.trim().into();
@@ -528,18 +662,19 @@ impl AccountSettings {
                 "账户颜色应为六位十六进制颜色值".into(),
             ));
         }
-        let preset = self.provider.preset();
-        if !preset.auth_types.contains(&self.auth_type) {
+        if !self.provider.supports_auth_type(self.auth_type) {
             return Err(CoreError::InvalidInput("该服务商不支持此登录方式".into()));
         }
-        if self.provider == ProviderDialect::Generic {
-            self.imap.validate("IMAP")?;
-            self.smtp.validate("SMTP")?;
-        } else {
-            self.imap = preset.imap;
-            self.smtp = preset.smtp;
-            self.auto_saves_sent = preset.auto_saves_sent;
+        self.imap.validate("IMAP")?;
+        self.smtp.validate("SMTP")?;
+        if self.auth_type == AuthType::Oauth2
+            && !approved_oauth_endpoints(self.provider, &self.imap, &self.smtp)
+        {
+            return Err(CoreError::InvalidInput(
+                "OAuth 需要此服务商认可的 IMAP 和 SMTP 服务器设置".into(),
+            ));
         }
+        self.auto_saves_sent = self.provider.saves_sent_on_server(self.auto_saves_sent);
         Ok(())
     }
 }

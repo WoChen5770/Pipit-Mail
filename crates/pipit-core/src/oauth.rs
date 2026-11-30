@@ -154,7 +154,7 @@ impl OAuthClient {
         ) {
             form.push(("client_secret", secret));
         }
-        let tokens = self.exchange(&provider, &form).await?;
+        let tokens = self.exchange(&provider, &form, false).await?;
         let (access_token, expires_at) = access_token(&tokens)?;
         let refresh_token = tokens
             .refresh_token
@@ -189,7 +189,7 @@ impl OAuthClient {
         ) {
             form.push(("client_secret", secret));
         }
-        let response = self.exchange(&provider, &form).await?;
+        let response = self.exchange(&provider, &form, true).await?;
         let (access_token, expires_at) = access_token(&response)?;
         use zeroize::Zeroize;
         credential.access_token.zeroize();
@@ -202,7 +202,12 @@ impl OAuthClient {
         Ok(())
     }
 
-    async fn exchange(&self, provider: &Provider, form: &[(&str, &str)]) -> Result<TokenResponse> {
+    async fn exchange(
+        &self,
+        provider: &Provider,
+        form: &[(&str, &str)],
+        refreshing: bool,
+    ) -> Result<TokenResponse> {
         let response = self
             .http
             .post(provider.token)
@@ -211,22 +216,37 @@ impl OAuthClient {
             .await
             .map_err(|_| CoreError::Network("无法连接 OAuth 令牌服务，请检查网络".into()))?;
         let status = response.status();
-        if status.is_server_error() || status.as_u16() == 429 {
-            return Err(CoreError::Network(
-                "OAuth 服务暂时不可用，请稍后重试".into(),
-            ));
+        if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+            return Err(token_service_unavailable());
         }
         let tokens: TokenResponse = response
             .json()
             .await
-            .map_err(|_| CoreError::Authentication("OAuth 令牌响应无效，请重新授权".into()))?;
+            .map_err(|_| CoreError::Network("OAuth 服务返回了无效的响应，请稍后重试".into()))?;
         if tokens.error.is_some() || !status.is_success() {
-            return Err(CoreError::Authentication(
-                "OAuth 授权已失效或应用配置不正确，请重新授权".into(),
-            ));
+            return Err(token_response_error(tokens.error.as_deref(), refreshing));
         }
         Ok(tokens)
     }
+}
+
+fn token_response_error(code: Option<&str>, refreshing: bool) -> CoreError {
+    match code {
+        Some("temporarily_unavailable" | "server_error") => token_service_unavailable(),
+        Some("invalid_grant" | "interaction_required" | "consent_required" | "login_required")
+            if refreshing =>
+        {
+            CoreError::ReauthorizationRequired("服务商要求重新授权，请在浏览器中登录此邮箱".into())
+        }
+        Some("invalid_client" | "unauthorized_client" | "invalid_scope") => {
+            CoreError::InvalidInput("OAuth 应用配置被服务商拒绝，请检查 Client ID 和权限".into())
+        }
+        _ => CoreError::Authentication("服务商未签发 OAuth 令牌，请重试".into()),
+    }
+}
+
+fn token_service_unavailable() -> CoreError {
+    CoreError::Network("OAuth 服务暂时不可用，请稍后重试".into())
 }
 
 fn client_secret_for<'a>(
@@ -256,8 +276,8 @@ fn access_token(tokens: &TokenResponse) -> Result<(String, i64)> {
             token.into(),
             chrono::Utc::now().timestamp().saturating_add(seconds),
         )),
-        _ => Err(CoreError::Authentication(
-            "OAuth 未返回有效的访问令牌".into(),
+        _ => Err(CoreError::Network(
+            "OAuth 服务未返回有效的访问令牌，请稍后重试".into(),
         )),
     }
 }
@@ -357,6 +377,39 @@ fn parse_callback(request: &str, port: u16, expected_state: &str) -> Option<Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_refresh_denials_request_reauthorization() {
+        for code in [
+            "invalid_grant",
+            "interaction_required",
+            "consent_required",
+            "login_required",
+        ] {
+            assert!(matches!(
+                token_response_error(Some(code), true),
+                CoreError::ReauthorizationRequired(_)
+            ));
+            assert!(matches!(
+                token_response_error(Some(code), false),
+                CoreError::Authentication(_)
+            ));
+        }
+        for code in ["temporarily_unavailable", "server_error"] {
+            assert!(matches!(
+                token_response_error(Some(code), true),
+                CoreError::Network(_)
+            ));
+        }
+        assert!(matches!(
+            token_response_error(Some("invalid_client"), true),
+            CoreError::InvalidInput(_)
+        ));
+        assert!(matches!(
+            token_response_error(None, true),
+            CoreError::Authentication(_)
+        ));
+    }
 
     #[test]
     fn only_the_builtin_gmail_client_uses_the_bundled_secret() {

@@ -1323,6 +1323,58 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 .dialog-panel-standard { max-width: 36rem; }
 .dialog-panel-wide { max-width: 56rem; }
+.account-details {
+  container-type: inline-size;
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+}
+.account-detail-sections { display: grid; min-width: 0; gap: 10px; }
+.account-detail-address, .account-detail-identity {
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.account-detail-address { justify-content: space-between; min-height: 2rem; }
+.account-detail-identity { flex-wrap: wrap; overflow-wrap: anywhere; }
+.account-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 8px 12px;
+}
+.account-details .field-label { min-width: 0; gap: 3px; }
+.account-details .field-input { height: 32px; min-width: 0; padding-inline: 8px; }
+.account-details .field-color { width: 3rem; padding-inline: 5px; }
+.account-detail-servers {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--field-radius);
+}
+.account-endpoint { display: grid; min-width: 0; gap: 4px; }
+.account-endpoint + .account-endpoint, .account-detail-servers > [role="status"] { margin-top: 6px; }
+.account-endpoint-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.75rem 6.75rem;
+  align-items: end;
+  gap: 6px 8px;
+}
+.account-detail-advanced > summary {
+  width: fit-content;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+.account-detail-advanced > summary:hover { color: var(--foreground); }
+.account-detail-advanced > .account-detail-grid { margin-top: 8px; }
+@container (max-width: 21rem) {
+  .account-detail-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 17rem) {
+  .account-endpoint-fields { grid-template-columns: 4.75rem minmax(0, 1fr); }
+  .account-endpoint-fields > :first-child { grid-column: 1 / -1; }
+}
 .settings-dialog {
   position: relative;
   pointer-events: auto;

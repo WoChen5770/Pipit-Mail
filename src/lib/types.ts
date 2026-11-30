@@ -42,13 +42,28 @@ export interface SearchPage { hits: { id: string; score: number; snippet: string
 export type Provider = "qq" | "generic" | "gmail" | "outlook";
 export type AuthType = "password" | "oauth2";
 export interface Endpoint { host: string; port: number; tls: "tls" | "starttls" }
-export interface ProviderPreset {
+export type SetupProfileId = "qq" | "gmail" | "google_workspace" | "outlook_com" | "microsoft365" | "icloud" | "yahoo" | "netease";
+export interface SetupSignIn {
+  auth_type: AuthType;
+  label: string;
+  guidance: string;
+  help_url: string;
+}
+export interface SetupProfile {
+  id: SetupProfileId;
+  name: string;
   provider: Provider;
   imap: Endpoint;
   smtp: Endpoint;
-  auth_types: AuthType[];
-  auto_saves_sent: boolean;
+  sign_in: SetupSignIn[];
+  allow_username_override: boolean;
 }
+export interface SetupMatch { email: string; domain: string; profile: SetupProfile | null; hosted_profiles: SetupProfile[] }
+export type DiscoveredEndpoint =
+  | { status: "detected"; endpoint: Endpoint; source: "dns_published" | "protocol_detected" }
+  | { status: "external"; endpoint: Endpoint }
+  | { status: "missing" | "timed_out" };
+export interface DomainDiscovery { imap: DiscoveredEndpoint; smtp: DiscoveredEndpoint }
 export interface AccountSettings {
   display_name: string;
   email: string;
