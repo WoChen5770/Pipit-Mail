@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CircleAlert, ChevronRight, FileText, Folder as FolderIcon, Inbox, Paperclip, PenSquare, Plus, RefreshCw, Send, Settings, Star, UploadCloud, type LucideIcon } from "lucide-react";
+import { CircleAlert, ChevronRight, FileText, Folder as FolderIcon, Inbox, Paperclip, PenSquare, Plus, RefreshCw, Send, Settings, Star, UploadCloud, UsersRound, type LucideIcon } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
 import type { Account, Folder, SidebarCountMode, SidebarTotals } from "../lib/types";
@@ -10,6 +10,7 @@ import { Button } from "./ui/button";
 const views: { id: View; icon: LucideIcon }[] = [
   { id: "inbox", icon: Inbox }, { id: "starred", icon: Star }, { id: "drafts", icon: FileText },
   { id: "sent", icon: Send }, { id: "outbox", icon: UploadCloud }, { id: "attachments", icon: Paperclip },
+  { id: "contacts", icon: UsersRound },
 ];
 
 const syncLabels: Record<string, string> = {

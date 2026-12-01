@@ -11,6 +11,7 @@ import { useEmailAiReader } from "../lib/use-email-ai";
 import type { EmailAiTicket } from "../lib/email-ai-context";
 import { EmailAiSummaryCard, EmailAiTranslationStatus } from "./EmailAiResults";
 import { MailBodyText } from "../lib/translated-mail";
+import { SenderContactAction } from "./SenderContact";
 
 export type ReplyMode = "reply" | "reply_all" | "forward";
 
@@ -305,8 +306,13 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
           {headers && (() => { const avatar = senderAvatar(headers.sender_address, headers.sender_name, uiStyle); return <span className="sender-avatar reader-avatar" aria-hidden="true" style={{ background: avatar.background, color: avatar.color }}>{avatar.initial}</span>; })()}
           <div className="min-w-0 flex-1">
             <div className="reader-sender-line">
-              <strong className="break-all" title={headers.sender_address}>{sender}</strong>
-              {headers.sender_name && headers.sender_address && <span className="reader-address break-all">&lt;{headers.sender_address}&gt;</span>}
+              {headers.sender_name && <strong className="break-all" title={headers.sender_address}>{headers.sender_name}</strong>}
+              {(headers.sender_address || !headers.sender_name) && <span className="reader-sender-address">
+                {headers.sender_name
+                  ? <span className="reader-address reader-sender-email" title={headers.sender_address}>&lt;{headers.sender_address}&gt;</span>
+                  : <strong className="reader-sender-email" title={headers.sender_address}>{sender}</strong>}
+                <SenderContactAction key={headers.id} messageId={headers.id} />
+              </span>}
             </div>
             {recipient && <div className="reader-address truncate" title={recipient}>收件人：{recipient}</div>}
             {cc && <div className="reader-address truncate" title={cc}>抄送：{cc}</div>}

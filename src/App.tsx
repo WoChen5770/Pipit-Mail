@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AttachmentCenter } from "./components/Attachments";
 import { Composer, DraftRows, Outbox, type ComposeRequest } from "./components/Composer";
+import { Contacts } from "./components/Contacts";
 import { AccountDialog } from "./components/Accounts";
 import { changeMail } from "./components/MailActions";
 import { MailboxPanes } from "./components/MessageList";
@@ -81,6 +82,7 @@ function useMailEvents() {
     void onCoreEvent((event) => {
       const store = useWorkspace.getState();
       if (event.type === "mail_changed" || event.type === "accounts_changed") refresh();
+      if (event.type === "contacts_changed") store.invalidateContacts();
       if (event.type === "sync_status") store.setSyncStatus(event);
       if (event.type === "open_message") store.openMessage(event.message_id);
     }).then((unlisten) => {
@@ -111,7 +113,7 @@ export function App() {
     return () => window.removeEventListener("resize", resize);
   }, []);
   const uiStyle = preferences.ui_style;
-  const utilityView = view === "outbox" || view === "attachments";
+  const utilityView = view === "outbox" || view === "attachments" || view === "contacts";
   const sidebarMax = utilityView ? 340 : Math.max(MIN_SIDEBAR, Math.min(340, windowWidth - MIN_LIST - MIN_READER - 2));
   const sidebarWidth = Math.max(MIN_SIDEBAR, Math.min(sidebarMax, sidebar ?? preferences.sidebar_width));
   const listMax = Math.max(MIN_LIST, Math.min(600, windowWidth - sidebarWidth - MIN_READER - 2));
@@ -154,7 +156,7 @@ export function App() {
   const workspace = <div className="workspace">
     <Sidebar width={sidebarWidth} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
-    {view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> :
+    {view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ? <Contacts searchInput={searchInput} /> :
       <MailboxPanes view={view} width={listWidth} searchInput={searchInput} extra={drafts} uiStyle={uiStyle} onReply={compose}
         divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} />}
     <Settings />

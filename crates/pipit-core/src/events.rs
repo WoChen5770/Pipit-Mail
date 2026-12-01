@@ -14,6 +14,7 @@ pub const EVENT_NAME: &str = "pipit:event";
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreEvent {
     AccountsChanged,
+    ContactsChanged,
     MailChanged {
         account_id: String,
     },

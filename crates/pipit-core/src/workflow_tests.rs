@@ -4,6 +4,7 @@ use crate::{
     blobs::BlobStore,
     compose::{ComposeKind, Draft},
     config::DataPaths,
+    contacts::{self, ContactQuery},
     database::Database,
     events::CoreEvent,
     mailbox::{self, MailAddress, MailFilter, MailListRequest, MailListScope, MailView},
@@ -79,6 +80,24 @@ impl Fixture {
             mailbox::update_unread(db, account)?;
             Ok(())
         }).unwrap();
+        id
+    }
+
+    fn contact_incoming(&self, account: &str, folder: &str, peer: &str, name: &str) -> String {
+        let id = self.message(account, folder, "Contact exchange", false);
+        self.database
+            .with_connection(|db| {
+                let transaction = db.transaction()?;
+                transaction.execute(
+                    "UPDATE messages SET sender_address=?2,sender_name=?3 WHERE id=?1",
+                    params![id, peer, name],
+                )?;
+                contacts::record_message(&transaction, &id)?;
+                contacts::reconcile_in(&transaction, 100)?;
+                transaction.commit()?;
+                Ok(())
+            })
+            .unwrap();
         id
     }
 
@@ -785,7 +804,8 @@ async fn clears_delivered_qq_mail_from_the_outbox_for_a_legacy_account() {
     use std::time::Duration;
 
     let fixture = Fixture::new();
-    let (account_id, _) = fixture.account("qq");
+    let (account_id, inbox) = fixture.account("qq");
+    fixture.contact_incoming(&account_id, &inbox, "to@example.test", "QQ correspondent");
     let account = fixture.sync.accounts.get(&account_id).unwrap();
     assert!(account.settings.auto_saves_sent);
     let draft = Draft {
@@ -834,6 +854,224 @@ async fn clears_delivered_qq_mail_from_the_outbox_for_a_legacy_account() {
     .await;
     worker.abort();
     finished.expect("an acknowledged QQ message should leave the outbox immediately");
+    assert_eq!(
+        contacts::find(&fixture.database, "to@example.test")
+            .unwrap()
+            .unwrap()
+            .display_name,
+        "QQ correspondent"
+    );
+}
+
+fn contact_draft(account_id: &str) -> Draft {
+    let recipient = |address: &str| MailAddress {
+        name: "Outgoing label".into(),
+        address: address.into(),
+    };
+    Draft {
+        id: Uuid::new_v4().to_string(),
+        account_id: account_id.into(),
+        subject: "Contact exchange".into(),
+        to: vec![recipient("to@example.test")],
+        cc: vec![recipient("cc@example.test")],
+        bcc: vec![recipient("bcc@example.test")],
+        html: "<p>Reply</p>".into(),
+        asset_ids: vec![],
+        in_reply_to: None,
+        references: vec![],
+        signature_id: None,
+        signature_html: String::new(),
+        kind: ComposeKind::New,
+        updated_at: 0,
+    }
+}
+
+#[test]
+fn smtp_acceptance_records_actual_to_cc_and_bcc_before_any_sent_copy_work() {
+    let fixture = Fixture::new();
+    let (account, inbox) = fixture.account("generic");
+    for (peer, name) in [
+        ("to@example.test", "To sender"),
+        ("cc@example.test", "Cc sender"),
+        ("bcc@example.test", "Private sender"),
+    ] {
+        fixture.contact_incoming(&account, &inbox, peer, name);
+    }
+    let draft = contact_draft(&account);
+    fixture.sync.queue_send(&draft).unwrap();
+    for state in ["queued", "failed", "uncertain"] {
+        fixture
+            .database
+            .with_connection(|db| {
+                db.execute(
+                    "UPDATE outbox SET state=?2 WHERE id=?1",
+                    params![draft.id, state],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        contacts::process_history(&fixture.database, 100).unwrap();
+        assert_eq!(
+            contacts::search(&fixture.database, &ContactQuery::default())
+                .unwrap()
+                .total,
+            0
+        );
+    }
+    fixture.sync.record_smtp_acceptance(&draft.id).unwrap();
+    assert_eq!(fixture.sync.outbox().unwrap().len(), 1);
+    assert!(fixture.sync.outbox().unwrap()[0].smtp_accepted);
+    for (peer, name) in [
+        ("to@example.test", "To sender"),
+        ("cc@example.test", "Cc sender"),
+        ("bcc@example.test", "Private sender"),
+    ] {
+        assert_eq!(
+            contacts::find(&fixture.database, peer)
+                .unwrap()
+                .unwrap()
+                .display_name,
+            name
+        );
+    }
+    fixture
+        .database
+        .with_connection(|db| {
+            assert_eq!(
+                db.query_row(
+                    "SELECT COUNT(*) FROM folders WHERE role='sent'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )?,
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
+    let changes = || {
+        fixture
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, CoreEvent::ContactsChanged))
+            .count()
+    };
+    assert_eq!(changes(), 1);
+    fixture.sync.record_smtp_acceptance(&draft.id).unwrap();
+    assert_eq!(changes(), 1);
+}
+
+#[test]
+fn contact_evidence_and_smtp_acceptance_commit_atomically() {
+    let fixture = Fixture::new();
+    let (account, inbox) = fixture.account("generic");
+    fixture.contact_incoming(&account, &inbox, "to@example.test", "Peer");
+    let draft = contact_draft(&account);
+    fixture.sync.queue_send(&draft).unwrap();
+    fixture.database.with_connection(|db| {
+        db.execute_batch("CREATE TRIGGER fail_evidence BEFORE INSERT ON contact_correspondence BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;")?;
+        Ok(())
+    }).unwrap();
+    assert!(fixture.sync.record_smtp_acceptance(&draft.id).is_err());
+    assert!(!fixture.sync.outbox().unwrap()[0].smtp_accepted);
+    assert_eq!(fixture.sync.outbox().unwrap()[0].state, "queued");
+    assert!(contacts::find(&fixture.database, "to@example.test")
+        .unwrap()
+        .is_none());
+    assert!(!fixture
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| matches!(event, CoreEvent::ContactsChanged)));
+    fixture
+        .database
+        .with_connection(|db| {
+            db.execute_batch("DROP TRIGGER fail_evidence")?;
+            Ok(())
+        })
+        .unwrap();
+    fixture.sync.record_smtp_acceptance(&draft.id).unwrap();
+    assert!(fixture.sync.outbox().unwrap()[0].smtp_accepted);
+    assert!(contacts::find(&fixture.database, "to@example.test")
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn sending_first_waits_for_a_later_incoming_envelope_in_the_same_account() {
+    let fixture = Fixture::new();
+    let (account, inbox) = fixture.account("generic");
+    let draft = contact_draft(&account);
+    fixture.sync.queue_send(&draft).unwrap();
+    fixture.sync.record_smtp_acceptance(&draft.id).unwrap();
+    assert_eq!(
+        contacts::search(&fixture.database, &ContactQuery::default())
+            .unwrap()
+            .total,
+        0
+    );
+    fixture.contact_incoming(&account, &inbox, "TO@example.test", "Later sender");
+    assert_eq!(
+        contacts::find(&fixture.database, "to@example.test")
+            .unwrap()
+            .unwrap()
+            .display_name,
+        "Later sender"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn resumed_accepted_outbox_work_creates_contacts_while_sent_copy_remains_pending() {
+    use std::time::Duration;
+    let fixture = Fixture::new();
+    let (account_id, inbox) = fixture.account("generic");
+    fixture.contact_incoming(
+        &account_id,
+        &inbox,
+        "to@example.test",
+        "Pending Sent sender",
+    );
+    let draft = contact_draft(&account_id);
+    fixture.sync.queue_send(&draft).unwrap();
+    fixture
+        .database
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE outbox SET smtp_accepted=1,state='preparing' WHERE id=?1",
+                [&draft.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    crate::compose::recover_outbox(&fixture.database).unwrap();
+    let sync = fixture.sync.clone();
+    let account = sync.accounts.get(&account_id).unwrap();
+    assert!(!account.settings.auto_saves_sent);
+    let worker = tokio::spawn(async move {
+        crate::compose::deliver_in_background(&sync, &account).await;
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while contacts::find(&fixture.database, "to@example.test")
+            .unwrap()
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("accepted work should contribute evidence before trying to append Sent");
+    worker.abort();
+    assert_eq!(fixture.sync.outbox().unwrap().len(), 1);
+    assert!(fixture.sync.outbox().unwrap()[0].smtp_accepted);
+    assert_eq!(
+        contacts::find(&fixture.database, "to@example.test")
+            .unwrap()
+            .unwrap()
+            .display_name,
+        "Pending Sent sender"
+    );
 }
 
 #[tokio::test]

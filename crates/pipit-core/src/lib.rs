@@ -4,6 +4,7 @@ pub mod avatars;
 pub mod blobs;
 pub mod compose;
 pub mod config;
+pub mod contacts;
 pub mod database;
 pub mod discovery;
 pub mod email_ai;

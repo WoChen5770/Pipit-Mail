@@ -1,6 +1,7 @@
 mod account_commands;
 mod attachment_commands;
 mod compose_commands;
+mod contact_commands;
 mod desktop;
 mod email_ai_commands;
 mod mail_commands;
@@ -236,6 +237,13 @@ pub fn run() {
             mail_commands::read_message,
             mail_commands::trust_sender,
             mail_commands::export_message,
+            contact_commands::list_contacts,
+            contact_commands::get_contact,
+            contact_commands::find_contact,
+            contact_commands::get_message_contact,
+            contact_commands::save_message_contact,
+            contact_commands::rename_contact,
+            contact_commands::remove_contact,
             compose_commands::list_signatures,
             compose_commands::save_signature,
             compose_commands::delete_signature,

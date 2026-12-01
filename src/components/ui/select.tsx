@@ -38,7 +38,7 @@ export function Select({
   const isPlaceholder = !selected && Boolean(placeholder);
 
   return (
-    <div className={cn("select-field", className)}>
+    <div className={cn("select-field w-full", className)}>
       <Dropdown.Root open={disabled ? false : open} onOpenChange={(next) => { if (!next || !disabled) setOpen(next); }}>
         <Dropdown.Trigger asChild>
           <button

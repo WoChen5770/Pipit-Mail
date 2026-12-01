@@ -51,7 +51,7 @@ pub(super) async fn synchronize_folder(
     account: &Account,
     connection: &mut ImapConnection,
     folder: &RemoteFolder,
-    mut batch_done: impl FnMut(),
+    mut batch_done: impl FnMut(bool),
 ) -> Result<()> {
     let mailbox = select_folder(connection, &folder.name).await?;
     let validity = mailbox
@@ -84,7 +84,7 @@ pub(super) async fn synchronize_folder(
     for ids in missing.chunks(80) {
         let items =
             fetch_metadata(accounts, account, connection, &folder.name, validity, ids).await?;
-        database.with_connection(|db| {
+        let contacts_changed = database.with_connection(|db| {
             let transaction = db.transaction()?;
             for item in &items {
                 import(
@@ -98,10 +98,11 @@ pub(super) async fn synchronize_folder(
                 )?;
             }
             update_unread(&transaction, &account.id)?;
+            let contacts_changed = crate::contacts::reconcile_in(&transaction, 100)? > 0;
             transaction.commit()?;
-            Ok(())
+            Ok(contacts_changed)
         })?;
-        batch_done();
+        batch_done(contacts_changed);
     }
 
     let all = if known.is_empty() || filter == "ALL" {
@@ -179,7 +180,7 @@ pub(super) async fn synchronize_folder(
         transaction.commit()?;
         Ok(())
     })?;
-    batch_done();
+    batch_done(false);
     Ok(())
 }
 
@@ -323,6 +324,7 @@ fn import(
         attachment_parts(structure, "", &mut attachments);
         store_attachment_parts(db, &id, &attachments)?;
     }
+    crate::contacts::record_message(db, &id)?;
     Ok(())
 }
 

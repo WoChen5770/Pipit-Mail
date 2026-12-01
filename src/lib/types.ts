@@ -105,6 +105,10 @@ export interface MessageSummary {
 }
 export type GroupedMessage = MessageSummary & { group?: MessageGroup; group_key?: SenderSubject };
 export interface MailAddress { name: string; address: string }
+export interface Contact { id: string; email: string; display_name: string }
+export interface ContactQuery { query?: string; offset?: number; limit?: number; exclude?: string[] }
+export interface ContactPage { contacts: Contact[]; total: number }
+export interface MessageContact { email: string; display_name: string; contact: Contact | null }
 export interface MessageHeaders extends MessageSummary { to: MailAddress[]; cc: MailAddress[]; reply_to: MailAddress[]; message_id_header: string | null }
 export interface ReadingMessage {
   headers: MessageHeaders; html: string; stylesheet: string; text: string; references: string[];
@@ -136,6 +140,7 @@ export interface Rule { id: string; name: string; enabled: boolean; priority: nu
 export interface RuleResult { matched: number; skipped: number }
 export type CoreEvent =
   | { type: "accounts_changed" }
+  | { type: "contacts_changed" }
   | { type: "mail_changed"; account_id: string }
   | { type: "sync_status"; account_id: string; phase: string; message: string | null }
   | { type: "attachment_progress"; attachment_id: string; downloaded: number; total: number }

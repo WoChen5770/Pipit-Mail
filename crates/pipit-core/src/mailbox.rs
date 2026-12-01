@@ -9,6 +9,18 @@ pub struct MailAddress {
     pub address: String,
 }
 
+pub fn parse_address(value: &str) -> Result<lettre::Address> {
+    value
+        .trim()
+        .parse()
+        .map_err(|_| CoreError::InvalidInput(format!("邮箱地址无效（{value}）")))
+}
+
+pub fn normalize_address(value: &str) -> Result<String> {
+    parse_address(value)?;
+    Ok(value.trim().to_lowercase())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Folder {
     pub id: String,

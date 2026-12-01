@@ -426,9 +426,7 @@ fn mailbox(value: &MailAddress) -> Result<Mailbox> {
 }
 
 fn parse_address(value: &str) -> Result<Address> {
-    value
-        .parse()
-        .map_err(|_| CoreError::InvalidInput(format!("邮箱地址无效（{value}）")))
+    crate::mailbox::parse_address(value)
 }
 
 fn safe_message_id(id: &str) -> bool {

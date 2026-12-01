@@ -140,6 +140,38 @@ struct Work {
     accepted: bool,
 }
 
+impl MailSync {
+    pub(crate) fn record_smtp_acceptance(&self, id: &str) -> Result<()> {
+        let contacts_changed = self.database.with_connection(|db| {
+            let transaction = db.transaction()?;
+            let (account_id, draft): (String, Draft) = transaction
+                .query_row(
+                    "SELECT account_id,draft_json FROM outbox WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get(0)?, decode_json(row, 1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| CoreError::NotFound("发件箱邮件已不存在".into()))?;
+            transaction.execute(
+                "UPDATE outbox SET smtp_accepted=1,state='preparing',last_error=NULL WHERE id=?1",
+                [id],
+            )?;
+            crate::contacts::record_outgoing(
+                &transaction,
+                &account_id,
+                draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
+            )?;
+            let contacts_changed = crate::contacts::reconcile_in(&transaction, 100)? > 0;
+            transaction.commit()?;
+            Ok(contacts_changed)
+        })?;
+        if contacts_changed {
+            self.emit(crate::events::CoreEvent::ContactsChanged);
+        }
+        Ok(())
+    }
+}
+
 pub(crate) async fn deliver_in_background(sync: &MailSync, account: &Account) {
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -207,14 +239,15 @@ async fn deliver(
 ) -> std::result::Result<(), (CoreError, bool)> {
     let certain = |error| (error, false);
     let auto_saves_sent = account.settings.auto_saves_sent;
+    if work.accepted {
+        sync.record_smtp_acceptance(&work.id).map_err(certain)?;
+    }
     if !work.accepted || !auto_saves_sent {
         let raw = sync.blobs.read_eml(&work.eml_path).map_err(certain)?;
         if !work.accepted {
             send_smtp(sync, account, work, &raw).await?;
-            sync.database.with_connection(|db| {
-                db.execute("UPDATE outbox SET smtp_accepted=1,state='preparing', last_error=NULL WHERE id=?1", [&work.id])?;
-                Ok(())
-            }).map_err(|error| (error, true))?;
+            sync.record_smtp_acceptance(&work.id)
+                .map_err(|error| (error, true))?;
         }
         if !auto_saves_sent {
             let mut connection = sync.accounts.imap(account).await.map_err(certain)?;

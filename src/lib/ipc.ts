@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals } from "./types";
 import type { AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, Outgoing, Rule, RuleResult, Signature } from "./types";
 import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationUpdate } from "./types";
+import type { Contact, ContactPage, ContactQuery, MessageContact } from "./types";
 
 interface AccountDraft { id?: string; settings: AccountSettings; profile?: SetupProfileId }
 
@@ -46,6 +47,13 @@ interface Commands {
   read_message: { args: { id: string; loadImages: boolean }; result: ReadingMessage };
   trust_sender: { args: { id: string }; result: void };
   export_message: { args: { id: string }; result: boolean };
+  list_contacts: { args: { request: ContactQuery }; result: ContactPage };
+  get_contact: { args: { id: string }; result: Contact };
+  find_contact: { args: { email: string }; result: Contact | null };
+  get_message_contact: { args: { messageId: string }; result: MessageContact | null };
+  save_message_contact: { args: { messageId: string; displayName: string }; result: Contact };
+  rename_contact: { args: { id: string; displayName: string }; result: Contact };
+  remove_contact: { args: { id: string }; result: void };
   list_signatures: { args: { accountId?: string }; result: Signature[] };
   save_signature: { args: { signature: Signature }; result: Signature };
   delete_signature: { args: { id: string }; result: void };

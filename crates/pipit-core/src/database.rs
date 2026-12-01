@@ -9,6 +9,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/004_composition.sql"),
     include_str!("../migrations/005_folder_management.sql"),
     include_str!("../migrations/006_account_avatars.sql"),
+    include_str!("../migrations/007_local_contacts.sql"),
 ];
 
 pub struct Database {

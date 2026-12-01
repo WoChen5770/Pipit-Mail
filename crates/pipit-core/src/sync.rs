@@ -92,6 +92,7 @@ pub struct MailSync {
     pub accounts: Arc<Accounts>,
     emit: Box<dyn Fn(CoreEvent) + Send + Sync>,
     workers: Mutex<HashMap<String, Worker>>,
+    contact_worker: Mutex<Option<JoinHandle<()>>>,
     folder_locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     intervals: watch::Sender<SyncIntervals>,
     foreground_fetches: AtomicUsize,
@@ -111,6 +112,7 @@ impl MailSync {
             accounts,
             emit: Box::new(emit),
             workers: Mutex::new(HashMap::new()),
+            contact_worker: Mutex::new(None),
             folder_locks: Mutex::new(HashMap::new()),
             intervals: watch::channel(SyncIntervals::from(&Preferences::default())).0,
             foreground_fetches: AtomicUsize::new(0),
@@ -130,6 +132,13 @@ impl MailSync {
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
+        let mut contacts = self.contact_worker.lock().await;
+        if contacts.is_none() {
+            *contacts = Some(tokio::spawn(crate::contacts::run_in_background(
+                self.clone(),
+            )));
+        }
+        drop(contacts);
         let mut workers = self.workers.lock().await;
         for account in self.accounts.list()? {
             if account.settings.enabled && !workers.contains_key(&account.id) {
@@ -175,6 +184,10 @@ impl MailSync {
     }
 
     pub async fn shutdown(&self) {
+        if let Some(worker) = self.contact_worker.lock().await.take() {
+            worker.abort();
+            let _ = worker.await;
+        }
         let mut workers = self.workers.lock().await;
         let stops = workers.drain().map(|(_, worker)| Self::stop(worker));
         futures_util::future::join_all(stops).await;
@@ -302,7 +315,12 @@ impl MailSync {
                     account,
                     &mut connection,
                     folder,
-                    || self.changed(&account.id),
+                    |contacts_changed| {
+                        self.changed(&account.id);
+                        if contacts_changed {
+                            self.emit(CoreEvent::ContactsChanged);
+                        }
+                    },
                 )
                 .await?;
             }

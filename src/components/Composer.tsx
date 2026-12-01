@@ -2,12 +2,14 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { FileText, ImagePlus, Paperclip, RefreshCw, Send, Trash2, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
-import type { Account, ComposeAsset, ComposeKind, Draft, MailAddress, Outgoing, ReadingMessage, Signature } from "../lib/types";
+import type { Account, ComposeAsset, ComposeKind, Draft, Outgoing, ReadingMessage, Signature } from "../lib/types";
+import { addressKey, dedupeAddresses as dedupe } from "../lib/recipients";
 import { useWorkspace } from "../store";
 import type { EditorHandle } from "./Editor";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Select } from "./ui/select";
+import { RecipientAddresses as Addresses } from "./RecipientInput";
 
 export type ComposeRequest = { kind: ComposeKind; message?: ReadingMessage } | { draft: Draft };
 
@@ -33,22 +35,13 @@ function defaultSignature(signatures: Signature[], account: string, kind: Compos
     (kind === "new" ? signature.is_default_new : signature.is_default_reply));
 }
 
-function dedupe(addresses: MailAddress[], seen: Set<string>) {
-  return addresses.filter(({ address }) => {
-    const key = address.toLowerCase();
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 function initialize(request: ComposeRequest, accounts: Account[], signatures: Signature[]): Draft {
   if ("draft" in request) return request.draft;
   const header = request.message?.headers;
   const accountId = accounts.find((account) => account.id === header?.account_id)?.id ?? accounts.find((account) => account.enabled)?.id ?? accounts[0]?.id ?? "";
   const signature = defaultSignature(signatures, accountId, request.kind);
   const isReply = request.kind === "reply" || request.kind === "reply_all";
-  const seen = new Set(accounts.map((account) => account.email.toLowerCase()));
+  const seen = new Set(accounts.map((account) => addressKey(account.email)));
   const recipients = header?.reply_to.length ? header.reply_to : header ? [{ name: header.sender_name, address: header.sender_address }] : [];
   const to = isReply ? dedupe(request.kind === "reply_all" ? [...recipients, ...header?.to ?? []] : recipients, seen) : [];
   const cc = request.kind === "reply_all" ? dedupe(header?.cc ?? [], seen) : [];
@@ -63,44 +56,6 @@ function initialize(request: ComposeRequest, accounts: Account[], signatures: Si
   return { id: newId(), account_id: accountId, subject, to, cc, bcc: [], html, asset_ids: [],
     in_reply_to: inReplyTo, references: inReplyTo ? [...new Set([...(request.message?.references ?? []), inReplyTo])] : [], signature_id: signature?.id ?? null,
     signature_html: signature?.html ?? "", kind: request.kind, updated_at: 0 };
-}
-
-function Addresses({ label, values, change, register }: {
-  label: string;
-  values: MailAddress[];
-  change: (values: MailAddress[]) => void;
-  register: (value: string) => void;
-}) {
-  const [text, setText] = useState("");
-  function add() {
-    const raw = text.trim();
-    if (!raw) return;
-    const addresses = raw.split(/[;,，；]+/).map((value) => value.trim()).filter(Boolean);
-    const parsed = addresses.map((value) => {
-      const match = /^(.*?)\s*<([^<>]+)>$/.exec(value);
-      return { name: match?.[1].trim() ?? "", address: match?.[2].trim() ?? value };
-    });
-    if (parsed.some(({ address }) => !/^[^@\s<>]+@[^@\s<>]+$/.test(address))) return;
-    const seen = new Set(values.map(({ address }) => address.toLowerCase()));
-    change([...values, ...dedupe(parsed, seen)]);
-    setText("");
-    register("");
-  }
-  return <div className="compose-address-row">
-    <label className="compose-label" htmlFor={"compose-" + label}>{label}</label>
-    <div className="compose-address-box">
-      {values.map((entry, index) => <span className="address-chip" key={entry.address} title={entry.address}>{entry.name || entry.address}
-        <button type="button" aria-label={"移除 " + entry.address} onClick={() => change(values.filter((_, at) => at !== index))}><X size={12} /></button>
-      </span>)}
-      <input id={"compose-" + label} className="compose-address-input" value={text}
-        onChange={(event) => { setText(event.target.value); register(event.target.value); }}
-        onBlur={add} onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === "Enter" || event.key === "," || event.key === ";") { event.preventDefault(); add(); }
-          if (event.key === "Backspace" && !text && values.length) change(values.slice(0, -1));
-        }} autoComplete="off" spellCheck={false} />
-    </div>
-  </div>;
 }
 
 export function Composer({ request, onClose }: { request: ComposeRequest; onClose: () => void }) {
@@ -233,9 +188,9 @@ function ComposeForm({ request, accounts, signatures, onClose }: { request: Comp
       <div className="compose-address-row"><label className="compose-label" htmlFor="compose-from">发件人</label>
         <Select id="compose-from" ariaLabel="发件人" value={draft.account_id} disabled={busy} onValueChange={switchAccount} options={accounts.map((account) => ({ value: account.id, label: `${account.display_name} · ${account.email}` }))} />
       </div>
-      <Addresses label="收件人" values={draft.to} change={(to) => update({ to })} register={(value) => { input.current.to = value; }} />
-      {showCc && <Addresses label="抄送" values={draft.cc} change={(cc) => update({ cc })} register={(value) => { input.current.cc = value; }} />}
-      {showBcc && <Addresses label="密送" values={draft.bcc} change={(bcc) => update({ bcc })} register={(value) => { input.current.bcc = value; }} />}
+      <Addresses label="收件人" values={draft.to} disabled={busy} change={(to) => update({ to })} register={(value) => { input.current.to = value; }} />
+      {showCc && <Addresses label="抄送" values={draft.cc} disabled={busy} change={(cc) => update({ cc })} register={(value) => { input.current.cc = value; }} />}
+      {showBcc && <Addresses label="密送" values={draft.bcc} disabled={busy} change={(bcc) => update({ bcc })} register={(value) => { input.current.bcc = value; }} />}
       {(!showCc || !showBcc) && <div className="flex justify-end gap-1">{!showCc && <Button variant="ghost" size="sm" onClick={() => setShowCc(true)}>添加抄送</Button>}{!showBcc && <Button variant="ghost" size="sm" onClick={() => setShowBcc(true)}>添加密送</Button>}</div>}
       <label className="compose-address-row"><span className="compose-label">主题</span><input className="field-input" value={draft.subject} onChange={(event) => update({ subject: event.target.value })} /></label>
       <Suspense fallback={<p className="text-xs text-muted-foreground">正在载入编辑器…</p>}><Editor value={draft.html} onChange={(html) => update({ html })} handle={editor} /></Suspense>

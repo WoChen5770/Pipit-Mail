@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Download, ExternalLink, File, FileImage, FileText, FolderOpen, Paperclip, Search } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Download, ExternalLink, File, FileImage, FileText, FolderOpen, Paperclip, RotateCcw, Search, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native, onCoreEvent } from "../lib/ipc";
 import type { AttachmentCategory, AttachmentEntry, AttachmentPreview, AttachmentSort } from "../lib/types";
@@ -84,6 +84,9 @@ export function AttachmentCenter() {
   const [error, setError] = useState("");
   const [active, setActive] = useState<AttachmentEntry | null>(null);
   const [loading, setLoading] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const filtered = !!query.trim() || !!account || category !== "all" || sort !== "newest";
+  const reset = () => { setPage(0); setQuery(""); setAccount(""); setCategory("all"); setSort("newest"); };
   useEffect(() => {
     if (!native) return;
     let live = true;
@@ -100,13 +103,25 @@ export function AttachmentCenter() {
     }, 130);
     return () => { live = false; window.clearTimeout(timer); };
   }, [query, account, category, sort, page, revision]);
-  return <main className="utility-pane">
-    <header className="pane-header" data-tauri-drag-region><h1>附件中心</h1></header>
-    <div className="flex flex-wrap items-center gap-2 px-6 pb-3">
-      <label className="search-input !m-0 min-w-44 flex-1"><Search size={14.5} /><input value={query} aria-label="搜索附件" placeholder="搜索文件名或发件人" onChange={(event) => { setPage(0); setQuery(event.target.value); }} /></label>
-      <Select className="w-44" ariaLabel="按账户筛选" value={account} onValueChange={(value) => { setPage(0); setAccount(value); }} options={[{ value: "", label: "全部账户" }, ...accounts.map((item) => ({ value: item.id, label: item.display_name }))]} />
-      <Select className="w-32" ariaLabel="按类型筛选" value={category} onValueChange={(value) => { setPage(0); setCategory(value as AttachmentCategory); }} options={categories.map(([id, label]) => ({ value: id, label }))} />
-      <Select className="w-32" ariaLabel="附件排序" align="end" value={sort} onValueChange={(value) => { setPage(0); setSort(value as AttachmentSort); }} options={sorts.map(([id, label]) => ({ value: id, label }))} />
+  return <main className="utility-pane attachment-center">
+    <header className="pane-header attachment-header" data-tauri-drag-region>
+      <h1>附件中心</h1>
+      <div className="attachment-header-actions">
+        <span className="list-subtitle" role="status">{loading ? "正在载入…" : `已显示 ${rows.length} 个附件`}</span>
+        {filtered && <Button variant="ghost" size="sm" onClick={reset}><RotateCcw />重置筛选</Button>}
+      </div>
+    </header>
+    <div className="attachment-toolbar">
+      <label className="search-input attachment-search">
+        <Search size={14.5} />
+        <input ref={searchInput} value={query} aria-label="搜索附件" placeholder="搜索文件名或发件人" onChange={(event) => { setPage(0); setQuery(event.target.value); }} />
+        {query && <button type="button" aria-label="清除附件搜索" onClick={() => { setPage(0); setQuery(""); searchInput.current?.focus(); }}><X size={14} /></button>}
+      </label>
+      <div className="attachment-filters" role="group" aria-label="附件筛选与排序">
+        <Select ariaLabel="按账户筛选" value={account} onValueChange={(value) => { setPage(0); setAccount(value); }} options={[{ value: "", label: "全部账户" }, ...accounts.map((item) => ({ value: item.id, label: item.display_name }))]} />
+        <Select ariaLabel="按类型筛选" value={category} onValueChange={(value) => { setPage(0); setCategory(value as AttachmentCategory); }} options={categories.map(([id, label]) => ({ value: id, label }))} />
+        <Select className="attachment-sort" ariaLabel="附件排序" align="end" value={sort} onValueChange={(value) => { setPage(0); setSort(value as AttachmentSort); }} options={sorts.map(([id, label]) => ({ value: id, label }))} />
+      </div>
     </div>
     {!rows.length && <div className="empty-state"><Paperclip size={28} strokeWidth={1.4} /><p role={error ? "alert" : "status"}>{error || (loading ? "正在载入附件…" : "未找到附件")}</p></div>}
     {rows.length > 0 && <div className="utility-scroll space-y-2">
