@@ -137,7 +137,12 @@ fn store_folders(
             )?;
         }
         let existing: Vec<String> = {
-            let mut statement = transaction.prepare("SELECT name FROM folders WHERE account_id=?1")?;
+            let mut statement = transaction.prepare(
+                "SELECT f.name FROM folders f WHERE f.account_id=?1 AND NOT EXISTS (
+                    SELECT 1 FROM pending_ops p WHERE p.account_id=f.account_id AND p.kind='move'
+                    AND json_extract(p.payload_json,'$.to_id')=f.id
+                    AND json_extract(p.payload_json,'$.ensure_target')=1)",
+            )?;
             let rows = statement.query_map([&account.id], |row| row.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
@@ -145,7 +150,11 @@ fn store_folders(
             transaction.execute("DELETE FROM folders WHERE account_id=?1 AND name=?2", params![account.id, name])?;
         }
         transaction.commit()?;
-        stored_folders(db, &account.id, false)
+        let folders = stored_folders(db, &account.id, false)?;
+        Ok(folders
+            .into_iter()
+            .filter(|folder| current.contains(folder.name.as_str()))
+            .collect())
     })
 }
 
@@ -724,6 +733,31 @@ mod tests {
                 auth_state: AuthState::Ready,
             },
         )
+    }
+
+    #[test]
+    fn folder_refresh_preserves_the_local_destination_for_a_queued_archive() {
+        use super::super::mutations::{enqueue, Mutation};
+
+        let (db, account) = setup();
+        db.with_connection(|db| {
+            enqueue(db, "shared", &Mutation::Archive, Some("inbox"))?;
+            Ok(())
+        }).unwrap();
+
+        let listed = [ListedFolder { name: "INBOX".into(), delimiter: Some("/".into()), attributes: vec![] }];
+        let folders = store_folders(&db, &account, &listed, false).unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].id, "inbox");
+        db.with_connection(|db| {
+            let destination: String = db.query_row(
+                "SELECT f.name FROM messages m JOIN folders f ON f.id=m.move_to WHERE m.id='shared'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(destination, "Archive");
+            Ok(())
+        }).unwrap();
     }
 
     async fn perform(

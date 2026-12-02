@@ -1,78 +1,148 @@
 use crate::{database::Database, CoreError, Result};
-use rusqlite::params;
-use serde::{Deserialize, Serialize};
+use mail_parser::decoders::html::html_to_text;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Signature {
+#[derive(Debug, Serialize)]
+pub struct AccountSignature {
     pub id: String,
     pub account_id: String,
-    pub name: String,
     pub html: String,
-    pub is_default_new: bool,
-    pub is_default_reply: bool,
 }
 
-pub fn list(database: &Database, account_id: Option<&str>) -> Result<Vec<Signature>> {
-    database.with_connection(|db| {
-        let mut statement = db.prepare(
-            "SELECT id,account_id,name,html,is_default_new,is_default_reply
-            FROM signatures WHERE (?1 IS NULL OR account_id=?1) ORDER BY name COLLATE NOCASE,id",
-        )?;
-        let rows = statement.query_map([account_id], |row| {
-            Ok(Signature {
-                id: row.get(0)?,
-                account_id: row.get(1)?,
-                name: row.get(2)?,
-                html: row.get(3)?,
-                is_default_new: row.get(4)?,
-                is_default_reply: row.get(5)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    })
+pub fn list_dedicated(database: &Database) -> Result<Vec<AccountSignature>> {
+    database.with_connection(|db| effective_dedicated(db, None))
 }
 
-pub fn save(database: &Database, mut signature: Signature) -> Result<Signature> {
-    signature.name = signature.name.trim().into();
-    if signature.name.is_empty()
-        || signature.name.chars().count() > 100
-        || signature.html.len() > 100_000
-    {
-        return Err(CoreError::InvalidInput(
-            "请填写签名名称，正文最多 100 KB".into(),
-        ));
+fn effective_dedicated(db: &Connection, account_id: Option<&str>) -> Result<Vec<AccountSignature>> {
+    let mut statement = db.prepare(
+        "SELECT id,account_id,html FROM signatures
+         WHERE (is_default_new OR is_default_reply) AND (?1 IS NULL OR account_id=?1)
+         ORDER BY account_id,is_default_new DESC,name COLLATE NOCASE,id",
+    )?;
+    let rows = statement.query_map([account_id], |row| {
+        Ok(AccountSignature {
+            id: row.get(0)?,
+            account_id: row.get(1)?,
+            html: row.get(2)?,
+        })
+    })?;
+    let mut effective: Vec<AccountSignature> = Vec::new();
+    for row in rows {
+        let mut signature = row?;
+        if effective
+            .last()
+            .is_some_and(|previous| previous.account_id == signature.account_id)
+        {
+            continue;
+        }
+        normalize_html(&mut signature.html);
+        if !signature.html.is_empty() {
+            effective.push(signature);
+        }
     }
-    if signature.id.is_empty() {
-        signature.id = Uuid::new_v4().to_string();
-    }
+    Ok(effective)
+}
+
+pub fn save_dedicated(
+    database: &Database,
+    account_id: &str,
+    mut html: String,
+) -> Result<Option<AccountSignature>> {
+    validate_html(&mut html)?;
     database.with_connection(|db| {
         let transaction = db.transaction()?;
-        if signature.is_default_new {
-            transaction.execute("UPDATE signatures SET is_default_new=0 WHERE account_id=?1", [&signature.account_id])?;
-        }
-        if signature.is_default_reply {
-            transaction.execute("UPDATE signatures SET is_default_reply=0 WHERE account_id=?1", [&signature.account_id])?;
-        }
-        let changed = transaction.execute(
-            "INSERT INTO signatures(id,account_id,name,html,is_default_new,is_default_reply)
-            VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET name=excluded.name,html=excluded.html,
-            is_default_new=excluded.is_default_new,is_default_reply=excluded.is_default_reply
-            WHERE signatures.account_id=excluded.account_id",
-            params![signature.id,signature.account_id,signature.name,signature.html,signature.is_default_new,signature.is_default_reply],
+        let signature = if html.is_empty() {
+            None
+        } else {
+            let id = effective_dedicated(&transaction, Some(account_id))?
+                .pop()
+                .map_or_else(|| Uuid::new_v4().to_string(), |previous| previous.id);
+            Some(AccountSignature { id, account_id: account_id.into(), html })
+        };
+        transaction.execute(
+            "UPDATE signatures SET is_default_new=0,is_default_reply=0
+             WHERE account_id=?1 AND (is_default_new OR is_default_reply)",
+            [account_id],
         )?;
-        if changed != 1 {
-            return Err(CoreError::InvalidInput("签名属于其他账户".into()));
+        if let Some(signature) = &signature {
+            transaction.execute(
+                "INSERT INTO signatures(id,account_id,name,html,is_default_new,is_default_reply)
+                 VALUES (?1,?2,'专用签名',?3,1,1)
+                 ON CONFLICT(id) DO UPDATE SET html=excluded.html,is_default_new=1,is_default_reply=1",
+                params![signature.id, account_id, signature.html],
+            )?;
         }
         transaction.commit()?;
-        Ok(())
-    })?;
-    Ok(signature)
+        Ok(signature)
+    })
 }
 
-pub fn delete(database: &Database, id: &str) -> Result<()> {
+fn validate_html(html: &mut String) -> Result<()> {
+    if html.len() > 100_000 {
+        return Err(CoreError::InvalidInput("签名正文最多 100 KB".into()));
+    }
+    normalize_html(html);
+    Ok(())
+}
+
+fn normalize_html(html: &mut String) {
+    if !html_to_text(html).chars().any(|character| {
+        !character.is_whitespace() && !matches!(character, '\u{200b}' | '\u{feff}')
+    }) && dom_query::Document::from(html.as_str())
+        .select("img[src], hr")
+        .nodes()
+        .is_empty()
+    {
+        html.clear();
+    }
+}
+
+pub fn global(database: &Database) -> Result<String> {
     database.with_connection(|db| {
-        db.execute("DELETE FROM signatures WHERE id=?1", [id])?;
-        Ok(())
+        Ok(db
+            .query_row("SELECT html FROM global_signature WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .unwrap_or_default())
     })
+}
+
+pub fn save_global(database: &Database, mut html: String) -> Result<String> {
+    validate_html(&mut html)?;
+    database.with_connection(|db| {
+        if html.is_empty() {
+            db.execute("DELETE FROM global_signature WHERE id=1", [])?;
+        } else {
+            db.execute(
+                "INSERT INTO global_signature(id,html) VALUES (1,?1) ON CONFLICT(id) DO UPDATE SET html=excluded.html",
+                [&html],
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(html)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn global_blank_content_clears_the_signature() {
+        let database = Database::open(":memory:").unwrap();
+        assert_eq!(
+            save_global(&database, "<p>Global signature</p>".into()).unwrap(),
+            "<p>Global signature</p>"
+        );
+        assert_eq!(global(&database).unwrap(), "<p>Global signature</p>");
+        assert_eq!(
+            save_global(&database, "<p> &nbsp; <br>\u{200b}</p>".into()).unwrap(),
+            ""
+        );
+        assert_eq!(global(&database).unwrap(), "");
+        assert_eq!(save_global(&database, "<hr>".into()).unwrap(), "<hr>");
+    }
 }

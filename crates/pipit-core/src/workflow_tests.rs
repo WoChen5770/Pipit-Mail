@@ -10,7 +10,7 @@ use crate::{
     mailbox::{self, MailAddress, MailFilter, MailListRequest, MailListScope, MailView},
     rules::{self, Action, Condition, Field, MatchMode, Operator, Rule},
     secrets::MemorySecretStore,
-    signatures::{self, Signature},
+    signatures,
     sync::{MailSync, Mutation},
 };
 use mail_parser::MessageParser;
@@ -22,15 +22,17 @@ use std::{
 use tempfile::TempDir;
 use uuid::Uuid;
 
-struct Fixture {
+mod mail_identities;
+
+pub(crate) struct Fixture {
     _directory: TempDir,
-    sync: Arc<MailSync>,
-    database: Arc<Database>,
+    pub(crate) sync: Arc<MailSync>,
+    pub(crate) database: Arc<Database>,
     events: Arc<Mutex<Vec<CoreEvent>>>,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let paths = DataPaths::initialize(directory.path()).unwrap();
         let database = Arc::new(Database::open(&paths.database).unwrap());
@@ -56,7 +58,7 @@ impl Fixture {
         }
     }
 
-    fn account(&self, provider: &str) -> (String, String) {
+    pub(crate) fn account(&self, provider: &str) -> (String, String) {
         let id = Uuid::new_v4().to_string();
         let folder = format!("{provider}-inbox");
         self.database.with_connection(|db| {
@@ -70,7 +72,7 @@ impl Fixture {
         (id, folder)
     }
 
-    fn message(&self, account: &str, folder: &str, subject: &str, arrival: bool) -> String {
+    pub(crate) fn message(&self, account: &str, folder: &str, subject: &str, arrival: bool) -> String {
         let id = Uuid::new_v4().to_string();
         self.database.with_connection(|db| {
             db.execute("INSERT INTO messages(id,account_id,subject,sender_name,sender_address,date,is_arrival)
@@ -488,7 +490,9 @@ fn sender_subject_groups_cover_all_pages_and_respect_mail_filters_and_folders() 
     assert_eq!(singles[0].summary.id, different_sender);
     assert_eq!(singles[1].summary.id, different_subject);
     assert_eq!(
-        mailbox::inbox_counts(&fixture.database, None).unwrap().all,
+        mailbox::inbox_counts(&fixture.database, None)
+            .unwrap()
+            .all,
         8
     );
 
@@ -715,18 +719,9 @@ async fn cached_mime_attachments_deduplicate_and_read_offline() {
 fn saves_and_recovers_draft_with_private_bcc_and_durable_outbox() {
     let fixture = Fixture::new();
     let (account, _) = fixture.account("generic");
-    let signature = signatures::save(
-        &fixture.database,
-        Signature {
-            id: String::new(),
-            account_id: account.clone(),
-            name: "工作".into(),
-            html: "<p>财务</p>".into(),
-            is_default_new: true,
-            is_default_reply: true,
-        },
-    )
-    .unwrap();
+    let signature = signatures::save_dedicated(&fixture.database, &account, "<p>财务</p>".into())
+        .unwrap()
+        .unwrap();
     let mut draft = Draft {
         id: Uuid::new_v4().to_string(),
         account_id: account.clone(),
@@ -742,6 +737,9 @@ fn saves_and_recovers_draft_with_private_bcc_and_durable_outbox() {
         in_reply_to: None,
         references: Vec::new(),
         signature_id: Some(signature.id),
+        sender: None,
+        signature_automatic: None,
+        send_separately: false,
         signature_html: signature.html,
         kind: ComposeKind::New,
         updated_at: 0,
@@ -823,6 +821,9 @@ async fn clears_delivered_qq_mail_from_the_outbox_for_a_legacy_account() {
         in_reply_to: None,
         references: Vec::new(),
         signature_id: None,
+        sender: None,
+        signature_automatic: None,
+        send_separately: false,
         signature_html: String::new(),
         kind: ComposeKind::New,
         updated_at: 0,
@@ -880,6 +881,9 @@ fn contact_draft(account_id: &str) -> Draft {
         in_reply_to: None,
         references: vec![],
         signature_id: None,
+        sender: None,
+        signature_automatic: None,
+        send_separately: false,
         signature_html: String::new(),
         kind: ComposeKind::New,
         updated_at: 0,
@@ -997,6 +1001,41 @@ fn contact_evidence_and_smtp_acceptance_commit_atomically() {
     assert!(contacts::find(&fixture.database, "to@example.test")
         .unwrap()
         .is_some());
+}
+
+#[test]
+fn synced_copy_keeps_locally_known_bcc_after_delivery_leaves_the_queue() {
+    use contacts::correspondence::{self, Direction, MailScope};
+
+    let fixture = Fixture::new();
+    let (account, inbox) = fixture.account("generic");
+    fixture.contact_incoming(&account, &inbox, "bcc@example.test", "Private sender");
+    let draft = contact_draft(&account);
+    fixture.sync.queue_send(&draft).unwrap();
+    fixture.sync.record_smtp_acceptance(&draft.id).unwrap();
+    let contact = contacts::find(&fixture.database, "bcc@example.test").unwrap().unwrap();
+    let scope = MailScope { contact_id: contact.id.clone(), direction: Direction::Sent };
+    assert!(correspondence::messages(&fixture.database, &scope, 0, 10).unwrap().is_empty());
+    assert_eq!(correspondence::history(&fixture.database, &contact.id).unwrap().contact.sent_count, 0);
+
+    let archive = Uuid::new_v4().to_string();
+    let copy = Uuid::new_v4().to_string();
+    fixture.database.with_connection(|db| {
+        db.execute("DELETE FROM outbox WHERE id=?1", [&draft.id])?;
+        db.execute("INSERT INTO folders(id,account_id,name,role) VALUES (?1,?2,'Archive','archive')",
+            params![archive, account])?;
+        db.execute("INSERT INTO messages(id,account_id,message_id_header,sender_address,date)
+            SELECT ?1,id,?2,email,50 FROM accounts WHERE id=?3",
+            params![copy, format!("{}@pipit.local", draft.id), account])?;
+        db.execute("INSERT INTO message_folders(message_id,folder_id,uid,uidvalidity) VALUES (?1,?2,1,1)",
+            params![copy, archive])?;
+        correspondence::record(db, &copy)
+    }).unwrap();
+    let rows = correspondence::messages(&fixture.database, &scope, 0, 10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, copy);
+    assert_eq!(rows[0].folder_id.as_deref(), Some(archive.as_str()));
+    assert_eq!(correspondence::history(&fixture.database, &contact.id).unwrap().contact.sent_count, 1);
 }
 
 #[test]

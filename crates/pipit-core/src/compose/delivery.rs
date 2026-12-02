@@ -1,6 +1,6 @@
 use super::{
-    decode_json, outgoing_message_id, parse_address, read_draft, retire_remote_draft, Draft,
-    SELECT_DRAFT,
+    decode_json, outgoing_message_id, parse_address, read_draft, retire_remote_draft,
+    validate_sender, Draft, SELECT_DRAFT,
 };
 use crate::{
     accounts::{Account, AuthState},
@@ -9,10 +9,13 @@ use crate::{
     sync::{expunge_uid, MailSync},
     CoreError, Result,
 };
-use lettre::{address::Envelope, AsyncTransport};
+use lettre::{address::Envelope, AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use rusqlite::{params, OptionalExtension};
 use std::time::Duration;
 use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
 
 pub(crate) async fn sync_drafts_in_background(sync: &MailSync, account: &Account) {
     let mut delay = 3;
@@ -142,13 +145,14 @@ struct Work {
 
 impl MailSync {
     pub(crate) fn record_smtp_acceptance(&self, id: &str) -> Result<()> {
-        let contacts_changed = self.database.with_connection(|db| {
+        let (contacts_changed, account_id) = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
-            let (account_id, draft): (String, Draft) = transaction
+            let (account_id, primary, draft): (String, String, Draft) = transaction
                 .query_row(
-                    "SELECT account_id,draft_json FROM outbox WHERE id=?1",
+                    "SELECT o.account_id,a.email,o.draft_json FROM outbox o
+                     JOIN accounts a ON a.id=o.account_id WHERE o.id=?1",
                     [id],
-                    |row| Ok((row.get(0)?, decode_json(row, 1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, decode_json(row, 2)?)),
                 )
                 .optional()?
                 .ok_or_else(|| CoreError::NotFound("发件箱邮件已不存在".into()))?;
@@ -161,13 +165,21 @@ impl MailSync {
                 &account_id,
                 draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
             )?;
+            crate::contacts::correspondence::remember_delivery(
+                &transaction,
+                &account_id,
+                &outgoing_message_id(id),
+                draft.sender.as_ref().map_or(&primary, |sender| &sender.email),
+                draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
+            )?;
             let contacts_changed = crate::contacts::reconcile_in(&transaction, 100)? > 0;
             transaction.commit()?;
-            Ok(contacts_changed)
+            Ok((contacts_changed, account_id))
         })?;
         if contacts_changed {
             self.emit(crate::events::CoreEvent::ContactsChanged);
         }
+        self.changed(&account_id);
         Ok(())
     }
 }
@@ -210,26 +222,35 @@ pub(crate) async fn deliver_in_background(sync: &MailSync, account: &Account) {
             if matches!(error, CoreError::ReauthorizationRequired(_)) {
                 sync.emit(crate::events::CoreEvent::AccountsChanged);
             }
-            let state = if uncertain {
-                "uncertain"
-            } else if matches!(error, CoreError::Network(_)) {
-                "retry"
-            } else {
-                "failed"
-            };
-            let _ = sync.database.with_connection(|db| {
-                db.execute(
-                    "UPDATE outbox SET state=?2,last_error=?3,attempts=attempts+1,
-                    next_attempt_at=unixepoch()+min(300, 3 << min(attempts, 8)) WHERE id=?1",
-                    params![work.id, state, error.to_string()],
-                )?;
-                Ok(())
-            });
+            let _ = record_delivery_failure(sync, &work.id, &error, uncertain);
         } else {
             sync.wake(Some(&account.id)).await;
         }
         sync.changed(&account.id);
     }
+}
+
+fn record_delivery_failure(
+    sync: &MailSync,
+    id: &str,
+    error: &CoreError,
+    uncertain: bool,
+) -> Result<()> {
+    let state = if uncertain {
+        "uncertain"
+    } else if matches!(error, CoreError::Network(_)) {
+        "retry"
+    } else {
+        "failed"
+    };
+    sync.database.with_connection(|db| {
+        db.execute(
+            "UPDATE outbox SET state=?2,last_error=?3,attempts=attempts+1,
+             next_attempt_at=unixepoch()+min(300, 3 << min(attempts, 8)) WHERE id=?1",
+            params![id, state, error.to_string()],
+        )?;
+        Ok(())
+    })
 }
 
 async fn deliver(
@@ -285,18 +306,10 @@ async fn send_smtp(
     raw: &[u8],
 ) -> std::result::Result<(), (CoreError, bool)> {
     let certain = |error| (error, false);
-    let recipients = work
-        .draft
-        .to
-        .iter()
-        .chain(&work.draft.cc)
-        .chain(&work.draft.bcc)
-        .map(|entry| parse_address(&entry.address))
-        .collect::<Result<Vec<_>>>()
+    sync.database
+        .with_connection(|db| validate_sender(db, account, &work.draft))
         .map_err(certain)?;
-    let sender = parse_address(&account.settings.email).map_err(certain)?;
-    let envelope = Envelope::new(Some(sender), recipients)
-        .map_err(|_| certain(CoreError::InvalidInput("请至少填写一位收件人".into())))?;
+    let envelope = submission_envelope(account, &work.draft).map_err(certain)?;
     let settings = &account.settings;
     let mut secret = sync.accounts.auth_secret(account).await.map_err(certain)?;
     for refresh in [false, true] {
@@ -330,20 +343,10 @@ async fn send_smtp(
                 )))
             }
         }
-        sync.database
-            .with_connection(|db| {
-                db.execute("UPDATE outbox SET state='sending' WHERE id=?1", [&work.id])?;
-                Ok(())
-            })
-            .map_err(certain)?;
-        match tokio::time::timeout(NETWORK_TIMEOUT, transport.send_raw(&envelope, raw)).await {
-            Ok(Ok(_)) => return Ok(()),
-            Ok(Err(error)) if error.status().is_some() => {
-                let error = smtp_error(error);
-                if matches!(error, CoreError::Authentication(_))
-                    && settings.auth_type == AuthType::Oauth2
-                    && !refresh
-                {
+        match submit_smtp(sync, account, work, &transport, &envelope, raw).await {
+            Ok(()) => return Ok(()),
+            Err((error, false)) if matches!(error, CoreError::Authentication(_)) => {
+                if settings.auth_type == AuthType::Oauth2 && !refresh {
                     secret = sync
                         .accounts
                         .refresh_after_rejection(account, &secret)
@@ -351,9 +354,7 @@ async fn send_smtp(
                         .map_err(certain)?;
                     continue;
                 }
-                if settings.auth_type == AuthType::Password
-                    && matches!(error, CoreError::Authentication(_))
-                {
+                if settings.auth_type == AuthType::Password {
                     let _ = sync
                         .accounts
                         .set_auth_state(&account.id, AuthState::ReauthRequired);
@@ -361,19 +362,61 @@ async fn send_smtp(
                 }
                 return Err(certain(error));
             }
-            _ => {
-                return Err((
-                    CoreError::Network(
-                        "SMTP 连接在发送时中断，请确认邮件是否已投递后再重试".into(),
-                    ),
-                    true,
-                ))
-            }
+            Err(error) => return Err(error),
         }
     }
     Err(certain(CoreError::Authentication(
         "SMTP 登录被拒绝，请检查邮件服务商的发送设置".into(),
     )))
+}
+
+fn submission_envelope(account: &Account, draft: &Draft) -> Result<Envelope> {
+    let recipients = draft
+        .to
+        .iter()
+        .chain(&draft.cc)
+        .chain(&draft.bcc)
+        .map(|entry| parse_address(&entry.address))
+        .collect::<Result<Vec<_>>>()?;
+    let sender = parse_address(&account.settings.email)?;
+    Envelope::new(Some(sender), recipients)
+        .map_err(|_| CoreError::InvalidInput("请至少填写一位收件人".into()))
+}
+
+async fn submit_smtp(
+    sync: &MailSync,
+    account: &Account,
+    work: &Work,
+    transport: &AsyncSmtpTransport<Tokio1Executor>,
+    envelope: &Envelope,
+    raw: &[u8],
+) -> std::result::Result<(), (CoreError, bool)> {
+    sync.database
+        .with_connection(|db| {
+            validate_sender(db, account, &work.draft)?;
+            db.execute("UPDATE outbox SET state='sending' WHERE id=?1", [&work.id])?;
+            Ok(())
+        })
+        .map_err(|error| (error, false))?;
+    match tokio::time::timeout(NETWORK_TIMEOUT, transport.send_raw(envelope, raw)).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) if error.status().is_some() => {
+            let error = smtp_error(error);
+            if let (CoreError::InvalidInput(message), Some(sender)) = (&error, &work.draft.sender) {
+                if sender.alias_id.is_some() {
+                    return Err((CoreError::InvalidInput(format!(
+                        "{message}。当前发件别名为 {}，请确认服务商已允许使用此地址发信，或编辑邮件并选择其他发件地址。",
+                        sender.email
+                    )), false));
+                }
+            }
+            Err((error, false))
+        }
+        _ => Err((
+            CoreError::Network("SMTP 连接在发送时中断，请确认邮件是否已投递后再重试".into()),
+            true,
+        )),
+    }
 }
 
 async fn ensure_folder(

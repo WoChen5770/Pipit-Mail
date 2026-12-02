@@ -10,6 +10,11 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/005_folder_management.sql"),
     include_str!("../migrations/006_account_avatars.sql"),
     include_str!("../migrations/007_local_contacts.sql"),
+    include_str!("../migrations/008_mail_identities.sql"),
+    include_str!("../migrations/009_recipient_evidence.sql"),
+    include_str!("../migrations/010_message_correspondence.sql"),
+    include_str!("../migrations/011_compose_delivery_mode.sql"),
+    include_str!("../migrations/012_contact_stars.sql"),
 ];
 
 pub struct Database {
@@ -67,6 +72,8 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{compose::Draft, signatures};
+    use rusqlite::params;
 
     #[test]
     fn migrations_are_forward_only_and_idempotent() {
@@ -95,5 +102,119 @@ mod tests {
             .unwrap();
         drop(reopened);
         assert!(matches!(Database::open(path), Err(CoreError::Storage(_))));
+    }
+
+    #[test]
+    fn upgrading_keeps_previous_signatures_drafts_and_queued_messages() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy.db");
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL DEFAULT (unixepoch()));").unwrap();
+        for (index, migration) in MIGRATIONS.iter().take(7).enumerate() {
+            connection.execute_batch(migration).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO schema_migrations(version) VALUES (?1)",
+                    [index + 1],
+                )
+                .unwrap();
+        }
+        let old_queue = serde_json::json!({
+            "id": "queued", "account_id": "owner", "subject": "queued subject", "to": [],
+            "cc": [], "bcc": [], "html": "<p>Body</p>", "asset_ids": [], "in_reply_to": null,
+            "references": [], "signature_id": "new", "signature_html": "<p>Queued snapshot</p>",
+            "kind": "new", "updated_at": 1
+        })
+        .to_string();
+        connection
+            .execute_batch(
+                "INSERT INTO accounts(id,display_name,email,username,provider,auth_type,
+                                  imap_host,imap_port,imap_tls,smtp_host,smtp_port,smtp_tls)
+             VALUES ('owner','Owner','owner@example.test','owner@example.test','generic','password',
+                     'imap.example.test',993,'tls','smtp.example.test',465,'tls');
+             INSERT INTO signatures VALUES ('new','owner','New','<p>New preset</p>',1,0);
+             INSERT INTO signatures VALUES ('reply','owner','Reply','<p>Reply preset</p>',0,1);
+             INSERT INTO drafts(id,account_id,signature_id,signature_html)
+             VALUES ('old','owner','reply','<p>Saved snapshot</p>');
+             INSERT INTO eml_blobs(path) VALUES ('existing.eml');
+             INSERT INTO messages(id,account_id,date) VALUES ('old-message','owner',1);",
+            )
+            .unwrap();
+        connection.execute(
+            "INSERT INTO outbox(id,account_id,draft_json,eml_path,smtp_accepted) VALUES ('queued','owner',?1,?2,1)",
+            params![old_queue, "existing.eml"],
+        ).unwrap();
+        drop(connection);
+
+        let database = Database::open(&path).unwrap();
+        assert_eq!(signatures::global(&database).unwrap(), "");
+        let dedicated = signatures::list_dedicated(&database).unwrap();
+        assert_eq!(dedicated.len(), 1);
+        assert_eq!(dedicated[0].id, "new");
+        database.with_connection(|db| {
+            let draft: (String, String, String, Option<bool>) = db.query_row(
+                "SELECT signature_id,signature_html,sender_json,signature_automatic FROM drafts WHERE id='old'",
+                [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+            assert_eq!(draft, ("reply".into(), "<p>Saved snapshot</p>".into(), "null".into(), None));
+            let (queue, path, accepted): (String, String, bool) = db.query_row(
+                "SELECT draft_json,eml_path,smtp_accepted FROM outbox WHERE id='queued'",
+                [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!(queue, old_queue);
+            let queue: Draft = serde_json::from_str(&queue).unwrap();
+            assert!(queue.sender.is_none() && queue.signature_automatic.is_none());
+            assert_eq!(queue.signature_html, "<p>Queued snapshot</p>");
+            assert_eq!(path, "existing.eml");
+            assert!(accepted);
+            let through: i64 = db.query_row("SELECT through_rowid FROM recipient_backfill", [], |row| row.get(0))?;
+            assert_eq!(through, 1);
+            Ok(())
+        }).unwrap();
+
+        database
+            .with_connection(|db| {
+                db.execute(
+                    "UPDATE signatures SET html='<p>&nbsp;</p>' WHERE id='new'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            signatures::list_dedicated(&database).unwrap()[0].id,
+            "reply"
+        );
+        let saved = signatures::save_dedicated(&database, "owner", "<p>Dedicated</p>".into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.id, "reply");
+        assert_eq!(
+            signatures::list_dedicated(&database).unwrap()[0].html,
+            "<p>Dedicated</p>"
+        );
+        assert!(
+            signatures::save_dedicated(&database, "owner", "<p> &nbsp; </p>".into())
+                .unwrap()
+                .is_none()
+        );
+        assert!(signatures::list_dedicated(&database).unwrap().is_empty());
+        database
+            .with_connection(|db| {
+                let signatures: i64 = db.query_row(
+                    "SELECT COUNT(*) FROM signatures WHERE account_id='owner'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(signatures, 2);
+                let snapshot: String = db.query_row(
+                    "SELECT signature_html FROM drafts WHERE id='old'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(snapshot, "<p>Saved snapshot</p>");
+                Ok(())
+            })
+            .unwrap();
     }
 }

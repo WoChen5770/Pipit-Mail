@@ -7,7 +7,7 @@ import { folderLabel, labels, useWorkspace, type View } from "../store";
 import { FolderContextMenu, FolderEditor, type FolderEdit } from "./FolderActions";
 import { Button } from "./ui/button";
 
-const views: { id: View; icon: LucideIcon }[] = [
+const views: { id: Exclude<View, "correspondence">; icon: LucideIcon }[] = [
   { id: "inbox", icon: Inbox }, { id: "starred", icon: Star }, { id: "drafts", icon: FileText },
   { id: "sent", icon: Send }, { id: "outbox", icon: UploadCloud }, { id: "attachments", icon: Paperclip },
   { id: "contacts", icon: UsersRound },
@@ -157,11 +157,14 @@ export function Sidebar({ width, onCompose }: { width: number; onCompose: () => 
     <div className="sidebar-scroll">
       <div className="section-label">统一视图</div>
       <nav className="space-y-0.5" aria-label="统一视图">
-        {views.filter(({ id }) => id !== "outbox" || folders.outbox_count > 0).map(({ id, icon: Icon }) => <button key={id} onClick={() => setView(id)} aria-current={view === id ? "page" : undefined} className={"nav-item" + (view === id ? " active" : "")}>
-          <Icon size={15.5} /><span className="truncate">{labels[id]}</span>
-          {id === "inbox" && <SidebarCount value={inboxCount} mode={mode} />}
-          {id === "outbox" && <span className="count">{folders.outbox_count}</span>}
-        </button>)}
+        {views.filter(({ id }) => id !== "outbox" || folders.outbox_count > 0).map(({ id, icon: Icon }) => {
+          const active = view === id || (id === "contacts" && view === "correspondence");
+          return <button key={id} onClick={() => setView(id)} aria-current={active ? "page" : undefined} className={"nav-item" + (active ? " active" : "")}>
+            <Icon size={15.5} /><span className="truncate">{labels[id]}</span>
+            {id === "inbox" && <SidebarCount value={inboxCount} mode={mode} />}
+            {id === "outbox" && <span className="count">{folders.outbox_count}</span>}
+          </button>;
+        })}
       </nav>
       <div className="section-label mt-5">邮箱账户</div>
       {accounts.map((account) => {

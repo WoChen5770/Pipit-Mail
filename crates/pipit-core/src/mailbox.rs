@@ -1,4 +1,8 @@
-use crate::{database::Database, CoreError, Result};
+use crate::{
+    database::Database,
+    recipient_evidence::{self, MatchedAlias},
+    CoreError, Result,
+};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -36,6 +40,8 @@ pub struct Folder {
 pub struct MessageSummary {
     pub id: String,
     pub account_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
     pub subject: String,
     pub sender_name: String,
     pub sender_address: String,
@@ -54,6 +60,14 @@ pub struct MessageHeaders {
     pub cc: Vec<MailAddress>,
     pub reply_to: Vec<MailAddress>,
     pub message_id_header: Option<String>,
+    #[serde(flatten)]
+    pub recipient_matches: RecipientMatches,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RecipientMatches {
+    pub matched_aliases: Vec<MatchedAlias>,
+    pub primary_recipient: bool,
 }
 
 #[derive(Debug, Copy, Clone, Deserialize)]
@@ -147,13 +161,13 @@ pub struct SidebarTotals {
     pub folders: HashMap<String, u64>,
 }
 
-const SUMMARY: &str = "m.id,m.account_id,m.subject,m.sender_name,m.sender_address,m.date,
+pub(crate) const SUMMARY: &str = "m.id,m.account_id,m.subject,m.sender_name,m.sender_address,m.date,
     m.preview,m.is_read,m.is_starred,m.has_attachments";
 const VISIBLE: &str = "m.is_deleted=0 AND (m.move_to IS NOT NULL OR EXISTS (
     SELECT 1 FROM message_folders mf WHERE mf.message_id=m.id))";
-const EFFECTIVE_FOLDER: &str = "(m.move_to=f.id OR EXISTS (SELECT 1 FROM message_folders mf
+pub(crate) const EFFECTIVE_FOLDER: &str = "(m.move_to=f.id OR EXISTS (SELECT 1 FROM message_folders mf
     WHERE mf.message_id=m.id AND mf.folder_id=f.id AND mf.folder_id IS NOT m.move_from))";
-const NOT_MIRRORED_DRAFT: &str = "NOT (COALESCE(m.message_id_header,'') LIKE '%@draft.pipit.local'
+pub(crate) const NOT_MIRRORED_DRAFT: &str = "NOT (COALESCE(m.message_id_header,'') LIKE '%@draft.pipit.local'
     AND EXISTS (SELECT 1 FROM drafts WHERE id=substr(m.message_id_header,1,36)))";
 
 const DIALOGUE_PREFIX: &str = "dialogue:";
@@ -832,9 +846,32 @@ pub fn headers(database: &Database, id: &str) -> Result<MessageHeaders> {
                 cc: decode_addresses(row.get::<_, String>(11)?.as_str()),
                 reply_to: decode_addresses(row.get::<_, String>(12)?.as_str()),
                 message_id_header: row.get(13)?,
+                recipient_matches: RecipientMatches::default(),
             }),
         ).optional()?;
-        row.ok_or_else(|| CoreError::NotFound("邮件已不存在".into()))
+        let mut headers = row.ok_or_else(|| CoreError::NotFound("邮件已不存在".into()))?;
+        headers.recipient_matches = match_recipients(db, id, &headers.summary.account_id)?;
+        Ok(headers)
+    })
+}
+
+pub fn recipient_matches(database: &Database, id: &str) -> Result<RecipientMatches> {
+    database.with_connection(|db| {
+        let account_id: String = db
+            .query_row("SELECT account_id FROM messages WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound("邮件已不存在".into()))?;
+        match_recipients(db, id, &account_id)
+    })
+}
+
+fn match_recipients(db: &Connection, id: &str, account_id: &str) -> Result<RecipientMatches> {
+    let (matched_aliases, primary_recipient) = recipient_evidence::matches(db, id, account_id)?;
+    Ok(RecipientMatches {
+        matched_aliases,
+        primary_recipient,
     })
 }
 
@@ -865,10 +902,11 @@ pub(crate) fn update_unread(db: &Connection, account_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn summary_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
+pub(crate) fn summary_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
     Ok(MessageSummary {
         id: row.get(0)?,
         account_id: row.get(1)?,
+        folder_id: None,
         subject: row.get(2)?,
         sender_name: row.get(3)?,
         sender_address: row.get(4)?,

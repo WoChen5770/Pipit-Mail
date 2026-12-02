@@ -44,7 +44,16 @@ impl MailSync {
         load_images: bool,
         cid_origin: &str,
     ) -> Result<ReadingMessage> {
+        let raw = self.raw_message(id).await?;
+        let mut evidence = crate::recipient_evidence::Evidence::default();
+        evidence.headers(&raw);
+        let new_evidence = self.database.with_connection(|db| evidence.store(db, id))?;
         let headers = headers(&self.database, id)?;
+        if new_evidence {
+            self.emit(crate::events::CoreEvent::MailChanged {
+                account_id: headers.summary.account_id.clone(),
+            });
+        }
         let address = headers.summary.sender_address.trim().to_lowercase();
         let trust = self.database.with_connection(|db| {
             Ok(db.query_row(
@@ -53,7 +62,6 @@ impl MailSync {
                 |row| row.get::<_, bool>(0),
             )?)
         })?;
-        let raw = self.raw_message(id).await?;
         let parsed = MessageParser::default().parse(&raw).ok_or_else(|| {
             CoreError::Storage("无法读取这封邮件的 MIME 正文，仍可导出原文".into())
         })?;

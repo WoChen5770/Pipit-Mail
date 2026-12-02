@@ -5,6 +5,8 @@ use crate::{
 };
 use tempfile::TempDir;
 
+mod correspondence;
+
 struct Fixture {
     database: Database,
     directory: TempDir,
@@ -563,6 +565,9 @@ fn cached_outbox(db: &Connection, recipients: [Vec<MailAddress>; 3], accepted: b
         in_reply_to: None,
         references: vec![],
         signature_id: None,
+        sender: None,
+        signature_automatic: None,
+        send_separately: false,
         signature_html: String::new(),
         kind: ComposeKind::New,
         updated_at: 0,

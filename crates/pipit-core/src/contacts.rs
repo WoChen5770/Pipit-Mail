@@ -3,6 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod correspondence;
 mod evidence;
 #[cfg(test)]
 mod tests;
@@ -80,21 +81,46 @@ pub fn process_history(database: &Database, limit: usize) -> Result<HistoryProgr
 pub(crate) async fn run_in_background(sync: std::sync::Arc<crate::sync::MailSync>) {
     loop {
         let database = sync.database.clone();
-        let result = tokio::task::spawn_blocking(move || process_history(&database, 100)).await;
+        let result = tokio::task::spawn_blocking(move || {
+            (
+                process_history(&database, 100),
+                correspondence::backfill(&database, 100),
+            )
+        })
+        .await;
         let delay = match result {
-            Ok(Ok(progress)) => {
-                if progress.contacts_added > 0 {
+            Ok((history, correspondence)) => {
+                let had_error = history.is_err() || correspondence.is_err();
+                let (contacts_added, history_pending) = match history {
+                    Ok(progress) => (progress.contacts_added > 0, !progress.complete),
+                    Err(error) => {
+                        eprintln!("Could not update local contacts: {error}");
+                        (false, false)
+                    }
+                };
+                let (correspondence_ready, correspondence_pending) = match correspondence {
+                    Ok(progress) => {
+                        for account in progress.starred_accounts() {
+                            sync.changed(account);
+                            sync.wake(Some(account)).await;
+                        }
+                        (progress.completed(), progress.has_more())
+                    }
+                    Err(error) => {
+                        eprintln!("Could not index contact correspondence: {error}");
+                        (false, false)
+                    }
+                };
+                if contacts_added || correspondence_ready {
                     sync.emit(crate::events::CoreEvent::ContactsChanged);
                 }
-                if !progress.complete || progress.contacts_added > 0 {
+                if contacts_added || history_pending || correspondence_pending {
                     50
+                } else if had_error {
+                    30_000
                 } else {
                     2000
                 }
-            }
-            Ok(Err(error)) => {
-                eprintln!("Could not update local contacts: {error}");
-                30_000
             }
             Err(error) => {
                 eprintln!("Local contact worker failed: {error}");

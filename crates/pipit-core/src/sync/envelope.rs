@@ -5,7 +5,9 @@ use crate::{
     mailbox::{update_unread, MailAddress},
     protocol::{
         imap_command, imap_error, imap_request, incompatible_fetch, uid_set, ImapConnection,
+        MetadataFetch, MetadataItem,
     },
+    recipient_evidence::Evidence,
     CoreError, Result,
 };
 use async_imap::types::{Fetch, Flag, Mailbox};
@@ -203,17 +205,25 @@ async fn fetch_metadata(
     folder: &str,
     validity: u32,
     ids: &[u32],
-) -> Result<Vec<Fetch>> {
+) -> Result<Vec<MetadataItem>> {
     loop {
         let result = imap_command(connection.fetch_metadata(ids)).await;
         match result {
             Ok(items) => return Ok(items),
             Err(error) => {
-                let Some(fallback) = connection
-                    .metadata_fetch
-                    .fallback()
-                    .filter(|_| incompatible_fetch(&error))
-                else {
+                let incompatible = incompatible_fetch(&error);
+                let mode = connection.metadata_fetch;
+                let (fallback, delivery_headers) = if connection.fetch_delivery_headers
+                    && !matches!(mode, MetadataFetch::Headers)
+                    && (incompatible
+                        || matches!(
+                            error,
+                            async_imap::error::Error::Bad(_) | async_imap::error::Error::No(_)
+                        )) {
+                    (mode, false)
+                } else if let Some(fallback) = mode.fallback().filter(|_| incompatible) {
+                    (fallback, true)
+                } else {
                     return Err(sync_error("UID FETCH（邮件元数据）", imap_error(error)));
                 };
                 // The decoder leaves the bad response buffered. Reconnect before issuing another command.
@@ -224,6 +234,7 @@ async fn fetch_metadata(
                 .await;
                 *connection = accounts.imap(account).await?;
                 connection.metadata_fetch = fallback;
+                connection.fetch_delivery_headers = delivery_headers;
                 if select_folder(connection, folder).await?.uid_validity != Some(validity) {
                     return Err(CoreError::Network("IMAP 文件夹已变化，将重新同步".into()));
                 }
@@ -272,11 +283,12 @@ fn import(
     db: &Connection,
     account: &Account,
     folder: &RemoteFolder,
-    item: &Fetch,
+    fetched: &MetadataItem,
     validity: u32,
     reset: bool,
     unchanged: bool,
 ) -> Result<()> {
+    let item = &fetched.fetch;
     let Some(uid) = item.uid else {
         return Ok(());
     };
@@ -315,6 +327,12 @@ fn import(
                 date, flags.read, flags.starred, folder.inbox && unchanged && uid > folder.last_uid])?;
         id
     };
+    let mut evidence = Evidence::default();
+    evidence.visible(metadata.to.iter().chain(&metadata.cc).chain(&metadata.bcc));
+    for headers in fetched.headers() {
+        evidence.headers(headers);
+    }
+    evidence.store(db, &id)?;
     db.execute("INSERT INTO message_folders(message_id,folder_id,uid,uidvalidity,flags_json,labels_json)
         VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(message_id,folder_id) DO UPDATE SET
         uid=excluded.uid,uidvalidity=excluded.uidvalidity,flags_json=excluded.flags_json,labels_json=excluded.labels_json",
@@ -324,6 +342,7 @@ fn import(
         attachment_parts(structure, "", &mut attachments);
         store_attachment_parts(db, &id, &attachments)?;
     }
+    let _ = crate::contacts::correspondence::record_with_contact_star(db, &id)?;
     crate::contacts::record_message(db, &id)?;
     Ok(())
 }
@@ -663,6 +682,113 @@ pub(crate) fn locations(db: &Connection, id: &str) -> Result<Vec<Location>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        aliases::{self, AccountAlias},
+        mailbox::{self, MailFilter, MailListRequest, MailListScope, MailView},
+        protocol::{metadata_items, tests::serve_commands},
+        workflow_tests::Fixture,
+    };
+    use async_imap::Client;
+    use tokio::io::duplex;
+
+    #[tokio::test]
+    async fn metadata_fetch_matches_delivery_aliases_without_reading_the_body() {
+        let fixture = Fixture::new();
+        let (account_id, folder_id) = fixture.account("generic");
+        let account = fixture.sync.accounts.get(&account_id).unwrap();
+        let folder = RemoteFolder {
+            id: folder_id,
+            name: "INBOX".into(),
+            uidvalidity: Some(10),
+            highest_modseq: None,
+            last_uid: 0,
+            inbox: true,
+        };
+        let alias = aliases::save(
+            &fixture.database,
+            AccountAlias {
+                id: String::new(),
+                account_id,
+                email: "support@example.test".into(),
+                display_name: String::new(),
+                send_enabled: false,
+            },
+        )
+        .unwrap();
+
+        let delivered = "Delivered-To: support@example.test\r\n\r\n";
+        let original = "X-Original-To: support@example.test\r\n\r\n";
+        let responses = format!(concat!(
+            "* 1 FETCH (UID 7 ENVELOPE (NIL \"Combined\" NIL NIL NIL NIL NIL NIL NIL NIL) ",
+            "BODY[HEADER.FIELDS (DELIVERED-TO X-ORIGINAL-TO)] {{{}}}\r\n{})\r\n",
+            "* 2 FETCH (UID 8 BODY[HEADER.FIELDS (x-original-to delivered-to)] {{{}}}\r\n{})\r\n",
+            "* 3 FETCH (UID 9 ENVELOPE (NIL \"No delivery header\" NIL NIL NIL NIL NIL NIL NIL NIL))\r\n",
+            "* 2 FETCH (UID 8 ENVELOPE (NIL \"Split\" NIL NIL NIL NIL NIL NIL NIL NIL))\r\n",
+        ), delivered.len(), delivered, original.len(), original);
+        let query = "(UID FLAGS INTERNALDATE ENVELOPE BODY.PEEK[HEADER.FIELDS (DELIVERED-TO X-ORIGINAL-TO)])";
+        let command = format!("UID FETCH 7,8,9 {query}");
+        let commands = [(
+            command.as_str(),
+            responses.as_str(),
+            "OK UID FETCH complete",
+        )];
+        let (client, stream) = duplex(1024);
+        let server = serve_commands(stream, &commands);
+        let client = async {
+            let mut session = Client::new(client).login("fixture", "fake").await.unwrap();
+            metadata_items(&mut session, &[7, 8, 9], query, MetadataFetch::Envelope)
+                .await
+                .unwrap()
+        };
+        let (_, items) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .unwrap();
+        fixture
+            .database
+            .with_connection(|db| {
+                for item in &items {
+                    import(db, &account, &folder, item, 10, false, true)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(
+            mailbox::inbox_counts(&fixture.database, None)
+                .unwrap()
+                .all,
+            3
+        );
+        let messages = mailbox::messages(
+            &fixture.database,
+            &MailListRequest {
+                scope: MailListScope {
+                    view: MailView::Inbox,
+                    folder_id: None,
+                    filter: MailFilter::All,
+                    retained_read_ids: Vec::new(),
+                    group: None,
+                },
+                offset: 0,
+                limit: 10,
+            },
+        )
+        .unwrap();
+        assert_eq!(messages.len(), 3);
+        for message in messages {
+            let matches = mailbox::recipient_matches(&fixture.database, &message.id).unwrap();
+            match message.subject.as_str() {
+                "Combined" | "Split" => {
+                    assert_eq!(matches.matched_aliases.len(), 1);
+                    assert_eq!(matches.matched_aliases[0].id, alias.id);
+                }
+                "No delivery header" => assert!(matches.matched_aliases.is_empty()),
+                subject => panic!("Unexpected message subject {subject}"),
+            }
+        }
+    }
 
     #[test]
     fn header_fetch_fallback_decodes_addresses_ids_and_cjk() {

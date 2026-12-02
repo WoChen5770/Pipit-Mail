@@ -93,6 +93,7 @@ pub struct MailSync {
     emit: Box<dyn Fn(CoreEvent) + Send + Sync>,
     workers: Mutex<HashMap<String, Worker>>,
     contact_worker: Mutex<Option<JoinHandle<()>>>,
+    recipient_worker: Mutex<Option<JoinHandle<()>>>,
     folder_locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     intervals: watch::Sender<SyncIntervals>,
     foreground_fetches: AtomicUsize,
@@ -113,6 +114,7 @@ impl MailSync {
             emit: Box::new(emit),
             workers: Mutex::new(HashMap::new()),
             contact_worker: Mutex::new(None),
+            recipient_worker: Mutex::new(None),
             folder_locks: Mutex::new(HashMap::new()),
             intervals: watch::channel(SyncIntervals::from(&Preferences::default())).0,
             foreground_fetches: AtomicUsize::new(0),
@@ -139,6 +141,9 @@ impl MailSync {
             )));
         }
         drop(contacts);
+        self.recipient_worker.lock().await.get_or_insert_with(|| {
+            tokio::spawn(crate::recipient_evidence::run_in_background(self.clone()))
+        });
         let mut workers = self.workers.lock().await;
         for account in self.accounts.list()? {
             if account.settings.enabled && !workers.contains_key(&account.id) {
@@ -185,6 +190,10 @@ impl MailSync {
 
     pub async fn shutdown(&self) {
         if let Some(worker) = self.contact_worker.lock().await.take() {
+            worker.abort();
+            let _ = worker.await;
+        }
+        if let Some(worker) = self.recipient_worker.lock().await.take() {
             worker.abort();
             let _ = worker.await;
         }
@@ -296,7 +305,7 @@ impl MailSync {
         let mut full = true;
         let mut idle_supported = connection.capabilities.has_str("IDLE");
         let folder_lock = self.folder_lock(&account.id).await;
-        loop {
+        'sync: loop {
             let folder_guard = folder_lock.read().await;
             let folders = if full {
                 let list =
@@ -341,12 +350,19 @@ impl MailSync {
             loop {
                 let drained = {
                     let _guard = folder_lock.read().await;
-                    mutations::drain(self, &account.id, &mut connection).await?
+                    mutations::drain(self, &account.id, &mut connection, full).await?
                 };
-                if !drained {
+                if drained.changed {
+                    self.changed(&account.id);
+                }
+                if drained.needs_full_sync {
+                    full = true;
+                    self.status(&account.id, "syncing", None);
+                    continue 'sync;
+                }
+                if !drained.changed {
                     break;
                 }
-                self.changed(&account.id);
             }
             if full {
                 last_full = Instant::now();
@@ -458,7 +474,7 @@ impl MailSync {
             })
             .await?;
             if let Some(raw) = raw {
-                self.cache_body(id, source, &raw)?;
+                self.cache_body(id, source, &raw).await?;
                 return Ok(raw);
             }
         }
@@ -467,7 +483,7 @@ impl MailSync {
         ))
     }
 
-    fn cache_body(&self, id: &str, source: &Source, raw: &[u8]) -> Result<()> {
+    async fn cache_body(&self, id: &str, source: &Source, raw: &[u8]) -> Result<()> {
         let month = DateTime::from_timestamp(source.date, 0)
             .map(|date| date.format("%Y-%m").to_string())
             .unwrap_or_else(|| Utc::now().format("%Y-%m").to_string());
@@ -484,17 +500,28 @@ impl MailSync {
             .chars()
             .take(220)
             .collect();
-        self.database.with_connection(|db| {
+        let account = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
             let updated = transaction.execute(
                 "UPDATE messages SET eml_path=?2,body_text=?3,preview=?4 WHERE id=?1 AND eml_path IS NULL",
                 params![id, blob.id, text, preview])?;
-            if let (1, Some(message)) = (updated, message.as_ref()) {
+            let account = if let (1, Some(message)) = (updated, message.as_ref()) {
                 envelope::index_cached_attachments(&transaction, id, message)?;
-            }
+                let mut evidence = crate::recipient_evidence::Evidence::default();
+                evidence.headers(raw);
+                evidence.store(&transaction, id)?;
+                crate::contacts::correspondence::record_with_contact_star(&transaction, id)?
+            } else {
+                None
+            };
             transaction.commit()?;
-            Ok(())
-        })
+            Ok(account)
+        })?;
+        if let Some(account) = account {
+            self.changed(&account);
+            self.wake(Some(&account)).await;
+        }
+        Ok(())
     }
 
     async fn background_bodies(&self, account: &Account) {

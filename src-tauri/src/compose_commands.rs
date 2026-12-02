@@ -2,7 +2,7 @@ use crate::{mail_commands::safe_filename, AppState};
 use pipit_core::{
     compose::{ComposeAsset, Draft, Outgoing},
     error::IpcError,
-    signatures::{self, Signature},
+    signatures::{self, AccountSignature},
     CoreError,
 };
 use std::{fs::File, io::Read};
@@ -10,24 +10,33 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
-pub fn list_signatures(
+pub fn list_account_signatures(
     state: State<'_, AppState>,
-    account_id: Option<String>,
-) -> Result<Vec<Signature>, IpcError> {
-    Ok(signatures::list(&state.database, account_id.as_deref())?)
+) -> Result<Vec<AccountSignature>, IpcError> {
+    Ok(signatures::list_dedicated(&state.database)?)
 }
 
 #[tauri::command]
-pub fn save_signature(
+pub fn save_account_signature(
     state: State<'_, AppState>,
-    signature: Signature,
-) -> Result<Signature, IpcError> {
-    Ok(signatures::save(&state.database, signature)?)
+    account_id: String,
+    html: String,
+) -> Result<Option<AccountSignature>, IpcError> {
+    Ok(signatures::save_dedicated(
+        &state.database,
+        &account_id,
+        html,
+    )?)
 }
 
 #[tauri::command]
-pub fn delete_signature(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
-    Ok(signatures::delete(&state.database, &id)?)
+pub fn get_global_signature(state: State<'_, AppState>) -> Result<String, IpcError> {
+    Ok(signatures::global(&state.database)?)
+}
+
+#[tauri::command]
+pub fn save_global_signature(state: State<'_, AppState>, html: String) -> Result<String, IpcError> {
+    Ok(signatures::save_global(&state.database, html)?)
 }
 
 #[tauri::command]
@@ -121,7 +130,12 @@ pub fn remove_compose_asset(
 
 #[tauri::command]
 pub async fn queue_send(state: State<'_, AppState>, draft: Draft) -> Result<(), IpcError> {
-    Ok(state.mail.queue_send(&draft)?)
+    let mail = state.mail.clone();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || mail.queue_send(&draft))
+            .await
+            .map_err(|_| CoreError::Internal("无法将邮件加入发件箱，请重试".into()))??,
+    )
 }
 
 #[tauri::command]

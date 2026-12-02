@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod aliases;
 pub mod attachments;
 pub mod avatars;
 pub mod blobs;
@@ -15,6 +16,7 @@ mod oauth;
 pub mod protocol;
 pub mod provider;
 pub mod reader;
+mod recipient_evidence;
 pub mod rules;
 pub mod search;
 pub mod secrets;

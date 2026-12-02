@@ -1,6 +1,7 @@
 use crate::AppState;
 use pipit_core::{
     accounts::{Account, AccountDraft, AccountSettings, AuthState},
+    aliases::{self, AccountAlias},
     discovery::{discover_domain, DomainDiscovery},
     error::IpcError,
     events::{CoreEvent, EVENT_NAME},
@@ -25,6 +26,34 @@ pub async fn discover_account_servers(domain: String) -> Result<DomainDiscovery,
 #[tauri::command]
 pub fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, IpcError> {
     Ok(state.accounts.list()?)
+}
+
+#[tauri::command]
+pub fn list_account_aliases(state: State<'_, AppState>) -> Result<Vec<AccountAlias>, IpcError> {
+    Ok(aliases::list(&state.database)?)
+}
+
+#[tauri::command]
+pub fn save_account_alias(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    alias: AccountAlias,
+) -> Result<AccountAlias, IpcError> {
+    let saved = aliases::save(&state.database, alias)?;
+    let _ = app.emit(EVENT_NAME, CoreEvent::AccountsChanged);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn delete_account_alias(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    id: String,
+) -> Result<(), IpcError> {
+    aliases::delete(&state.database, &account_id, &id)?;
+    let _ = app.emit(EVENT_NAME, CoreEvent::AccountsChanged);
+    Ok(())
 }
 
 #[tauri::command]

@@ -112,7 +112,7 @@ fn srv(priority: u16, weight: u16, port: u16, host: &str) -> RData {
     ))
 }
 
-fn tls_fixture() -> (TlsConnector, TlsAcceptor) {
+pub(crate) fn tls_fixture() -> (TlsConnector, TlsAcceptor) {
     let now = time::OffsetDateTime::now_utc();
     let not_before = now - time::Duration::days(1);
     let not_after = now + time::Duration::days(1);

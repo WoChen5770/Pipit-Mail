@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useAppStore } from "../lib/app-state";
 import { command } from "../lib/ipc";
 import type { Account, AccountSettings, AuthType, DiscoveredEndpoint, DomainDiscovery, Endpoint, Provider, SetupMatch, SetupProfile } from "../lib/types";
+import { AccountAliases } from "./AccountAliases";
 import { Button } from "./ui/button";
 import { Select } from "./ui/select";
 
@@ -253,7 +254,8 @@ export function AccountDetails({ original, setup, onBack }: Props) {
     ? profile.sign_in.map((option) => ({ value: option.auth_type, label: option.label }))
     : isGoogle ? [{ value: "oauth2", label: "使用浏览器授权" }, { value: "password", label: "应用专用密码" }] : [];
   const disabled = Boolean(busy);
-  return <form ref={form} className="account-details" onSubmit={(event) => void run(oauth && !canReuse ? "authorize" : "save", event)}>
+  return <div className="space-y-4">
+  <form ref={form} className="account-details" onSubmit={(event) => void run(oauth && !canReuse ? "authorize" : "save", event)}>
     <fieldset disabled={disabled} className="account-detail-sections">
       <div className="account-detail-address">
         <div className="account-detail-identity">
@@ -359,5 +361,7 @@ export function AccountDetails({ original, setup, onBack }: Props) {
     {busy && <p role="status" className="text-right text-xs text-muted-foreground">
       {busy === "authorize" ? "请在系统浏览器中完成授权…" : busy === "delete" ? "正在移除账户…" : "正在验证 IMAP 和 SMTP…"}
     </p>}
-  </form>;
+  </form>
+  {original && <AccountAliases account={original} disabled={disabled} />}
+  </div>;
 }

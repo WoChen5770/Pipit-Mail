@@ -14,7 +14,13 @@ use lettre::{
     transport::smtp::authentication::{Credentials, Mechanism},
     AsyncSmtpTransport, Tokio1Executor,
 };
-use std::{collections::HashSet, fmt::Debug, future::Future, io, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Debug,
+    future::Future,
+    io,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
@@ -55,10 +61,25 @@ impl MetadataFetch {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct MetadataItem {
+    pub(crate) fetch: Fetch,
+    extra_headers: Vec<Fetch>,
+}
+
+impl MetadataItem {
+    pub(crate) fn headers(&self) -> impl Iterator<Item = &[u8]> {
+        std::iter::once(&self.fetch)
+            .chain(&self.extra_headers)
+            .filter_map(Fetch::header)
+    }
+}
+
 pub struct ImapConnection {
     pub session: Session<TlsStream<TcpStream>>,
     pub capabilities: Capabilities,
     pub(crate) metadata_fetch: MetadataFetch,
+    pub(crate) fetch_delivery_headers: bool,
     gmail_extensions: bool,
 }
 
@@ -173,35 +194,38 @@ impl ImapConnection {
             session,
             capabilities,
             metadata_fetch: MetadataFetch::BodyStructure,
+            fetch_delivery_headers: true,
             gmail_extensions,
         })
     }
 
-    fn envelope_query(&self) -> &'static str {
-        match (self.metadata_fetch, self.gmail_extensions) {
-            (MetadataFetch::BodyStructure, true) => {
-                "(UID FLAGS INTERNALDATE ENVELOPE BODYSTRUCTURE X-GM-MSGID X-GM-LABELS)"
-            }
-            (MetadataFetch::BodyStructure, false) => {
-                "(UID FLAGS INTERNALDATE ENVELOPE BODYSTRUCTURE)"
-            }
-            (MetadataFetch::Envelope, true) => {
-                "(UID FLAGS INTERNALDATE ENVELOPE X-GM-MSGID X-GM-LABELS)"
-            }
-            (MetadataFetch::Envelope, false) => "(UID FLAGS INTERNALDATE ENVELOPE)",
-            (MetadataFetch::Headers, true) => {
-                "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] X-GM-MSGID X-GM-LABELS)"
-            }
-            (MetadataFetch::Headers, false) => "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])",
-        }
+    fn envelope_query(&self) -> String {
+        let metadata = match self.metadata_fetch {
+            MetadataFetch::BodyStructure => "ENVELOPE BODYSTRUCTURE",
+            MetadataFetch::Envelope => "ENVELOPE",
+            MetadataFetch::Headers => "BODY.PEEK[HEADER]",
+        };
+        let delivery = if self.fetch_delivery_headers
+            && !matches!(self.metadata_fetch, MetadataFetch::Headers)
+        {
+            " BODY.PEEK[HEADER.FIELDS (DELIVERED-TO X-ORIGINAL-TO)]"
+        } else {
+            ""
+        };
+        let gmail = if self.gmail_extensions {
+            " X-GM-MSGID X-GM-LABELS"
+        } else {
+            ""
+        };
+        format!("(UID FLAGS INTERNALDATE {metadata}{delivery}{gmail})")
     }
 
     pub(crate) async fn fetch_metadata(
         &mut self,
         ids: &[u32],
-    ) -> async_imap::error::Result<Vec<Fetch>> {
+    ) -> async_imap::error::Result<Vec<MetadataItem>> {
         let query = self.envelope_query();
-        metadata_items(&mut self.session, ids, query, self.metadata_fetch).await
+        metadata_items(&mut self.session, ids, &query, self.metadata_fetch).await
     }
 
     pub(crate) fn flags_query(&self) -> &'static str {
@@ -235,24 +259,35 @@ pub(crate) fn uid_set(ids: &[u32]) -> String {
     ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }
 
-async fn metadata_items<T>(
+pub(crate) async fn metadata_items<T>(
     session: &mut Session<T>,
     ids: &[u32],
     query: &str,
     mode: MetadataFetch,
-) -> async_imap::error::Result<Vec<Fetch>>
+) -> async_imap::error::Result<Vec<MetadataItem>>
 where
     T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
 {
     let sequence = uid_set(ids);
-    let mut items: Vec<Fetch> = session
+    let responses: Vec<Fetch> = session
         .uid_fetch(&sequence, query)
         .await?
         .try_collect()
         .await?;
-    let mut missing: HashSet<_> = ids.iter().copied().collect();
-    items
-        .retain(|item| mode.has_metadata(item) && item.uid.is_some_and(|uid| missing.remove(&uid)));
+    let requested: HashSet<_> = ids.iter().copied().collect();
+    let mut missing = requested.clone();
+    let mut items = Vec::new();
+    let mut headers_by_uid = HashMap::<u32, Vec<Fetch>>::new();
+    for fetch in responses {
+        let Some(uid) = fetch.uid.filter(|uid| requested.contains(uid)) else {
+            continue;
+        };
+        if mode.has_metadata(&fetch) && missing.remove(&uid) {
+            items.push((uid, fetch));
+        } else if fetch.header().is_some() {
+            headers_by_uid.entry(uid).or_default().push(fetch);
+        }
+    }
     if !missing.is_empty() {
         // A message may have been expunged since the initial search.
         let absent: Vec<_> = ids
@@ -265,7 +300,13 @@ where
             return Err(ParseError::ExpectedResponseNotFound("FETCH".into()).into());
         }
     }
-    Ok(items)
+    Ok(items
+        .into_iter()
+        .map(|(uid, fetch)| MetadataItem {
+            fetch,
+            extra_headers: headers_by_uid.remove(&uid).unwrap_or_default(),
+        })
+        .collect())
 }
 
 async fn search_uids<T>(
@@ -469,9 +510,12 @@ pub fn smtp_error(error: lettre::transport::smtp::Error) -> CoreError {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    pub(crate) async fn serve_commands(stream: DuplexStream, commands: &[(&str, &str, &str)]) {
+    pub(crate) async fn serve_commands(
+        stream: impl AsyncRead + AsyncWrite + Unpin,
+        commands: &[(&str, &str, &str)],
+    ) {
         let mut stream = BufReader::new(stream);
         let mut line = String::new();
         stream.read_line(&mut line).await.unwrap();
@@ -493,6 +537,20 @@ pub(crate) mod tests {
                 .write_all(format!("{results}{tag} {status}\r\n").as_bytes())
                 .await
                 .unwrap();
+        }
+    }
+
+    pub(crate) async fn connect_fixture(port: u16, tls: TlsConnector) -> ImapConnection {
+        let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let stream = tls.connect("imap.example.test", stream).await.unwrap();
+        let mut session = Client::new(stream).login("fixture", "fake").await.unwrap();
+        let capabilities = session.capabilities().await.unwrap();
+        ImapConnection {
+            session,
+            capabilities,
+            metadata_fetch: MetadataFetch::BodyStructure,
+            fetch_delivery_headers: true,
+            gmail_extensions: false,
         }
     }
 
@@ -574,8 +632,11 @@ pub(crate) mod tests {
         .unwrap();
         let items = result.unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].uid, Some(7));
-        assert_eq!(items[0].header(), Some(b"Subject: Test\r\n\r\n".as_slice()));
+        assert_eq!(items[0].fetch.uid, Some(7));
+        assert_eq!(
+            items[0].headers().next(),
+            Some(b"Subject: Test\r\n\r\n".as_slice())
+        );
     }
 
     #[tokio::test]

@@ -64,13 +64,14 @@ function documentHtml(html: string, stylesheet: string, uiStyle: import("../lib/
     </article></body></html>`;
 }
 
-export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, groupNavigation }: {
+export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, groupNavigation, effectiveFolderId }: {
   id: string | null;
   uiStyle: import("../lib/types").UiStyle;
   onReply: (mode: ReplyMode, message: ReadingMessage) => void;
   renderAttachments?: (id: string) => ReactNode;
   groupPreview?: MessageSummary;
   groupNavigation?: ReactNode;
+  effectiveFolderId?: string;
 }) {
   const [message, setMessage] = useState<ReadingMessage | null>(null);
   const pendingReply = useRef<ReplyMode | null>(null);
@@ -95,7 +96,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const savedImagePreference = useAppStore((state) => state.bootstrap?.preferences.load_remote_images ?? false);
   const setAppError = useAppStore((state) => state.setError);
   const view = useWorkspace((state) => state.view);
-  const folderId = useWorkspace((state) => state.folderId);
+  const folderId = useWorkspace((state) => effectiveFolderId ?? state.folderId);
   const folders = useWorkspace((state) => state.folders.folders);
   const archived = folders.some((folder) => folder.id === folderId && (folder.role === "archive" || folder.role === "all"));
 
@@ -138,6 +139,19 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   }, [id, epoch, savedImagePreference]);
 
   const active = message?.headers.id === id ? message : null;
+  const activeAccountId = active?.headers.account_id;
+  const aliasAddresses = useAppStore((state) => JSON.stringify(
+    state.aliases.filter((alias) => alias.account_id === activeAccountId).map(({ id, email }) => [id, email]),
+  ));
+  useEffect(() => {
+    if (!id || !activeAccountId || !native) return;
+    let live = true;
+    void command("get_recipient_matches", { id }).then((matches) => {
+      if (live) setMessage((current) => current?.headers.id === id
+        ? { ...current, headers: { ...current.headers, ...matches } } : current);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [id, activeAccountId, aliasAddresses]);
   const emailAi = useEmailAiReader(active?.headers.id ?? null);
   const translation = emailAi.translate?.result;
   const summary = emailAi.summarize?.result;
@@ -241,9 +255,10 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
 
   const recipient = active?.headers.to.map((entry) => entry.name || entry.address).join("、");
   const cc = active?.headers.cc.map((entry) => entry.address).join("、");
+  const matchedAliases = active?.headers.matched_aliases?.map((alias) => alias.email).join("、");
   const sender = headers?.sender_name || headers?.sender_address || "未知发件人";
   const timestamp = headers ? new Date(headers.date * 1000) : null;
-  const locationLabel = view === "folder" && currentFolder ? folderLabel(currentFolder) : labels[view];
+  const locationLabel = currentFolder && (view === "folder" || view === "correspondence") ? folderLabel(currentFolder) : labels[view];
   const tagText = account ? `${account.display_name} · ${locationLabel}` : null;
   const toolbarMeta = active?.headers ?? headers;
   const toolbarId = toolbarMeta?.id ?? id;
@@ -284,7 +299,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
         <button type="button" className={"reader-tb-btn reader-tb-icon" + (toolbarStarred ? " is-starred" : "")} title={toolbarStarred ? "取消星标（S）" : "添加星标（S）"} aria-label={toolbarStarred ? "取消星标" : "添加星标"} aria-pressed={toolbarStarred} disabled={!toolbarMeta} onClick={() => { const action = { type: "star" as const, value: !toolbarStarred }; void changeMail([toolbarId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === toolbarId ? { ...current, headers: { ...current.headers, is_starred: action.value } } : current); }); }}><Star size={14} fill={toolbarStarred ? "currentColor" : "none"} /></button>
         <button type="button" className="reader-tb-btn reader-tb-icon" title="删除（Delete）" aria-label="删除邮件" disabled={!toolbarId} onClick={() => void changeMail([toolbarId], { type: "delete" })}><Trash2 size={14} /></button>
         {uiStyle === "obsidian_precision" && <button type="button" className={"reader-tb-btn reader-tb-icon" + (lightCanvas ? " is-active" : "")} title="浅色阅读" aria-label="浅色阅读" onClick={() => setLightCanvas(!lightCanvas)} aria-pressed={lightCanvas}><Sun size={14} /></button>}
-        <MailActions triggerClassName="reader-tb-btn reader-tb-icon" ids={[toolbarId]} isRead={toolbarRead} isStarred={toolbarStarred} accountId={toolbarMeta?.account_id} disabled={!toolbarMeta} onChanged={(action) => {
+        <MailActions triggerClassName="reader-tb-btn reader-tb-icon" ids={[toolbarId]} isRead={toolbarRead} isStarred={toolbarStarred} accountId={toolbarMeta?.account_id} effectiveFolderId={effectiveFolderId} disabled={!toolbarMeta} onChanged={(action) => {
           if (action.type !== "read" && action.type !== "star") return;
           const key = action.type === "read" ? "is_read" : "is_starred";
           setMessage((current) => current?.headers.id === toolbarId
@@ -316,6 +331,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
             </div>
             {recipient && <div className="reader-address truncate" title={recipient}>收件人：{recipient}</div>}
             {cc && <div className="reader-address truncate" title={cc}>抄送：{cc}</div>}
+            {matchedAliases && <div className="reader-address break-all">收件别名：{matchedAliases}</div>}
           </div>
           <time className="reader-time" dateTime={timestamp.toISOString()}>{timestamp.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</time>
         </div>

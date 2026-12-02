@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { useEffect } from "react";
 import { command, native, onCoreEvent } from "./ipc";
-import type { Account, Bootstrap, Preferences } from "./types";
+import type { Account, AccountAlias, Bootstrap, Preferences } from "./types";
 import { useEmailAiStore } from "./email-ai-store";
 
 const defaultPreferences: Preferences = {
@@ -27,6 +27,7 @@ interface AppStore {
   error: string | null;
   settingsOpen: boolean;
   accounts: Account[];
+  aliases: AccountAlias[];
   accountForm: "new" | Account | null;
   setAccountForm: (accountForm: "new" | Account | null) => void;
   refreshAccounts: () => Promise<void>;
@@ -37,10 +38,12 @@ interface AppStore {
 }
 
 export const useAppStore = create<AppStore>((set) => ({
-  bootstrap: null, preferences: defaultPreferences, error: null, settingsOpen: false, accounts: [], accountForm: null,
+  bootstrap: null, preferences: defaultPreferences, error: null, settingsOpen: false, accounts: [], aliases: [], accountForm: null,
   setAccountForm: (accountForm) => set({ accountForm }),
   refreshAccounts: async () => {
-    if (native) set({ accounts: await command("list_accounts") });
+    if (!native) return;
+    const [accounts, aliases] = await Promise.all([command("list_accounts"), command("list_account_aliases")]);
+    set({ accounts, aliases });
   },
   setBootstrap: (bootstrap) => set({ bootstrap, preferences: bootstrap.preferences }),
   setError: (error) => set({ error }),

@@ -5,13 +5,12 @@ import { Contacts } from "./components/Contacts";
 import { AccountDialog } from "./components/Accounts";
 import { changeMail } from "./components/MailActions";
 import { MailboxPanes } from "./components/MessageList";
-import type { ReplyMode } from "./components/Reader";
 import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
 import { WindowsTitleBar } from "./components/WindowsTitleBar";
 import { useAppLifecycle, useAppStore } from "./lib/app-state";
 import { command, native, onCoreEvent } from "./lib/ipc";
-import type { Draft, ReadingMessage } from "./lib/types";
+import type { Draft } from "./lib/types";
 import { useWorkspace } from "./store";
 
 type Pane = "sidebar_width" | "list_width";
@@ -123,8 +122,8 @@ export function App() {
     const savedWidth = Math.round(width);
     if (settings[pane] !== savedWidth) void updatePreferences({ ...settings, [pane]: savedWidth }).catch(() => {});
   };
-  const compose = (kind: ReplyMode | "new" = "new", message?: ReadingMessage) => {
-    if (accounts.length) setComposeRequest({ kind, message });
+  const compose = (request: ComposeRequest = { kind: "new" }) => {
+    if (accounts.length) setComposeRequest(request);
     else setAccountForm("new");
   };
   const editing = (draft: Draft) => setComposeRequest({ draft });
@@ -156,8 +155,9 @@ export function App() {
   const workspace = <div className="workspace">
     <Sidebar width={sidebarWidth} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
-    {view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ? <Contacts searchInput={searchInput} /> :
-      <MailboxPanes view={view} width={listWidth} searchInput={searchInput} extra={drafts} uiStyle={uiStyle} onReply={compose}
+    {view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
+      <Contacts searchInput={searchInput} onCompose={(recipient) => compose({ kind: "new", recipient })} /> :
+      <MailboxPanes view={view} width={listWidth} searchInput={searchInput} extra={drafts} uiStyle={uiStyle} onReply={(kind, message) => compose({ kind, message })}
         divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} />}
     <Settings />
     <AccountDialog />

@@ -1,9 +1,9 @@
 mod delivery;
+mod submission;
 
 use crate::{
     accounts::Account, database::Database, mailbox::MailAddress, sync::MailSync, CoreError, Result,
 };
-use chrono::Utc;
 use lettre::{
     message::{header::ContentType, Attachment, Mailbox, MultiPart},
     Address, Message,
@@ -16,7 +16,18 @@ use uuid::Uuid;
 pub(crate) use delivery::{deliver_in_background, sync_drafts_in_background};
 
 const SELECT_DRAFT: &str = "SELECT id,account_id,subject,to_json,cc_json,bcc_json,html,
-    attachments_json,in_reply_to,references_json,signature_id,signature_html,compose_kind,updated_at FROM drafts";
+    attachments_json,in_reply_to,references_json,signature_id,signature_html,compose_kind,updated_at,
+    sender_json,signature_automatic,send_separately FROM drafts";
+
+// The editor leaves this placeholder at the saved position of the signature.
+const SIGNATURE_SLOT: &str = r#"<div data-pipit-signature=""></div>"#;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DraftSender {
+    pub alias_id: Option<String>,
+    pub email: String,
+    pub display_name: String,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Draft {
@@ -33,6 +44,12 @@ pub struct Draft {
     pub signature_id: Option<String>,
     pub signature_html: String,
     pub kind: ComposeKind,
+    #[serde(default)]
+    pub sender: Option<DraftSender>,
+    #[serde(default)]
+    pub signature_automatic: Option<bool>,
+    #[serde(default)]
+    pub send_separately: bool,
     #[serde(default)]
     pub updated_at: i64,
 }
@@ -102,21 +119,23 @@ impl MailSync {
     }
 
     pub fn delete_draft(&self, id: &str) -> Result<()> {
+        validate_id(id)?;
         let account = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
-            let account: String = transaction
+            ensure_draft_not_queued(&transaction, id)?;
+            let account: Option<String> = transaction
                 .query_row("SELECT account_id FROM drafts WHERE id=?1", [id], |row| {
                     row.get(0)
                 })
-                .optional()?
-                .ok_or_else(|| CoreError::NotFound("草稿已不存在".into()))?;
-            retire_remote_draft(&transaction, id)?;
-            transaction.execute("DELETE FROM drafts WHERE id=?1", [id])?;
+                .optional()?;
+            remove_draft(&transaction, id)?;
             transaction.execute("DELETE FROM compose_assets WHERE compose_id=?1", [id])?;
             transaction.commit()?;
             Ok(account)
         })?;
-        self.changed(&account);
+        if let Some(account) = account {
+            self.changed(&account);
+        }
         Ok(())
     }
 
@@ -149,20 +168,17 @@ impl MailSync {
             ));
         }
         let blob = self.blobs.store_attachment(bytes)?;
-        let id = Uuid::new_v4().to_string();
-        self.database.with_connection(|db| {
-            db.execute("INSERT INTO compose_assets(id,compose_id,account_id,sha256,filename,mime_type,size,inline)
-                VALUES (?1,?2,?3,?4,?5,?6,?7,?8)", params![id,compose_id,account_id,blob.id,filename,mime_type,blob.size,inline])?;
-            Ok(())
-        })?;
-        Ok(ComposeAsset {
-            id,
+        let asset = ComposeAsset {
+            id: Uuid::new_v4().to_string(),
             filename: filename.into(),
             mime_type: mime_type.into(),
             size: blob.size,
             inline,
             hash: blob.id.clone(),
-        })
+        };
+        self.database
+            .with_connection(|db| insert_compose_asset(db, compose_id, account_id, &asset))?;
+        Ok(asset)
     }
 
     pub fn compose_assets(&self, owner: &str) -> Result<Vec<ComposeAsset>> {
@@ -198,41 +214,6 @@ impl MailSync {
             }))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
-    }
-
-    pub fn queue_send(&self, draft: &Draft) -> Result<()> {
-        validate_draft(draft)?;
-        let account = self.accounts.get(&draft.account_id)?;
-        if !account.settings.enabled {
-            return Err(CoreError::InvalidInput("请先启用发件账户".into()));
-        }
-        let raw = self
-            .build_message(&account, draft, &outgoing_message_id(&draft.id), false)?
-            .formatted();
-        let file_id = Uuid::new_v4().to_string();
-        let blob = self.blobs.store_eml(
-            &account.id,
-            &file_id,
-            &Utc::now().format("%Y-%m").to_string(),
-            &raw,
-        )?;
-        self.database.with_connection(|db| {
-            let transaction = db.transaction()?;
-            transaction.execute(
-                "INSERT INTO outbox(id,account_id,draft_json,eml_path) VALUES (?1,?2,?3,?4)",
-                params![draft.id, draft.account_id, encode(draft)?, blob.id],
-            )?;
-            transaction.execute(
-                "UPDATE compose_assets SET account_id=?2 WHERE compose_id=?1",
-                params![draft.id, draft.account_id],
-            )?;
-            retire_remote_draft(&transaction, &draft.id)?;
-            transaction.execute("DELETE FROM drafts WHERE id=?1", [&draft.id])?;
-            transaction.commit()?;
-            Ok(())
-        })?;
-        self.changed(&account.id);
-        Ok(())
     }
 
     pub fn retry_outgoing(&self, id: &str) -> Result<()> {
@@ -288,10 +269,29 @@ impl MailSync {
         message_id: &str,
         keep_bcc: bool,
     ) -> Result<Message> {
+        let assets = self.compose_assets(&draft.id)?;
+        self.build_message_with_assets(account, draft, message_id, keep_bcc, &assets)
+    }
+
+    fn build_message_with_assets(
+        &self,
+        account: &Account,
+        draft: &Draft,
+        message_id: &str,
+        keep_bcc: bool,
+        assets: &[ComposeAsset],
+    ) -> Result<Message> {
+        let (email, display_name) = draft.sender.as_ref().map_or(
+            (
+                account.settings.email.as_str(),
+                account.settings.display_name.as_str(),
+            ),
+            |sender| (sender.email.as_str(), sender.display_name.as_str()),
+        );
         let mut builder = Message::builder()
             .from(Mailbox::new(
-                Some(account.settings.display_name.clone()),
-                parse_address(&account.settings.email)?,
+                (!display_name.is_empty()).then(|| display_name.to_owned()),
+                parse_address(email)?,
             ))
             .subject(&draft.subject)
             .message_id(Some(format!("<{message_id}>")));
@@ -334,10 +334,12 @@ impl MailSync {
                 );
             }
         }
-        let assets = self.compose_assets(&draft.id)?;
         let mut attachments = Vec::new();
         let mut inline = Vec::new();
-        let mut html = format!("{}{}", draft.html, draft.signature_html);
+        let mut html = match draft.html.split_once(SIGNATURE_SLOT) {
+            Some((before, after)) => [before, draft.signature_html.as_str(), after].concat(),
+            None => format!("{}{}", draft.html, draft.signature_html),
+        };
         let mut size = 0;
         for id in &draft.asset_ids {
             let asset = assets
@@ -354,13 +356,7 @@ impl MailSync {
             let bytes = self.asset_bytes(asset)?;
             if asset.inline {
                 let cid = format!("{id}@pipit.local");
-                for origin in [
-                    "pipit-cid://localhost",
-                    "http://pipit-cid.localhost",
-                    "https://pipit-cid.localhost",
-                ] {
-                    html = html.replace(&format!("{origin}/compose/{id}"), &format!("cid:{cid}"));
-                }
+                rewrite_compose_asset_urls(&mut html, id, |_| format!("cid:{cid}"));
                 inline.push(
                     Attachment::new_inline_with_name(cid, asset.filename.clone())
                         .body(bytes, content_type),
@@ -406,6 +402,39 @@ fn validate_draft(draft: &Draft) -> Result<()> {
             "邮件正文、主题或收件人数量超出支持范围".into(),
         ));
     }
+    if draft.send_separately && (!draft.cc.is_empty() || !draft.bcc.is_empty()) {
+        return Err(CoreError::InvalidInput(
+            "清空抄送和密送后才能分别发送".into(),
+        ));
+    }
+    if let Some(sender) = &draft.sender {
+        parse_address(&sender.email)?;
+        if sender.display_name.chars().any(char::is_control) {
+            return Err(CoreError::InvalidInput("发件人名称含有无效字符".into()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_sender(db: &Connection, account: &Account, draft: &Draft) -> Result<()> {
+    if draft.account_id != account.id {
+        return Err(CoreError::InvalidInput("发件地址不属于此邮箱账户".into()));
+    }
+    let Some(sender) = &draft.sender else {
+        return Ok(());
+    };
+    if let Some(alias_id) = &sender.alias_id {
+        if !crate::aliases::can_send(db, &account.id, alias_id, &sender.email)? {
+            return Err(CoreError::InvalidInput(format!(
+                "发件别名 {} 已不可用。请编辑邮件并选择其他发件地址，或在邮箱账户设置中恢复此别名的发信权限。",
+                sender.email
+            )));
+        }
+    } else if sender.email != account.settings.email {
+        return Err(CoreError::InvalidInput(
+            "发件地址已不可用，请重新选择发件地址".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -441,7 +470,20 @@ fn outgoing_message_id(id: &str) -> String {
     format!("{id}@pipit.local")
 }
 
+fn ensure_draft_not_queued(db: &Connection, id: &str) -> Result<()> {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM outbox WHERE id=?1
+         UNION ALL SELECT 1 FROM separate_draft_submissions WHERE draft_id=?1)",
+        [id],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(CoreError::InvalidInput("邮件已进入发件箱".into()));
+    }
+    Ok(())
+}
+
 fn persist_draft(db: &Connection, draft: &Draft, immediate: bool) -> Result<()> {
+    ensure_draft_not_queued(db, &draft.id)?;
     let previous: Option<String> = db
         .query_row(
             "SELECT account_id FROM drafts WHERE id=?1",
@@ -449,13 +491,6 @@ fn persist_draft(db: &Connection, draft: &Draft, immediate: bool) -> Result<()> 
             |row| row.get(0),
         )
         .optional()?;
-    if db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM outbox WHERE id=?1)",
-        [&draft.id],
-        |row| row.get::<_, bool>(0),
-    )? {
-        return Err(CoreError::InvalidInput("邮件已进入发件箱".into()));
-    }
     if previous
         .as_deref()
         .is_some_and(|account| account != draft.account_id)
@@ -468,17 +503,24 @@ fn persist_draft(db: &Connection, draft: &Draft, immediate: bool) -> Result<()> 
         params![draft.id, draft.account_id],
     )?;
     db.execute("INSERT INTO drafts(id,account_id,subject,to_json,cc_json,bcc_json,html,attachments_json,
-            in_reply_to,references_json,signature_id,signature_html,compose_kind,sync_now)
+            in_reply_to,references_json,signature_id,signature_html,compose_kind,sync_now,sender_json,signature_automatic,send_separately)
         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,
-            (SELECT id FROM signatures WHERE id=?11 AND account_id=?2),?12,?13,?14)
+            (SELECT id FROM signatures WHERE id=?11 AND account_id=?2),?12,?13,?14,?15,?16,?17)
         ON CONFLICT(id) DO UPDATE SET account_id=excluded.account_id,subject=excluded.subject,
             to_json=excluded.to_json,cc_json=excluded.cc_json,bcc_json=excluded.bcc_json,html=excluded.html,
             attachments_json=excluded.attachments_json,in_reply_to=excluded.in_reply_to,references_json=excluded.references_json,
             signature_id=excluded.signature_id,signature_html=excluded.signature_html,compose_kind=excluded.compose_kind,
+            sender_json=excluded.sender_json,signature_automatic=excluded.signature_automatic,send_separately=excluded.send_separately,
             revision=revision+1,updated_at=unixepoch(),sync_now=MAX(sync_now,excluded.sync_now)",
         params![draft.id,draft.account_id,draft.subject,encode(&draft.to)?,encode(&draft.cc)?,encode(&draft.bcc)?,
             draft.html,encode(&draft.asset_ids)?,draft.in_reply_to,encode(&draft.references)?,draft.signature_id,
-            draft.signature_html,draft.kind.as_str(),immediate])?;
+            draft.signature_html,draft.kind.as_str(),immediate,encode(&draft.sender)?,draft.signature_automatic,draft.send_separately])?;
+    Ok(())
+}
+
+fn remove_draft(db: &Connection, id: &str) -> Result<()> {
+    retire_remote_draft(db, id)?;
+    db.execute("DELETE FROM drafts WHERE id=?1", [id])?;
     Ok(())
 }
 
@@ -524,7 +566,46 @@ fn read_draft(row: &Row<'_>) -> rusqlite::Result<Draft> {
             _ => ComposeKind::New,
         },
         updated_at: row.get(13)?,
+        sender: decode_json(row, 14)?,
+        signature_automatic: row.get(15)?,
+        send_separately: row.get(16)?,
     })
+}
+
+fn insert_compose_asset(
+    db: &Connection,
+    compose_id: &str,
+    account_id: &str,
+    asset: &ComposeAsset,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO compose_assets(id,compose_id,account_id,sha256,filename,mime_type,size,inline)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![
+            asset.id,
+            compose_id,
+            account_id,
+            asset.hash,
+            asset.filename,
+            asset.mime_type,
+            asset.size,
+            asset.inline
+        ],
+    )?;
+    Ok(())
+}
+
+fn rewrite_compose_asset_urls(html: &mut String, id: &str, replacement: impl Fn(&str) -> String) {
+    for origin in [
+        "pipit-cid://localhost",
+        "http://pipit-cid.localhost",
+        "https://pipit-cid.localhost",
+    ] {
+        let source = format!("{origin}/compose/{id}");
+        if html.contains(&source) {
+            *html = html.replace(&source, &replacement(origin));
+        }
+    }
 }
 
 fn asset_row(row: &Row<'_>) -> rusqlite::Result<ComposeAsset> {

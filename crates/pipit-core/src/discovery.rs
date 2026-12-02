@@ -23,7 +23,7 @@ use tokio_native_tls::TlsConnector;
 
 mod probe;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(6);
 const CANDIDATE_BUDGET: Duration = Duration::from_secs(2);

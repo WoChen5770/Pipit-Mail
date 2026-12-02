@@ -1,9 +1,10 @@
 import { invoke, isTauri, type Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals } from "./types";
-import type { AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, Outgoing, Rule, RuleResult, Signature } from "./types";
+import type { AccountSignature, AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, Outgoing, Rule, RuleResult } from "./types";
 import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationUpdate } from "./types";
-import type { Contact, ContactPage, ContactQuery, MessageContact } from "./types";
+import type { Contact, ContactDirectoryPage, ContactDirectoryQuery, ContactHistory, ContactPage, ContactQuery, CorrespondenceScope, MessageContact } from "./types";
+import type { AccountAlias, RecipientMatches } from "./types";
 
 interface AccountDraft { id?: string; settings: AccountSettings; profile?: SetupProfileId }
 
@@ -22,6 +23,9 @@ interface Commands {
   search_messages: { args: { request: SearchRequest }; result: SearchPage };
   rebuild_search: { args: undefined; result: void };
   list_accounts: { args: undefined; result: Account[] };
+  list_account_aliases: { args: undefined; result: AccountAlias[] };
+  save_account_alias: { args: { alias: AccountAlias }; result: AccountAlias };
+  delete_account_alias: { args: { accountId: string; id: string }; result: void };
   match_account_setup: { args: { email: string }; result: SetupMatch };
   discover_account_servers: { args: { domain: string }; result: DomainDiscovery };
   test_account: { args: AccountDraft & { password?: string }; result: void };
@@ -43,20 +47,27 @@ interface Commands {
   get_inbox_counts: { args: { folderId?: string }; result: InboxCounts };
   search_rows: { args: { request: SearchRequest }; result: SearchRows };
   sync_mailboxes: { args: { accountId?: string }; result: void };
-  mutate_messages: { args: { ids: string[]; action: Mutation; folderId?: string }; result: void };
+  mutate_messages: { args: { ids: string[]; action: Mutation; folderId?: string; correspondence?: boolean }; result: void };
   read_message: { args: { id: string; loadImages: boolean }; result: ReadingMessage };
+  get_recipient_matches: { args: { id: string }; result: RecipientMatches };
   trust_sender: { args: { id: string }; result: void };
   export_message: { args: { id: string }; result: boolean };
   list_contacts: { args: { request: ContactQuery }; result: ContactPage };
+  list_contact_directory: { args: { request: ContactDirectoryQuery }; result: ContactDirectoryPage };
+  get_contact_history: { args: { contactId: string }; result: ContactHistory };
+  mark_contact_received_read: { args: { contactId: string }; result: void };
+  set_contact_starred: { args: { contactId: string; starred: boolean }; result: void };
+  list_contact_messages: { args: { scope: CorrespondenceScope; offset: number; limit: number }; result: MessageSummary[] };
   get_contact: { args: { id: string }; result: Contact };
   find_contact: { args: { email: string }; result: Contact | null };
   get_message_contact: { args: { messageId: string }; result: MessageContact | null };
   save_message_contact: { args: { messageId: string; displayName: string }; result: Contact };
   rename_contact: { args: { id: string; displayName: string }; result: Contact };
   remove_contact: { args: { id: string }; result: void };
-  list_signatures: { args: { accountId?: string }; result: Signature[] };
-  save_signature: { args: { signature: Signature }; result: Signature };
-  delete_signature: { args: { id: string }; result: void };
+  list_account_signatures: { args: undefined; result: AccountSignature[] };
+  save_account_signature: { args: { accountId: string; html: string }; result: AccountSignature | null };
+  get_global_signature: { args: undefined; result: string };
+  save_global_signature: { args: { html: string }; result: string };
   list_drafts: { args: { accountId?: string }; result: Draft[] };
   save_draft: { args: { draft: Draft; immediate: boolean }; result: void };
   delete_draft: { args: { id: string }; result: void };

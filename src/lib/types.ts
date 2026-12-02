@@ -37,7 +37,7 @@ export type EmailAiResult = {
   | ({ action: "translate" } & EmailTranslationUpdate)
   | { action: "summarize"; text: string }
 );
-export interface SearchRequest { query: string; account_id?: string; folder_id?: string; unread_only?: boolean; retained_read_ids?: string[]; starred_only?: boolean; offset?: number; limit?: number }
+export interface SearchRequest { query: string; account_id?: string; folder_id?: string; correspondence?: CorrespondenceScope; unread_only?: boolean; retained_read_ids?: string[]; starred_only?: boolean; offset?: number; limit?: number }
 export interface SearchPage { hits: { id: string; score: number; snippet: string }[]; total: number; rebuilding: boolean; indexing_error: string | null }
 export type Provider = "qq" | "generic" | "gmail" | "outlook";
 export type AuthType = "password" | "oauth2";
@@ -79,6 +79,7 @@ export interface AccountSettings {
   muted: boolean;
 }
 export interface Account extends AccountSettings { id: string; auth_state: "ready" | "reauth_required" }
+export interface AccountAlias { id: string; account_id: string; email: string; display_name: string; send_enabled: boolean }
 export interface AccountAvatar { account_id: string; source: string; data_url: string; updated_at: number }
 export interface Folder {
   id: string; account_id: string; name: string; delimiter: string | null; role: string | null;
@@ -97,31 +98,54 @@ export interface SenderSubject { sender_address: string; subject: string }
 export interface MessageGroup extends SenderSubject { count: number; unread: number }
 export interface MailListScope { view: MailView; folder_id?: string; filter: MailFilter; retained_read_ids?: string[]; group?: SenderSubject }
 export interface MailListRequest extends MailListScope { offset: number; limit: number }
-export type SelectionScope = ({ type: "mailbox" } & MailListScope) | ({ type: "search" } & SearchRequest);
+export type SelectionScope = ({ type: "mailbox" } & MailListScope) | ({ type: "correspondence" } & CorrespondenceScope) | ({ type: "search" } & SearchRequest);
 export type SelectableMessage = Pick<MessageSummary, "id" | "account_id" | "is_read" | "is_starred"> & { group_key?: SenderSubject };
 export interface MessageSummary {
   id: string; account_id: string; subject: string; sender_name: string; sender_address: string;
-  date: number; preview: string; is_read: boolean; is_starred: boolean; has_attachments: boolean;
+  date: number; preview: string; is_read: boolean; is_starred: boolean; has_attachments: boolean; folder_id?: string;
 }
 export type GroupedMessage = MessageSummary & { group?: MessageGroup; group_key?: SenderSubject };
 export interface MailAddress { name: string; address: string }
 export interface Contact { id: string; email: string; display_name: string }
 export interface ContactQuery { query?: string; offset?: number; limit?: number; exclude?: string[] }
 export interface ContactPage { contacts: Contact[]; total: number }
+export type ContactSort = "added" | "recent" | "count";
+export interface ContactDirectoryFilters { query: string; sort: ContactSort; order: "asc" | "desc" }
+export interface ContactDirectoryQuery extends ContactDirectoryFilters { offset?: number; limit?: number }
+export interface DirectoryContact extends Contact {
+  created_at: number;
+  received_count: number;
+  sent_count: number;
+  unread_count: number;
+  last_correspondence_at: number | null;
+  is_starred: boolean;
+}
+export interface ContactDirectoryPage { contacts: DirectoryContact[]; total: number; preparing: boolean }
+export interface ContactHistory { contact: DirectoryContact; preparing: boolean }
+export type CorrespondenceDirection = "received" | "sent";
+export interface CorrespondenceScope { contact_id: string; direction: CorrespondenceDirection }
 export interface MessageContact { email: string; display_name: string; contact: Contact | null }
-export interface MessageHeaders extends MessageSummary { to: MailAddress[]; cc: MailAddress[]; reply_to: MailAddress[]; message_id_header: string | null }
+export interface MatchedAlias { id: string; email: string }
+export interface RecipientMatches { matched_aliases: MatchedAlias[]; primary_recipient: boolean }
+export interface MessageHeaders extends MessageSummary, RecipientMatches {
+  to: MailAddress[]; cc: MailAddress[]; reply_to: MailAddress[]; message_id_header: string | null;
+}
 export interface ReadingMessage {
   headers: MessageHeaders; html: string; stylesheet: string; text: string; references: string[];
   remote_images_blocked: boolean; remote_images_allowed: boolean;
 }
 export interface SearchRows { messages: MessageSummary[]; snippets: Record<string, string>; total: number; rebuilding: boolean; indexing_error: string | null }
 export type Mutation = { type: "read" | "star"; value: boolean } | { type: "move"; folder_id: string } | { type: "archive" | "delete" };
-export interface Signature { id: string; account_id: string; name: string; html: string; is_default_new: boolean; is_default_reply: boolean }
+export interface AccountSignature { id: string; account_id: string; html: string }
 export type ComposeKind = "new" | "reply" | "reply_all" | "forward";
+export interface DraftSender { alias_id: string | null; email: string; display_name: string }
 export interface Draft {
   id: string; account_id: string; subject: string; to: MailAddress[]; cc: MailAddress[]; bcc: MailAddress[];
   html: string; asset_ids: string[]; in_reply_to: string | null; references: string[];
   signature_id: string | null; signature_html: string; kind: ComposeKind; updated_at: number;
+  sender?: DraftSender | null;
+  signature_automatic?: boolean | null;
+  send_separately?: boolean;
 }
 export interface ComposeAsset { id: string; filename: string; mime_type: string; size: number; inline: boolean }
 export interface Outgoing { id: string; account_id: string; draft: Draft; state: string; last_error: string | null; smtp_accepted: boolean }

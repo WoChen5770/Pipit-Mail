@@ -145,6 +145,7 @@ pub struct SearchRequest {
     pub query: String,
     pub account_id: Option<String>,
     pub folder_id: Option<String>,
+    pub correspondence: Option<crate::contacts::correspondence::MailScope>,
     pub unread_only: bool,
     pub retained_read_ids: Vec<String>,
     pub starred_only: bool,
@@ -158,6 +159,7 @@ impl Default for SearchRequest {
             query: String::new(),
             account_id: None,
             folder_id: None,
+            correspondence: None,
             unread_only: false,
             retained_read_ids: Vec::new(),
             starred_only: false,
@@ -241,7 +243,7 @@ impl SearchHandle {
                     if let Some(command) = incoming {
                         match command {
                             Command::Query(request, reply) => {
-                                let result = engine.search(&request).map(|mut page| {
+                                let result = engine.search(&database, &request).map(|mut page| {
                                     page.rebuilding = pending;
                                     page.indexing_error = indexing_error.clone();
                                     page
@@ -249,7 +251,7 @@ impl SearchHandle {
                                 let _ = reply.send(result);
                             }
                             Command::MatchingIds(request, reply) => {
-                                let _ = reply.send(engine.matching_ids(&request));
+                                let _ = reply.send(engine.matching_ids(&database, &request));
                             }
                             Command::Ready(reply) => {
                                 if pending {
@@ -577,7 +579,7 @@ impl SearchEngine {
         })
     }
 
-    fn build_query(&self, request: &SearchRequest) -> Result<BooleanQuery> {
+    fn build_query(&self, database: &Database, request: &SearchRequest) -> Result<BooleanQuery> {
         if request.query.len() > 4096 {
             return Err(CoreError::InvalidInput("搜索条件过长".into()));
         }
@@ -604,19 +606,33 @@ impl SearchEngine {
             })?
         };
         let mut clauses = vec![(Occur::Must, base)];
-        for (field, value) in [
-            (fields.account, &request.account_id),
-            (fields.folder, &request.folder_id),
-        ] {
-            if let Some(value) = value {
-                clauses.push((
-                    Occur::Must,
-                    Box::new(TermQuery::new(
-                        Term::from_field_text(field, value),
-                        IndexRecordOption::Basic,
-                    )),
-                ));
-            }
+        if let Some(account_id) = &request.account_id {
+            clauses.push((
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(fields.account, account_id),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+        }
+        if let Some(scope) = &request.correspondence {
+            let ids = crate::contacts::correspondence::search_ids(database, scope)?;
+            clauses.push((
+                Occur::Must,
+                Box::new(TermSetQuery::new(
+                    ids.iter().map(|id| Term::from_field_text(fields.id, id)),
+                )),
+            ));
+            return Ok(BooleanQuery::new(clauses));
+        }
+        if let Some(folder_id) = &request.folder_id {
+            clauses.push((
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(fields.folder, folder_id),
+                    IndexRecordOption::Basic,
+                )),
+            ));
         }
         if request.unread_only {
             let unread = Term::from_field_bool(fields.read, false);
@@ -643,8 +659,8 @@ impl SearchEngine {
         Ok(BooleanQuery::new(clauses))
     }
 
-    fn matching_ids(&self, request: &SearchRequest) -> Result<Vec<String>> {
-        let query = self.build_query(request)?;
+    fn matching_ids(&self, database: &Database, request: &SearchRequest) -> Result<Vec<String>> {
+        let query = self.build_query(database, request)?;
         let searcher = self.reader.searcher();
         let addresses = searcher
             .search(&query, &DocSetCollector)
@@ -664,8 +680,8 @@ impl SearchEngine {
         Ok(ids)
     }
 
-    fn search(&self, request: &SearchRequest) -> Result<SearchPage> {
-        let query = self.build_query(request)?;
+    fn search(&self, database: &Database, request: &SearchRequest) -> Result<SearchPage> {
+        let query = self.build_query(database, request)?;
         let fields = self.fields;
         let searcher = self.reader.searcher();
         let collector = TopDocs::with_limit(request.limit.clamp(1, 200))

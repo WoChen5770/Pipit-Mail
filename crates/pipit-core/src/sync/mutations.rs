@@ -59,12 +59,37 @@ struct Pending {
     action: PendingAction,
 }
 
+#[derive(Default)]
+pub(super) struct DrainResult {
+    pub(super) changed: bool,
+    pub(super) needs_full_sync: bool,
+}
+
+enum OperationResult {
+    Finished,
+    NeedsFullSync,
+}
+
 impl MailSync {
     pub async fn mutate(
         &self,
         ids: &[String],
         action: &Mutation,
         folder_context: Option<&str>,
+    ) -> Result<()> {
+        self.mutate_in_view(ids, action, folder_context, false).await
+    }
+
+    pub async fn mutate_correspondence(&self, ids: &[String], action: &Mutation) -> Result<()> {
+        self.mutate_in_view(ids, action, None, true).await
+    }
+
+    async fn mutate_in_view(
+        &self,
+        ids: &[String],
+        action: &Mutation,
+        folder_context: Option<&str>,
+        correspondence: bool,
     ) -> Result<()> {
         if ids.is_empty() {
             return Err(CoreError::InvalidInput("请选择至少一封邮件".into()));
@@ -86,7 +111,15 @@ impl MailSync {
             };
             let mut accounts = BTreeSet::new();
             for id in ids {
-                if let Some(account) = enqueue(&transaction, id, action, folder_context)? {
+                let effective = if correspondence && matches!(action, Mutation::Move { .. } | Mutation::Archive | Mutation::Delete) {
+                    let Some(folder) = crate::contacts::correspondence::effective_folder(&transaction, id)? else {
+                        continue;
+                    };
+                    Some(folder)
+                } else {
+                    None
+                };
+                if let Some(account) = enqueue(&transaction, id, action, effective.as_deref().or(folder_context))? {
                     accounts.insert(account);
                 }
             }
@@ -199,6 +232,7 @@ pub(crate) fn enqueue(
                 ));
             }
             if let Some((to_id, to_name)) = destination.filter(|(target, _)| target != source) {
+                crate::contacts::correspondence::record(db, id)?;
                 let hide_from = move_from.as_deref().unwrap_or(source);
                 db.execute(
                     "UPDATE messages SET move_from=?2,move_to=?3 WHERE id=?1",
@@ -224,6 +258,9 @@ pub(crate) fn enqueue(
     };
     db.prepare_cached("INSERT INTO pending_ops(id,account_id,message_id,kind,payload_json) VALUES (?1,?2,?3,?4,?5)")?
         .execute(params![Uuid::new_v4().to_string(),account_id,id,kind,encode(&pending)?])?;
+    if kind == "move" {
+        let _ = crate::contacts::correspondence::record_with_contact_star(db, id)?;
+    }
     Ok(Some(account_id))
 }
 
@@ -235,7 +272,8 @@ pub(super) async fn drain(
     sync: &MailSync,
     account: &str,
     connection: &mut ImapConnection,
-) -> Result<bool> {
+    full_sync: bool,
+) -> Result<DrainResult> {
     let pending = sync.database.with_connection(|db| {
         let mut statement = db.prepare("SELECT p.id,p.message_id,p.payload_json FROM pending_ops p
             WHERE p.account_id=?1 AND p.next_attempt_at <= unixepoch() AND p.message_id IS NOT NULL
@@ -248,11 +286,10 @@ pub(super) async fn drain(
             Ok(Pending { id, message_id, action })
         }).collect::<Result<Vec<_>>>()
     })?;
-    let mut changed = false;
+    let mut drained = DrainResult::default();
     for entry in pending {
-        let result = apply_remote(sync, connection, &entry).await;
-        match result {
-            Ok(()) => {
+        match apply_remote(sync, connection, &entry, full_sync).await {
+            Ok(OperationResult::Finished) => {
                 sync.database.with_connection(|db| {
                     let transaction = db.transaction()?;
                     transaction.execute("DELETE FROM pending_ops WHERE id=?1", [&entry.id])?;
@@ -270,7 +307,10 @@ pub(super) async fn drain(
                     transaction.commit()?;
                     Ok(())
                 })?;
-                changed = true;
+                drained.changed = true;
+            }
+            Ok(OperationResult::NeedsFullSync) => {
+                drained.needs_full_sync = true;
             }
             Err(error) => {
                 sync.database.with_connection(|db| {
@@ -285,14 +325,15 @@ pub(super) async fn drain(
             }
         }
     }
-    Ok(changed)
+    Ok(drained)
 }
 
 async fn apply_remote(
     sync: &MailSync,
     connection: &mut ImapConnection,
     entry: &Pending,
-) -> Result<()> {
+    full_sync: bool,
+) -> Result<OperationResult> {
     let locations = sync.message_locations(&entry.message_id)?;
     match &entry.action {
         PendingAction::Read { value } | PendingAction::Star { value } => {
@@ -310,12 +351,16 @@ async fn apply_remote(
             let source = locations
                 .iter()
                 .find(|location| location.folder_id == state.from_id);
-            if source.is_none()
-                && locations
+            if source.is_none() {
+                if locations
                     .iter()
                     .any(|location| location.folder_id == state.to_id)
-            {
-                return Ok(());
+                {
+                    return Ok(OperationResult::Finished);
+                }
+                if !full_sync {
+                    return Ok(OperationResult::NeedsFullSync);
+                }
             }
             transfer(sync, connection, entry, state, source).await?;
         }
@@ -326,7 +371,7 @@ async fn apply_remote(
             }
         }
     }
-    Ok(())
+    Ok(OperationResult::Finished)
 }
 
 async fn select_location(connection: &mut ImapConnection, location: &Location) -> Result<()> {
@@ -409,7 +454,27 @@ async fn transfer(
         )?)
     })?;
     let mut state = state.clone();
-    if state.ensure_target {
+    if source.is_none() {
+        // Folder sync has already reconciled the source. Only try to recover
+        // a destination we can verify using a copy checkpoint or provider ID.
+        if state.target.is_none() && provider_id.is_none() {
+            return Ok(());
+        }
+        let target_id = sync.database.with_connection(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT f.id FROM folders f JOIN messages m ON m.account_id=f.account_id
+                     WHERE m.id=?1 AND f.name=?2 AND f.selectable=1 AND f.uidvalidity IS NOT NULL",
+                    params![entry.message_id, state.to_name],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?)
+        })?;
+        let Some(target_id) = target_id else {
+            return Ok(());
+        };
+        state.to_id = target_id;
+    } else if state.ensure_target {
         ensure_archive(sync, connection, entry, &mut state).await?;
     }
     let state = &state;
@@ -421,11 +486,6 @@ async fn transfer(
         .target
         .as_ref()
         .filter(|target| target.validity == validity);
-    let first_uid = previous
-        .map(|target| target.first_uid)
-        .or(remote.uid_next)
-        .ok_or_else(|| CoreError::Network("目标文件夹缺少 UIDNEXT".into()))?;
-    let mut fingerprint = previous.and_then(|target| target.fingerprint.clone());
     let mut destination_uid = if let Some(target) = previous {
         resolve_target(connection, target, provider_id.as_deref()).await?
     } else if let Some(provider_id) = provider_id.as_deref() {
@@ -433,9 +493,21 @@ async fn transfer(
     } else {
         None
     };
-    if destination_uid.is_none() && !previous.is_some_and(|target| target.copied) {
-        let source =
-            source.ok_or_else(|| CoreError::Network("源邮件已移动，正在等待服务器同步".into()))?;
+    let needs_copy = destination_uid.is_none() && !previous.is_some_and(|target| target.copied);
+    if let Some(source) = source.filter(|_| needs_copy) {
+        let first_uid = match previous.map(|target| target.first_uid).or(remote.uid_next) {
+            Some(uid) => uid,
+            // UIDs increase within one UIDVALIDITY. Exclude existing messages
+            // from the recovery search even when the server omits UIDNEXT.
+            None => imap_request(connection.search_uids("ALL"))
+                .await?
+                .into_iter()
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| CoreError::Network("目标文件夹邮件 UID 已达上限".into()))?,
+        };
+        let mut fingerprint = previous.and_then(|target| target.fingerprint.clone());
         select_location(connection, source).await?;
         if fingerprint.is_none() && provider_id.is_none() {
             fingerprint = wire_hash(connection, source.uid).await?;
@@ -463,8 +535,14 @@ async fn transfer(
         }
         destination_uid = resolve_target(connection, &target, provider_id.as_deref()).await?;
     }
-    let target_uid = destination_uid
-        .ok_or_else(|| CoreError::Network("正在等待服务器确认目标邮件，源邮件将保留".into()))?;
+    let Some(target_uid) = destination_uid else {
+        if source.is_none() {
+            return Ok(());
+        }
+        return Err(CoreError::Network(
+            "正在等待服务器确认目标邮件，源邮件将保留".into(),
+        ));
+    };
     if let Some(source) = source {
         select_location(connection, source).await?;
         if imap_request(connection.search_uids(format!("UID {}", source.uid)))
@@ -714,6 +792,153 @@ fn store_move(sync: &MailSync, id: &str, state: &MoveState, target: &CopyTarget)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        discovery::tests::tls_fixture,
+        protocol::tests::{connect_fixture, serve_commands},
+        workflow_tests::Fixture,
+    };
+    use std::{ops::AsyncFnOnce, time::Duration};
+    use tokio::net::TcpListener;
+
+    async fn with_imap_fixture(
+        commands: &[(&str, &str, &str)],
+        run: impl AsyncFnOnce(ImapConnection),
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tls, acceptor) = tls_fixture();
+        let server = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            serve_commands(acceptor.accept(stream).await.unwrap(), commands).await;
+        };
+        let client = async { run(connect_fixture(port, tls).await).await };
+        tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(server, client);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_move_sources_allow_other_operations_and_recover_after_folder_sync() {
+        let fixture = Fixture::new();
+        let (account, inbox) = fixture.account("generic");
+        let moved = fixture.message(&account, &inbox, "Moved by another client", false);
+        let copied = fixture.message(&account, &inbox, "Move already sent", false);
+        let read = fixture.message(&account, &inbox, "Independent read", false);
+        fixture.database.with_connection(|db| {
+            db.execute(
+                "INSERT INTO folders(id,account_id,name) VALUES
+                    ('other',?1,'Other'),('archive',?1,'Archive')",
+                [&account],
+            )?;
+            let action = Mutation::Move { folder_id: "archive".into() };
+            enqueue(db, &moved, &action, Some(&inbox))?;
+            enqueue(db, &copied, &action, Some(&inbox))?;
+            enqueue(db, &read, &Mutation::Read { value: true }, None)?;
+
+            // Simulate folder sync removing the stale source UIDs and assigning
+            // a new local folder ID after the earlier move reached the server.
+            db.execute("UPDATE message_folders SET folder_id='other' WHERE message_id=?1", [&moved])?;
+            db.execute("DELETE FROM message_folders WHERE message_id=?1", [&copied])?;
+            db.execute("DELETE FROM folders WHERE id='archive'", [])?;
+            db.execute(
+                "INSERT INTO folders(id,account_id,name,uidvalidity)
+                 VALUES ('refreshed-archive',?1,'Archive',30)",
+                [&account],
+            )?;
+            db.execute(
+                "UPDATE pending_ops SET payload_json=json_set(payload_json,'$.target',
+                    json_object('validity',30,'first_uid',42,'copied',json('true'),'uid',42))
+                 WHERE message_id=?1",
+                [&copied],
+            )?;
+            Ok(())
+        }).unwrap();
+
+        let commands = [
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n", "OK Capability"),
+            ("SELECT \"INBOX\"", "* 1 EXISTS\r\n* OK [UIDVALIDITY 10] Valid\r\n", "OK Selected"),
+            ("UID STORE 3 +FLAGS.SILENT (\\Seen)", "", "OK Stored"),
+            ("SELECT \"Archive\"", "* 1 EXISTS\r\n* OK [UIDVALIDITY 30] Valid\r\n", "OK Selected"),
+            ("UID SEARCH UID 42", "* SEARCH 42\r\n", "OK Search"),
+        ];
+        with_imap_fixture(&commands, async |mut connection| {
+            let partial = drain(&fixture.sync, &account, &mut connection, false).await.unwrap();
+            assert!(partial.changed);
+            assert!(partial.needs_full_sync);
+            fixture.database.with_connection(|db| {
+                assert_eq!(db.query_row("SELECT count(*) FROM pending_ops", [], |row| row.get::<_, u32>(0))?, 2);
+                Ok(())
+            }).unwrap();
+            let full = drain(&fixture.sync, &account, &mut connection, true).await.unwrap();
+            assert!(full.changed);
+            assert!(!full.needs_full_sync);
+        }).await;
+
+        let moved_locations = fixture.sync.message_locations(&moved).unwrap();
+        assert_eq!(moved_locations.len(), 1);
+        assert_eq!(moved_locations[0].folder_id, "other");
+        let copied_locations = fixture.sync.message_locations(&copied).unwrap();
+        assert_eq!(copied_locations.len(), 1);
+        assert_eq!(copied_locations[0].folder_id, "refreshed-archive");
+        assert_eq!(copied_locations[0].uid, 42);
+        fixture.database.with_connection(|db| {
+            assert_eq!(db.query_row("SELECT count(*) FROM pending_ops", [], |row| row.get::<_, u32>(0))?, 0);
+            let unresolved_moves: u32 = db.query_row(
+                "SELECT count(*) FROM messages WHERE move_to IS NOT NULL OR move_from IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(unresolved_moves, 0);
+            Ok(())
+        }).unwrap();
+    }
+
+    #[tokio::test]
+    async fn moves_mail_when_the_destination_does_not_return_uidnext() {
+        let fixture = Fixture::new();
+        let (account, inbox) = fixture.account("generic");
+        let message = fixture.message(&account, &inbox, "Queued move", false);
+        fixture
+            .database
+            .with_connection(|db| {
+                db.execute(
+                    "INSERT INTO folders(id,account_id,name) VALUES ('archive',?1,'Archive')",
+                    [&account],
+                )?;
+                let action = Mutation::Move { folder_id: "archive".into() };
+                enqueue(db, &message, &action, Some(&inbox))?;
+                Ok(())
+            })
+            .unwrap();
+
+        let archived = "* 2 EXISTS\r\n* OK [UIDVALIDITY 30] Valid\r\n";
+        let incoming = "* 1 EXISTS\r\n* OK [UIDVALIDITY 10] Valid\r\n";
+        let commands = [
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1 MOVE\r\n", "OK Capability"),
+            ("SELECT \"Archive\"", archived, "OK Archive selected"),
+            ("UID SEARCH ALL", "* SEARCH 41 3\r\n", "OK Search"),
+            ("SELECT \"INBOX\"", incoming, "OK Inbox selected"),
+            ("UID FETCH 1 (UID BODY.PEEK[])", "* 1 FETCH (UID 1 BODY[] {7}\r\nMessage)\r\n", "OK Fetched"),
+            ("UID MOVE 1 \"Archive\"", "", "OK Moved"),
+            ("SELECT \"Archive\"", archived, "OK Archive selected"),
+            ("UID SEARCH UID 42:*", "* SEARCH 42\r\n", "OK Search"),
+            ("UID FETCH 42 (UID BODY.PEEK[])", "* 3 FETCH (UID 42 BODY[] {7}\r\nMessage)\r\n", "OK Fetched"),
+            ("SELECT \"INBOX\"", "* 0 EXISTS\r\n* OK [UIDVALIDITY 10] Valid\r\n", "OK Inbox selected"),
+            ("UID SEARCH UID 1", "* SEARCH\r\n", "OK Search"),
+        ];
+        with_imap_fixture(&commands, async |mut connection| {
+            let result = drain(&fixture.sync, &account, &mut connection, true).await.unwrap();
+            assert!(result.changed);
+            assert!(!result.needs_full_sync);
+        }).await;
+
+        let locations = fixture.sync.message_locations(&message).unwrap();
+        assert_eq!(locations.len(), 1);
+        assert_eq!(locations[0].folder_id, "archive");
+        assert_eq!(locations[0].uid, 42);
+    }
 
     #[test]
     fn archive_candidates_include_namespace_delimiter_fallback() {

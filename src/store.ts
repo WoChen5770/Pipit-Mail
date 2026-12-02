@@ -1,10 +1,11 @@
 import { create } from "zustand";
-import type { CoreEvent, Folder, FolderList, MailFilter, MailView, SelectableMessage } from "./lib/types";
+import type { ContactDirectoryFilters, CoreEvent, CorrespondenceDirection, CorrespondenceScope, Folder, FolderList, MailFilter, MailView, SelectableMessage } from "./lib/types";
 
-export type View = MailView | "outbox" | "attachments" | "contacts";
+export type View = MailView | "outbox" | "attachments" | "contacts" | "correspondence";
 export const labels: Record<View, string> = {
   inbox: "收件箱", starred: "星标邮件", drafts: "草稿", sent: "已发送",
   outbox: "发件箱", attachments: "附件中心", contacts: "联系人", folder: "文件夹",
+  correspondence: "联系人往来",
 };
 
 const folderRoles: Record<string, string> = {
@@ -28,10 +29,15 @@ type WorkspaceState = {
   syncStatus: Record<string, Extract<CoreEvent, { type: "sync_status" }>>;
   revision: number;
   contactRevision: number;
-  setView: (view: View, folderId?: string) => void;
+  contactDirectory: ContactDirectoryFilters;
+  correspondence: CorrespondenceScope | null;
+  setView: (view: Exclude<View, "correspondence">, folderId?: string) => void;
   selectMessage: (id: string | null) => void;
   openMessage: (id: string) => void;
   openContact: (id: string) => void;
+  setContactDirectory: (filters: Partial<ContactDirectoryFilters>) => void;
+  openCorrespondence: (id: string, direction: CorrespondenceDirection) => void;
+  setCorrespondenceDirection: (direction: CorrespondenceDirection) => void;
   selectContact: (id: string | null) => void;
   setSelection: (selection: SelectableMessage[]) => void;
   toggleSelection: (message: SelectableMessage) => void;
@@ -43,6 +49,8 @@ type WorkspaceState = {
   invalidate: () => void;
   invalidateContacts: () => void;
 };
+
+const emptyMailView = { folderId: null, selectedMessageId: null, selectedContactId: null, search: "", filter: "all" } as const;
 
 export const useWorkspace = create<WorkspaceState>((set) => ({
   view: "inbox",
@@ -56,10 +64,19 @@ export const useWorkspace = create<WorkspaceState>((set) => ({
   syncStatus: {},
   revision: 0,
   contactRevision: 0,
-  setView: (view, folderId) => set({ view, folderId: folderId ?? null, selectedMessageId: null, selectedContactId: null, selection: [], search: "", filter: "all" }),
+  contactDirectory: { query: "", sort: "recent", order: "desc" },
+  correspondence: null,
+  setView: (view, folderId) => set({ ...emptyMailView, view, folderId: folderId ?? null, selection: [], correspondence: null }),
   selectMessage: (selectedMessageId) => set({ selectedMessageId }),
-  openMessage: (selectedMessageId) => set({ view: "inbox", folderId: null, selectedMessageId, selectedContactId: null, selection: [], search: "", filter: "all" }),
-  openContact: (selectedContactId) => set({ view: "contacts", folderId: null, selectedMessageId: null, selectedContactId, selection: [], search: "", filter: "all" }),
+  openMessage: (selectedMessageId) => set({ ...emptyMailView, view: "inbox", selectedMessageId, selection: [], correspondence: null }),
+  openContact: (selectedContactId) => set({ ...emptyMailView, view: "contacts", selectedContactId, selection: [], correspondence: null }),
+  setContactDirectory: (filters) => set(({ contactDirectory }) => ({ contactDirectory: { ...contactDirectory, ...filters } })),
+  openCorrespondence: (contact_id, direction) => set({ ...emptyMailView, view: "correspondence", selection: [], correspondence: { contact_id, direction } }),
+  setCorrespondenceDirection: (direction) => set((state) => {
+    const current = state.correspondence;
+    if (!current || current.direction === direction) return state;
+    return { correspondence: { ...current, direction }, selectedMessageId: null, selection: [] };
+  }),
   selectContact: (selectedContactId) => set({ selectedContactId }),
   setSelection: (selection) => set({ selection }),
   toggleSelection: (message) => set(({ selection }) => ({

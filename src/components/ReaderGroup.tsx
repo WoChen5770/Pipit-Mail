@@ -6,6 +6,7 @@ import { changeMail, MailRowContext } from "./MailActions";
 import { Button } from "./ui/button";
 
 const ROW_HEIGHT = 42;
+const HTML_FORMAT_NOTICE = /^\s*please\s+view\s+this\s+mail\s+in\s+html\s+format\.?\s*$/i;
 const formatCount = new Intl.NumberFormat("zh-CN").format;
 const mailTime = new Intl.DateTimeFormat([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
@@ -52,6 +53,7 @@ export function ReaderGroup({
       <div className="relative w-full" style={{ height: virtual.getTotalSize() }}>
         {virtual.getVirtualItems().map((item) => {
           const row = rows[item.index];
+          const preview = HTML_FORMAT_NOTICE.test(row.preview) ? "" : row.preview;
           const account = accounts.find(({ id }) => id === row.account_id);
           const active = row.id === activeId;
           const checked = selectedIds.has(row.id);
@@ -67,7 +69,7 @@ export function ReaderGroup({
                 <button type="button" className="reader-group-message" aria-current={active ? "true" : undefined} onClick={() => select(row)}>
                   <time dateTime={date.toISOString()}>{time}</time>
                   {multipleSenders && <span className="reader-group-sender truncate" title={row.sender_address}>{row.sender_name || row.sender_address || "未知发件人"}</span>}
-                  <span className="truncate">{row.preview || row.subject || row.sender_name || row.sender_address}</span>
+                  <span className="truncate">{preview || row.subject || row.sender_name || row.sender_address}</span>
                   {row.has_attachments && <Paperclip size={12} aria-label="有附件" role="img" />}
                   {account && <span className="account-badge" title={account.email}><span className="account-dot" style={{ background: account.color }} /><span className="truncate">{account.display_name}</span></span>}
                 </button>

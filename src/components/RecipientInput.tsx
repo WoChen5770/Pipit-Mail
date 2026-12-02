@@ -1,16 +1,18 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { command, native } from "../lib/ipc";
 import { addressKey, dedupeAddresses, parseManualRecipients } from "../lib/recipients";
 import type { Contact, MailAddress } from "../lib/types";
 import { useWorkspace } from "../store";
 
-export function RecipientAddresses({ label, values, change, register, disabled = false }: {
+export function RecipientAddresses({ label, values, change, register, disabled = false, autoFocus = false, actions }: {
   label: string;
   values: MailAddress[];
   change: (values: MailAddress[]) => void;
   register: (value: string) => void;
   disabled?: boolean;
+  autoFocus?: boolean;
+  actions?: ReactNode;
 }) {
   const id = useId();
   const listId = id + "-contacts";
@@ -71,10 +73,12 @@ export function RecipientAddresses({ label, values, change, register, disabled =
     <label className="compose-label" htmlFor={id}>{label}</label>
     <div className="compose-address-control">
       <div className="compose-address-box">
-        {values.map((entry, index) => <span className="address-chip" key={addressKey(entry.address)} title={entry.address}>{entry.name || entry.address}
+        {values.map((entry, index) => <span className="address-chip" key={addressKey(entry.address)} title={entry.address}>
+          <span className="min-w-0 truncate">{entry.name || entry.address}</span>
           <button type="button" aria-label={"移除 " + entry.address} disabled={disabled} onClick={() => change(values.filter((_, at) => at !== index))}><X size={12} /></button>
         </span>)}
-        <input ref={input} id={id} className="compose-address-input" value={text} disabled={disabled}
+        <input ref={input} id={id} className="compose-address-input" value={text} disabled={disabled} autoFocus={autoFocus}
+          placeholder={values.length ? undefined : "输入邮箱或联系人"}
           role="combobox" aria-autocomplete="list" aria-controls={listId} aria-expanded={suggestions.length > 0}
           aria-activedescendant={active >= 0 && suggestions[active] ? listId + "-" + active : undefined}
           aria-describedby={error || (queryError && focused) ? id + "-notice" : undefined} aria-invalid={error ? true : undefined}
@@ -103,5 +107,6 @@ export function RecipientAddresses({ label, values, change, register, disabled =
       {(error || (queryError && focused)) && <p id={id + "-notice"} className="recipient-notice" role={error ? "alert" : "status"}>{error || "联系人暂时无法载入，仍可输入邮箱地址。"}</p>}
       {loading && focused && !composition && <span className="sr-only" role="status">正在查找联系人…</span>}
     </div>
+    {actions}
   </div>;
 }

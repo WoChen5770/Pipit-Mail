@@ -12,12 +12,16 @@ interface Props {
   isRead?: boolean;
   isStarred?: boolean;
   accountId?: string;
+  effectiveFolderId?: string;
 }
 
 export async function changeMail(ids: string[], action: Mutation) {
   const workspace = useWorkspace.getState();
   try {
-    await command("mutate_messages", { ids, action, folderId: workspace.folderId ?? undefined });
+    await command("mutate_messages", {
+      ids, action, folderId: workspace.folderId ?? undefined,
+      correspondence: workspace.view === "correspondence" || undefined,
+    });
     const current = useWorkspace.getState();
     if (current.selection === workspace.selection) current.clearSelection();
     if ((action.type === "delete" || action.type === "archive" || action.type === "move") && ids.includes(current.selectedMessageId ?? "")) current.selectMessage(null);
@@ -29,10 +33,10 @@ export async function changeMail(ids: string[], action: Mutation) {
   }
 }
 
-export function MailActions({ ids, isRead, isStarred, accountId, disabled, open, onOpenChange, onChanged, triggerClassName }: Props & {
+export function MailActions({ ids, isRead, isStarred, accountId, effectiveFolderId, disabled, open, onOpenChange, onChanged, triggerClassName }: Props & {
   disabled?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; onChanged?: (action: Mutation) => void; triggerClassName?: string;
 }) {
-  const folderId = useWorkspace((state) => state.folderId);
+  const folderId = useWorkspace((state) => effectiveFolderId ?? state.folderId);
   const folders = useWorkspace((state) => state.folders.folders);
   const alreadyArchived = folders.some((folder) => folder.id === folderId && (folder.role === "archive" || folder.role === "all"));
   const destinations = folders.filter((folder) => folder.account_id === accountId && folder.selectable && folder.id !== folderId);
@@ -61,10 +65,10 @@ export function MailActions({ ids, isRead, isStarred, accountId, disabled, open,
   </Dropdown.Root>;
 }
 
-export function MailRowContext({ ids, isRead, isStarred, accountId, children }: Props & { children: ReactNode }) {
+export function MailRowContext({ ids, isRead, isStarred, accountId, effectiveFolderId, children }: Props & { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return <div onContextMenu={(event) => { event.preventDefault(); setOpen(true); }} className="relative h-full">
     {children}
-    {open && <div className="absolute right-1 top-1 z-10"><MailActions ids={ids} isRead={isRead} isStarred={isStarred} accountId={accountId} open={open} onOpenChange={setOpen} /></div>}
+    {open && <div className="absolute right-1 top-1 z-10"><MailActions ids={ids} isRead={isRead} isStarred={isStarred} accountId={accountId} effectiveFolderId={effectiveFolderId} open={open} onOpenChange={setOpen} /></div>}
   </div>;
 }

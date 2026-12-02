@@ -1,9 +1,10 @@
-use crate::AppState;
+use crate::{contact_commands::query_correspondence, AppState};
 use pipit_core::{
+    contacts::correspondence::{self, MailScope},
     error::IpcError,
     mailbox::{
         self, FolderList, GroupedMessage, InboxCounts, MailListRequest, MailListScope,
-        MessageSummary, SelectableMessage, SidebarTotals,
+        MessageSummary, RecipientMatches, SelectableMessage, SidebarTotals,
     },
     reader::ReadingMessage,
     search::SearchRequest,
@@ -53,6 +54,7 @@ pub async fn list_message_groups(
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SelectionScope {
     Mailbox(MailListScope),
+    Correspondence(MailScope),
     Search(SearchRequest),
 }
 
@@ -65,9 +67,17 @@ pub async fn list_selectable_messages(
         SelectionScope::Mailbox(request) => {
             mailbox::selectable_messages(&state.database, &request)?
         }
+        SelectionScope::Correspondence(scope) => {
+            query_correspondence(&state, move |db| correspondence::selectable(db, &scope, None)).await?
+        }
         SelectionScope::Search(request) => {
+            let scope = request.correspondence.clone();
             let ids = state.search.matching_ids(request).await?;
-            mailbox::selectable_search_messages(&state.database, &ids)?
+            if let Some(scope) = scope {
+                query_correspondence(&state, move |db| correspondence::selectable(db, &scope, Some(&ids))).await?
+            } else {
+                mailbox::selectable_search_messages(&state.database, &ids)?
+            }
         }
     })
 }
@@ -77,10 +87,7 @@ pub fn get_inbox_counts(
     state: State<'_, AppState>,
     folder_id: Option<String>,
 ) -> Result<InboxCounts, IpcError> {
-    Ok(mailbox::inbox_counts(
-        &state.database,
-        folder_id.as_deref(),
-    )?)
+    Ok(mailbox::inbox_counts(&state.database, folder_id.as_deref())?)
 }
 
 #[derive(Serialize)]
@@ -97,13 +104,18 @@ pub async fn search_rows(
     state: State<'_, AppState>,
     request: SearchRequest,
 ) -> Result<SearchRows, IpcError> {
+    let scope = request.correspondence.clone();
     let page = state.search.query(request).await?;
     let ids = page
         .hits
         .iter()
         .map(|hit| hit.id.clone())
         .collect::<Vec<_>>();
-    let messages = mailbox::summaries(&state.database, &ids)?;
+    let messages = if let Some(scope) = scope {
+        query_correspondence(&state, move |db| correspondence::search_summaries(db, &scope, &ids)).await?
+    } else {
+        mailbox::summaries(&state.database, &ids)?
+    };
     let snippets = page
         .hits
         .into_iter()
@@ -134,11 +146,14 @@ pub async fn mutate_messages(
     ids: Vec<String>,
     action: Mutation,
     folder_id: Option<String>,
+    correspondence: Option<bool>,
 ) -> Result<(), IpcError> {
-    Ok(state
-        .mail
-        .mutate(&ids, &action, folder_id.as_deref())
-        .await?)
+    if correspondence.unwrap_or(false) {
+        state.mail.mutate_correspondence(&ids, &action).await?;
+    } else {
+        state.mail.mutate(&ids, &action, folder_id.as_deref()).await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -159,6 +174,14 @@ pub async fn read_message(
         "pipit-cid://localhost"
     };
     Ok(state.mail.read_message(&id, load_images, origin).await?)
+}
+
+#[tauri::command]
+pub fn get_recipient_matches(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<RecipientMatches, IpcError> {
+    Ok(mailbox::recipient_matches(&state.database, &id)?)
 }
 
 #[tauri::command]
