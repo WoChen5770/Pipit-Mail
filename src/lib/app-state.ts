@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { useEffect } from "react";
 import { command, native, onCoreEvent } from "./ipc";
+import { listenForComposeQuit } from "./compose-quit";
 import type { Account, AccountAlias, Bootstrap, Preferences } from "./types";
 import { useEmailAiStore } from "./email-ai-store";
 
@@ -62,6 +63,7 @@ export const useAppStore = create<AppStore>((set) => ({
 
 export function useAppLifecycle() {
   const uiStyle = useAppStore((state) => state.preferences.ui_style);
+  useEffect(() => listenForComposeQuit((message) => useAppStore.getState().setError(message)), []);
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;

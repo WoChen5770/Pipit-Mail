@@ -1,9 +1,10 @@
 import { EditorContent, Node, useEditor } from "@tiptap/react";
+import type { EditorView } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
 import { Bold, Italic, List, Link as LinkIcon } from "lucide-react";
 import { Button } from "./ui/button";
-import { useEffect, useImperativeHandle, type ReactNode, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, type ReactNode, type Ref } from "react";
 import { signatureAttribute } from "../lib/compose-signature";
 
 const ComposeDocument = Node.create({
@@ -21,15 +22,20 @@ const ComposeSignature = Node.create({
   renderHTML: () => ["div", { [signatureAttribute]: "" }, 0],
 });
 
-export interface EditorHandle { insertImage: (src: string, alt: string) => void }
-export function Editor({ value, onChange, placeholder = "邮件正文", handle, compose = false, toolbarActions }: {
+export interface EditorHandle {
+  insertImage: (src: string, alt: string) => void;
+  flush: () => boolean;
+}
+
+export function Editor({ value, onChange, placeholder = "邮件正文", handle, compose = false, disabled = false, toolbarActions }: {
   value: string; onChange: (html: string, signatureChanged: boolean) => void;
-  placeholder?: string; handle?: Ref<EditorHandle>; compose?: boolean;
+  placeholder?: string; handle?: Ref<EditorHandle>; compose?: boolean; disabled?: boolean;
   toolbarActions?: ReactNode;
 }) {
   const editor = useEditor({
     // Suspense can delay mounting long enough for TipTap to destroy a render-time editor.
     immediatelyRender: false,
+    editable: !disabled,
     extensions: [
       StarterKit.configure({
         link: { openOnClick: false },
@@ -46,18 +52,31 @@ export function Editor({ value, onChange, placeholder = "邮件正文", handle, 
       onChange(current.getHTML(), before ? !after?.eq(before) : Boolean(after));
     },
   });
-  useImperativeHandle(handle, () => ({ insertImage: (src, alt) => { editor?.chain().focus().setImage({ src, alt }).run(); } }), [editor]);
+  useImperativeHandle(handle, () => ({
+    insertImage: (src, alt) => { editor?.commands.setImage({ src, alt }); },
+    flush: () => {
+      if (!editor || editor.isDestroyed) return true;
+      const view = editor.view as EditorView & { domObserver: { forceFlush(always: boolean): void } };
+      if (view.composing) return false;
+      // A DOM edit can still be waiting for ProseMirror's observer when save runs.
+      view.domObserver.forceFlush(true);
+      return true;
+    },
+  }), [editor]);
+  useLayoutEffect(() => {
+    if (editor && !editor.isDestroyed) editor.setEditable(!disabled, false);
+  }, [editor, disabled]);
   useEffect(() => {
-    if (editor && !editor.isDestroyed && editor.getHTML() !== value) {
+    if (editor && !editor.isDestroyed && !editor.view.composing && editor.getHTML() !== value) {
       editor.commands.setContent(value, { emitUpdate: false });
     }
   }, [editor, value]);
   return <div className={compose ? "editor-shell compose-editor" : "editor-shell"}>
     <div className="editor-toolbar" role="group" aria-label="正文工具栏">
-      <Button type="button" variant="ghost" size="icon" title="加粗" onClick={() => editor?.chain().focus().toggleBold().run()}><Bold /></Button>
-      <Button type="button" variant="ghost" size="icon" title="斜体" onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic /></Button>
-      <Button type="button" variant="ghost" size="icon" title="列表" onClick={() => editor?.chain().focus().toggleBulletList().run()}><List /></Button>
-      <Button type="button" variant="ghost" size="icon" title="插入链接" onClick={() => { const href = window.prompt("链接地址（https://…）"); if (href && /^https?:\/\//i.test(href)) editor?.chain().focus().setLink({ href }).run(); }}><LinkIcon /></Button>
+      <Button type="button" variant="ghost" size="icon" title="加粗" disabled={disabled} onClick={() => editor?.chain().focus().toggleBold().run()}><Bold /></Button>
+      <Button type="button" variant="ghost" size="icon" title="斜体" disabled={disabled} onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic /></Button>
+      <Button type="button" variant="ghost" size="icon" title="列表" disabled={disabled} onClick={() => editor?.chain().focus().toggleBulletList().run()}><List /></Button>
+      <Button type="button" variant="ghost" size="icon" title="插入链接" disabled={disabled} onClick={() => { const href = window.prompt("链接地址（https://…）"); if (href && /^https?:\/\//i.test(href)) editor?.chain().focus().setLink({ href }).run(); }}><LinkIcon /></Button>
       {toolbarActions}
     </div>
     <EditorContent editor={editor} className={compose ? "compose-editor-content" : undefined} />

@@ -1,7 +1,6 @@
-use super::folder_management::RemoteFolder;
+use super::{folder_management::RemoteFolder, MailSync};
 use crate::{
     accounts::{Account, Accounts},
-    database::Database,
     mailbox::{update_unread, MailAddress},
     protocol::{
         imap_command, imap_error, imap_request, incompatible_fetch, uid_set, ImapConnection,
@@ -16,7 +15,8 @@ use futures_util::TryStreamExt;
 use imap_proto::{BodyParams, BodyStructure};
 use mail_parser::{DateTime, Message, MessageParser, MimeHeaders, PartType};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
@@ -48,20 +48,23 @@ fn sync_error(operation: &str, error: CoreError) -> CoreError {
 }
 
 pub(super) async fn synchronize_folder(
-    database: &Database,
-    accounts: &Accounts,
+    sync: &MailSync,
     account: &Account,
     connection: &mut ImapConnection,
     folder: &RemoteFolder,
     mut batch_done: impl FnMut(bool),
-) -> Result<()> {
+) -> Result<Option<DraftMailboxObservation>> {
+    let database = &sync.database;
     let mailbox = select_folder(connection, &folder.name).await?;
     let validity = mailbox
         .uid_validity
+        .filter(|validity| *validity != 0)
         .ok_or_else(|| CoreError::Network("IMAP 文件夹未返回 UIDVALIDITY".into()))?;
     let unchanged = folder.uidvalidity == Some(validity);
     let reset = folder.uidvalidity.is_some() && !unchanged;
-    let filter = if account.settings.sync_window_days == 0 {
+    // A missing UID can remove a local draft, so even an empty draft cache needs
+    // an authoritative search across the entire mailbox and its current epoch.
+    let filter = if folder.drafts || account.settings.sync_window_days == 0 {
         "ALL".into()
     } else {
         let earliest = Utc::now() - Duration::days(i64::from(account.settings.sync_window_days));
@@ -84,8 +87,15 @@ pub(super) async fn synchronize_folder(
         .collect();
     missing.sort_unstable_by(|a, b| b.cmp(a));
     for ids in missing.chunks(80) {
-        let items =
-            fetch_metadata(accounts, account, connection, &folder.name, validity, ids).await?;
+        let items = fetch_metadata(
+            &sync.accounts,
+            account,
+            connection,
+            &folder.name,
+            validity,
+            ids,
+        )
+        .await?;
         let contacts_changed = database.with_connection(|db| {
             let transaction = db.transaction()?;
             for item in &items {
@@ -107,7 +117,12 @@ pub(super) async fn synchronize_folder(
         batch_done(contacts_changed);
     }
 
-    let all = if known.is_empty() || filter == "ALL" {
+    let all = if folder.drafts
+        && (!missing.is_empty() || known.keys().any(|uid| !in_window.contains(uid)))
+    {
+        // Confirm disappearance after importing replacements discovered by the first search.
+        sync_request("UID SEARCH ALL", connection.search_uids("ALL")).await?
+    } else if known.is_empty() || filter == "ALL" {
         in_window
     } else {
         sync_request("UID SEARCH ALL", connection.search_uids("ALL")).await?
@@ -157,7 +172,11 @@ pub(super) async fn synchronize_folder(
     }
     database.with_connection(|db| {
         let transaction = db.transaction()?;
-        for uid in known.keys().filter(|uid| !all.contains(uid)) {
+        for uid in known
+            .keys()
+            .chain(&missing)
+            .filter(|uid| !all.contains(uid))
+        {
             transaction.execute(
                 "DELETE FROM message_folders WHERE folder_id=?1 AND uidvalidity=?2 AND uid=?3",
                 params![folder.id, validity, uid],
@@ -183,7 +202,358 @@ pub(super) async fn synchronize_folder(
         Ok(())
     })?;
     batch_done(false);
+    Ok(folder.drafts.then(|| DraftMailboxObservation {
+        folder_id: folder.id.clone(),
+        validity,
+        uids: all,
+    }))
+}
+
+pub(super) struct DraftMailboxObservation {
+    folder_id: String,
+    validity: u32,
+    uids: HashSet<u32>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DraftLink {
+    validity: Option<u32>,
+    uid: u32,
+    cache_id: Option<String>,
+    message_id: Option<String>,
+    provider_id: Option<String>,
+    folder_id: Option<String>,
+}
+
+impl DraftLink {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            validity: row.get(0)?,
+            uid: row.get(1)?,
+            cache_id: row.get(2)?,
+            message_id: row.get(3)?,
+            provider_id: row.get(4)?,
+            folder_id: row.get(5)?,
+        })
+    }
+}
+
+struct ObservedDraft<'a> {
+    id: String,
+    uid: u32,
+    message_id: Option<String>,
+    provider_id: Option<String>,
+    suppressed: bool,
+    mailbox: &'a DraftMailboxObservation,
+}
+
+enum DraftChange<'a> {
+    Relink(&'a ObservedDraft<'a>),
+    Update(&'a ObservedDraft<'a>),
+    Delete,
+}
+
+fn draft_observation<'a>(
+    link: &DraftLink,
+    original: Option<&DraftMailboxObservation>,
+    observed: &'a [ObservedDraft<'a>],
+    complete: bool,
+) -> Option<DraftChange<'a>> {
+    let same_epoch = original.is_some_and(|mailbox| link.validity == Some(mailbox.validity));
+    if let Some(mailbox) = original.filter(|mailbox| same_epoch && mailbox.uids.contains(&link.uid))
+    {
+        if let Some(present) = observed
+            .iter()
+            .find(|entry| entry.mailbox.folder_id == mailbox.folder_id && entry.uid == link.uid)
+        {
+            if present.suppressed
+                || link
+                    .message_id
+                    .as_ref()
+                    .is_some_and(|id| present.message_id.as_ref() != Some(id))
+                || link
+                    .provider_id
+                    .as_ref()
+                    .is_some_and(|id| present.provider_id.as_ref() != Some(id))
+            {
+                return None;
+            }
+            return Some(DraftChange::Relink(present));
+        }
+        return None;
+    }
+    if !complete {
+        return None;
+    }
+    let mut stable = observed.iter().filter(|entry| {
+        !entry.suppressed && link.provider_id.is_some() && entry.provider_id == link.provider_id
+    });
+    if let Some(entry) = stable.next() {
+        return stable
+            .next()
+            .is_none()
+            .then_some(DraftChange::Relink(entry));
+    }
+    let mut matching = observed.iter().filter(|entry| {
+        !entry.suppressed && link.message_id.is_some() && entry.message_id == link.message_id
+    });
+    if let Some(entry) = matching.next() {
+        return matching
+            .next()
+            .is_none()
+            .then_some(DraftChange::Update(entry));
+    }
+    // The old UID is meaningless after an epoch change without an independent identity.
+    (same_epoch
+        || link.folder_id.is_none()
+        || link.message_id.is_some()
+        || link.provider_id.is_some())
+    .then_some(DraftChange::Delete)
+}
+
+pub(super) async fn reconcile_drafts(
+    sync: &MailSync,
+    account_id: &str,
+    mailboxes: &[DraftMailboxObservation],
+) -> Result<()> {
+    let links = sync.database.with_connection(|db| {
+        let mut statement = db.prepare_cached(
+            "SELECT remote_uidvalidity,remote_uid,remote_cache_id,remote_message_id,remote_provider_id,remote_folder_id,id
+             FROM drafts WHERE account_id=?1 AND remote_uid IS NOT NULL
+                AND (remote_folder_id IS NOT NULL OR remote_folder_removed=1)",
+        )?;
+        let rows = statement.query_map([account_id], |row| {
+            Ok((row.get::<_, String>(6)?, DraftLink::read(row)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
+    if links.is_empty() {
+        return Ok(());
+    }
+    let observed = sync.database.with_connection(|db| {
+        let mut statement = db.prepare_cached(
+            "SELECT m.id,mf.uid,m.message_id_header,m.provider_message_id,
+                EXISTS (SELECT 1 FROM draft_cleanup c WHERE c.account_id=m.account_id
+                    AND c.folder_id=mf.folder_id AND c.uidvalidity=mf.uidvalidity AND c.uid=mf.uid)
+                OR EXISTS (SELECT 1 FROM draft_mirrors dm WHERE dm.account_id=m.account_id
+                    AND dm.message_id=m.message_id_header AND dm.retired=1)
+             FROM message_folders mf JOIN messages m ON m.id=mf.message_id
+             WHERE mf.folder_id=?1 AND mf.uidvalidity=?2 AND m.account_id=?3",
+        )?;
+        let mut observed = Vec::new();
+        for mailbox in mailboxes {
+            let rows = statement.query_map(
+                params![mailbox.folder_id, mailbox.validity, account_id],
+                |row| {
+                    Ok(ObservedDraft {
+                        id: row.get(0)?,
+                        uid: row.get(1)?,
+                        message_id: row.get(2)?,
+                        provider_id: row.get(3)?,
+                        suppressed: row.get(4)?,
+                        mailbox,
+                    })
+                },
+            )?;
+            for row in rows {
+                let entry = row?;
+                if mailbox.uids.contains(&entry.uid) {
+                    observed.push(entry);
+                }
+            }
+        }
+        Ok(observed)
+    })?;
+    let complete = observed.len()
+        == mailboxes
+            .iter()
+            .map(|mailbox| mailbox.uids.len())
+            .sum::<usize>();
+    for (id, link) in links {
+        let original = mailboxes
+            .iter()
+            .find(|mailbox| link.folder_id.as_ref() == Some(&mailbox.folder_id));
+        if original.is_none() && link.folder_id.is_some() {
+            // An unavailable or unselectable mailbox does not establish deletion.
+            continue;
+        }
+        let Some(mut change) = draft_observation(&link, original, &observed, complete) else {
+            continue;
+        };
+        let mut refreshed = false;
+        let epoch_changed = original.is_none_or(|mailbox| link.validity != Some(mailbox.validity));
+        if let DraftChange::Update(candidate) = change {
+            match unchanged_draft_content(sync, account_id, &link, candidate).await {
+                Ok(Some(true)) => change = DraftChange::Relink(candidate),
+                // A unique exact header can relocate a draft whose old content was never
+                // cached. Across a UID reset there is no evidence that its content changed.
+                Ok(None) if epoch_changed => change = DraftChange::Relink(candidate),
+                Ok(_) => {}
+                // A verified new UID in the same epoch already establishes replacement.
+                Err(_) if !epoch_changed => {}
+                Err(error) => {
+                    refreshed |=
+                        record_draft_observation_error(sync, &id, account_id, &link, &error)?;
+                    if refreshed {
+                        sync.changed(account_id);
+                    }
+                    continue;
+                }
+            }
+        }
+        let (changed, adopt) = apply_draft_observation(sync, &id, account_id, &link, change)?;
+        refreshed |= changed;
+        if let Some(message_id) = adopt {
+            if let Err(error) = sync.adopt_remote_draft(&id, &message_id).await {
+                refreshed |= record_draft_observation_error(sync, &id, account_id, &link, &error)?;
+            }
+        }
+        if refreshed {
+            sync.changed(account_id);
+        }
+    }
     Ok(())
+}
+
+async fn unchanged_draft_content(
+    sync: &MailSync,
+    account_id: &str,
+    link: &DraftLink,
+    candidate: &ObservedDraft<'_>,
+) -> Result<Option<bool>> {
+    let (cached, digest) =
+        sync.database.with_connection(|db| {
+            let cached: Option<String> = db
+                .query_row(
+                    "SELECT eml_path FROM messages WHERE id=?1 AND account_id=?2",
+                    params![link.cache_id, account_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten();
+            let digest: Option<Vec<u8>> = db.query_row(
+            "SELECT content_sha256 FROM draft_mirrors WHERE message_id=?1 AND account_id=?2",
+            params![link.message_id, account_id],
+            |row| row.get::<_, Option<Vec<u8>>>(0),
+        ).optional()?.flatten();
+            Ok((cached, digest))
+        })?;
+    let digest = cached
+        .and_then(|path| sync.blobs.read_eml(&path).ok())
+        .map(|raw| Sha256::digest(raw).to_vec())
+        .or(digest);
+    let Some(digest) = digest else {
+        return Ok(None);
+    };
+    let raw = sync.raw_message(&candidate.id).await?;
+    Ok(Some(Sha256::digest(raw).as_slice() == digest))
+}
+
+fn apply_draft_observation(
+    sync: &MailSync,
+    id: &str,
+    account_id: &str,
+    expected: &DraftLink,
+    change: DraftChange<'_>,
+) -> Result<(bool, Option<String>)> {
+    let _assets = sync.lock_compose_assets()?;
+    sync.database.with_connection(|db| {
+        let tx = db.transaction()?;
+        let state = tx.query_row(
+            "SELECT remote_uidvalidity,remote_uid,remote_cache_id,remote_message_id,remote_provider_id,remote_folder_id,
+                    editing, (revision<>synced_revision OR recipient_input_json<>'{}'), conflict_kind IS NOT NULL
+             FROM drafts WHERE id=?1 AND account_id=?2 AND remote_folder_id IS ?3 AND remote_uid IS NOT NULL",
+            params![id, account_id, expected.folder_id],
+            |row| Ok((DraftLink::read(row)?, row.get::<_, bool>(6)?, row.get::<_, bool>(7)?, row.get::<_, bool>(8)?)),
+        ).optional()?;
+        let Some((current, editing, dirty, conflicted)) = state else { return Ok((false, None)); };
+        if &current != expected {
+            return Ok((false, None));
+        }
+        if let DraftChange::Relink(entry) | DraftChange::Update(entry) = change {
+            let owned_elsewhere: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM drafts d WHERE d.account_id=?1 AND d.id<>?2 AND (
+                    d.remote_cache_id=?3 OR d.conflict_message_id=?3
+                    OR (d.remote_folder_id=?4 AND d.remote_uidvalidity=?5 AND d.remote_uid=?6)))",
+                params![account_id, id, entry.id, entry.mailbox.folder_id, entry.mailbox.validity, entry.uid],
+                |row| row.get(0),
+            )?;
+            if owned_elsewhere {
+                return Ok((false, None));
+            }
+        }
+        let result = match change {
+            DraftChange::Relink(entry) => {
+                let changed = tx.execute(
+                    "UPDATE drafts SET remote_cache_id=?2,remote_uidvalidity=?3,remote_uid=?4,
+                        remote_message_id=?5,remote_provider_id=?6,
+                        remote_folder_id=?7,remote_folder_removed=0,
+                        sync_error=CASE WHEN conflict_kind IS NOT NULL THEN NULL ELSE sync_error END,
+                        conflict_kind=NULL,conflict_message_id=NULL
+                     WHERE id=?1 AND (remote_cache_id IS NOT ?2 OR remote_uidvalidity IS NOT ?3
+                        OR remote_uid IS NOT ?4 OR remote_message_id IS NOT ?5 OR remote_provider_id IS NOT ?6
+                        OR remote_folder_id IS NOT ?7 OR conflict_kind IS NOT NULL)",
+                    params![id, entry.id, entry.mailbox.validity, entry.uid,
+                        entry.message_id, entry.provider_id, entry.mailbox.folder_id],
+                )?;
+                (changed != 0, None)
+            }
+            DraftChange::Update(entry) if dirty || conflicted => {
+                (record_draft_conflict(&tx, id, "update", Some(&entry.id))?, None)
+            }
+            DraftChange::Delete if dirty || conflicted => {
+                (record_draft_conflict(&tx, id, "delete", None)?, None)
+            }
+            _ if editing => (false, None),
+            DraftChange::Update(entry) => (false, Some(entry.id.clone())),
+            DraftChange::Delete => {
+                MailSync::remove_observed_draft(&tx, id)?;
+                (true, None)
+            }
+        };
+        tx.commit()?;
+        Ok(result)
+    })
+}
+
+fn record_draft_conflict(
+    db: &Connection,
+    id: &str,
+    kind: &str,
+    message_id: Option<&str>,
+) -> Result<bool> {
+    Ok(db.execute(
+        "UPDATE drafts SET conflict_kind=?2,conflict_message_id=?3,sync_error=NULL
+         WHERE id=?1 AND (conflict_kind IS NOT ?2 OR conflict_message_id IS NOT ?3)",
+        params![id, kind, message_id],
+    )? != 0)
+}
+
+fn record_draft_observation_error(
+    sync: &MailSync,
+    id: &str,
+    account_id: &str,
+    link: &DraftLink,
+    error: &CoreError,
+) -> Result<bool> {
+    sync.database.with_connection(|db| {
+        Ok(db.execute(
+            "UPDATE drafts SET sync_error=?8
+             WHERE id=?1 AND account_id=?2 AND remote_folder_id IS ?3 AND remote_uidvalidity IS ?4
+                AND remote_uid=?5 AND remote_cache_id IS ?6 AND remote_message_id IS ?7
+                AND conflict_kind IS NULL AND editing=0 AND sync_error IS NOT ?8",
+            params![
+                id,
+                account_id,
+                link.folder_id,
+                link.validity,
+                link.uid,
+                link.cache_id,
+                link.message_id,
+                error.to_string()
+            ],
+        )? != 0)
+    })
 }
 
 async fn select_folder(connection: &mut ImapConnection, folder: &str) -> Result<Mailbox> {
@@ -307,7 +677,7 @@ fn import(
             (m.move_to=?4 OR (m.date=?5 AND ?6 AND EXISTS (SELECT 1 FROM message_folders mf
                 WHERE mf.message_id=m.id AND mf.folder_id=?4 AND mf.uidvalidity<>?7)))))
         ORDER BY m.provider_message_id IS NULL LIMIT 1",
-        params![account.id, provider_id, metadata.message_id, folder.id, date, reset, validity], |row| row.get(0)).optional()?;
+        params![account.id, provider_id, metadata.message_id, folder.id, date, reset && !folder.drafts, validity], |row| row.get(0)).optional()?;
     let id = if let Some(id) = existing {
         update_flags(db, &id, &flags)?;
         if folder.inbox && unchanged && uid > folder.last_uid {
@@ -337,6 +707,14 @@ fn import(
         VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(message_id,folder_id) DO UPDATE SET
         uid=excluded.uid,uidvalidity=excluded.uidvalidity,flags_json=excluded.flags_json,labels_json=excluded.labels_json",
         params![id, folder.id, uid, validity, flags.json, serde_json::to_string(&labels).unwrap_or_else(|_| "[]".into())])?;
+    if let Some(message_id) = &metadata.message_id {
+        // A server can finish an APPEND after the session responsible for it is gone.
+        db.execute(
+            "UPDATE draft_mirrors SET cleanup_done=0,attempts=0,next_attempt_at=0
+             WHERE message_id=?1 AND account_id=?2 AND folder_id=?3 AND retired=1 AND cleanup_done=1",
+            params![message_id, account.id, folder.id],
+        )?;
+    }
     if let Some(structure) = item.bodystructure() {
         let mut attachments = Vec::new();
         attachment_parts(structure, "", &mut attachments);
@@ -692,6 +1070,178 @@ mod tests {
     use tokio::io::duplex;
 
     #[tokio::test]
+    async fn draft_reconciliation_searches_entire_mailbox_with_empty_cache() {
+        use crate::{discovery::tests::tls_fixture, protocol::tests::connect_fixture};
+        use tokio::net::TcpListener;
+
+        let fixture = Fixture::new();
+        let (account_id, _) = fixture.account("generic");
+        let account = fixture.sync.accounts.get(&account_id).unwrap();
+        assert_ne!(account.settings.sync_window_days, 0);
+        let id = Uuid::new_v4().to_string();
+        fixture.database.with_connection(|db| {
+            db.execute("INSERT INTO folders(id,account_id,name,role,uidvalidity)
+                VALUES ('draft-test',?1,'Drafts','drafts',10)", [&account_id])?;
+            db.execute("INSERT INTO drafts(id,account_id,synced_revision,remote_folder_id,remote_uidvalidity,remote_uid,remote_message_id)
+                VALUES (?1,?2,1,'draft-test',10,7,'old@example.test')",
+                params![id, account_id])?;
+            Ok(())
+        }).unwrap();
+        let folder = RemoteFolder {
+            id: "draft-test".into(),
+            name: "Drafts".into(),
+            uidvalidity: Some(10),
+            highest_modseq: None,
+            last_uid: 7,
+            inbox: false,
+            drafts: true,
+        };
+        const SELECT: (&str, &str, &str) = (
+            r#"SELECT "Drafts""#,
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 10] valid\r\n",
+            "OK selected",
+        );
+        const FOUND: (&str, &str, &str) = ("UID SEARCH ALL", "* SEARCH 7\r\n", "OK found");
+        const EMPTY: (&str, &str, &str) = ("UID SEARCH ALL", "* SEARCH\r\n", "OK found");
+        let observe = async |commands: &[(&str, &str, &str)]| -> Result<()> {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (tls, acceptor) = tls_fixture();
+            let mut script = vec![
+                (
+                    "CAPABILITY",
+                    "* CAPABILITY IMAP4rev1\r\n",
+                    "OK capabilities",
+                ),
+                SELECT,
+            ];
+            script.extend_from_slice(commands);
+            let server = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                serve_commands(acceptor.accept(stream).await.unwrap(), &script).await;
+            };
+            let client = async {
+                let mut connection = connect_fixture(port, tls).await;
+                connection.metadata_fetch = MetadataFetch::Envelope;
+                connection.fetch_delivery_headers = false;
+                let mailbox =
+                    synchronize_folder(&fixture.sync, &account, &mut connection, &folder, |_| {})
+                        .await?
+                        .unwrap();
+                reconcile_drafts(&fixture.sync, &account_id, &[mailbox]).await
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                tokio::join!(server, client).1
+            })
+            .await
+            .unwrap()
+        };
+        let local = || {
+            fixture.database.with_connection(|db| {
+                Ok(db
+                    .query_row(
+                        "SELECT remote_cache_id FROM drafts WHERE id=?1",
+                        [&id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )?
+                    .is_some())
+            })
+        };
+        let fetch = (
+            "UID FETCH 7 (UID FLAGS INTERNALDATE ENVELOPE)",
+            concat!("* 1 FETCH (UID 7 FLAGS (\\Draft) INTERNALDATE \"01-Jan-2000 00:00:00 +0000\" ",
+                    "ENVELOPE (NIL \"Old draft\" NIL NIL NIL NIL NIL NIL NIL \"<old@example.test>\"))\r\n"),
+            "OK fetched",
+        );
+        observe(&[FOUND, fetch, FOUND]).await.unwrap();
+        assert!(local().unwrap());
+        assert!(matches!(
+            observe(&[("UID SEARCH ALL", "* SEARCH\r\n", "NO search failed")]).await,
+            Err(CoreError::Network(_))
+        ));
+        assert!(local().unwrap());
+        observe(&[EMPTY, EMPTY]).await.unwrap();
+        assert!(local().is_err());
+    }
+
+    #[tokio::test]
+    async fn draft_observation_defers_active_editor_and_protects_unfinished_addresses() {
+        let fixture = Fixture::new();
+        let (account_id, folder_id) = fixture.account("generic");
+        fixture
+            .database
+            .with_connection(|db| {
+                db.execute(
+                    "INSERT INTO drafts(id,account_id,synced_revision,editing,recipient_input_json,
+                    remote_folder_id,remote_uidvalidity,remote_uid)
+                VALUES ('editing',?1,1,1,'{}',?2,10,1),
+                       ('unfinished',?1,1,0,?3,?2,10,2)",
+                    params![account_id, folder_id, r#"{"to":"somebody@"}"#],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let empty = DraftMailboxObservation {
+            folder_id,
+            validity: 11,
+            uids: HashSet::new(),
+        };
+        reconcile_drafts(&fixture.sync, &account_id, std::slice::from_ref(&empty))
+            .await
+            .unwrap();
+        fixture
+            .database
+            .with_connection(|db| {
+                let preserved: i64 = db.query_row(
+                    "SELECT count(*) FROM drafts WHERE conflict_kind IS NULL",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(preserved, 2);
+                Ok(())
+            })
+            .unwrap();
+        let empty = DraftMailboxObservation {
+            validity: 10,
+            ..empty
+        };
+        reconcile_drafts(&fixture.sync, &account_id, std::slice::from_ref(&empty))
+            .await
+            .unwrap();
+        fixture
+            .database
+            .with_connection(|db| {
+                let editing: Option<String> = db.query_row(
+                    "SELECT conflict_kind FROM drafts WHERE id='editing'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let unfinished: String = db.query_row(
+                    "SELECT conflict_kind FROM drafts WHERE id='unfinished'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(editing, None);
+                assert_eq!(unfinished, "delete");
+                db.execute("UPDATE drafts SET editing=0 WHERE id='editing'", [])?;
+                Ok(())
+            })
+            .unwrap();
+        reconcile_drafts(&fixture.sync, &account_id, &[empty])
+            .await
+            .unwrap();
+        fixture
+            .database
+            .with_connection(|db| {
+                let remaining: String =
+                    db.query_row("SELECT id FROM drafts", [], |row| row.get(0))?;
+                assert_eq!(remaining, "unfinished");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn metadata_fetch_matches_delivery_aliases_without_reading_the_body() {
         let fixture = Fixture::new();
         let (account_id, folder_id) = fixture.account("generic");
@@ -703,6 +1253,7 @@ mod tests {
             highest_modseq: None,
             last_uid: 0,
             inbox: true,
+            drafts: false,
         };
         let alias = aliases::save(
             &fixture.database,

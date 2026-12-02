@@ -15,6 +15,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/010_message_correspondence.sql"),
     include_str!("../migrations/011_compose_delivery_mode.sql"),
     include_str!("../migrations/012_contact_stars.sql"),
+    include_str!("../migrations/013_draft_snapshots.sql"),
+    include_str!("../migrations/014_draft_sync.sql"),
 ];
 
 pub struct Database {
@@ -213,6 +215,72 @@ mod tests {
                     |row| row.get(0),
                 )?;
                 assert_eq!(snapshot, "<p>Saved snapshot</p>");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn upgrading_binds_a_cached_legacy_draft_by_mailbox_epoch_and_uid() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("before-draft-snapshots.db");
+        let legacy = Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL DEFAULT (unixepoch())
+        );",
+            )
+            .unwrap();
+        for (index, migration) in MIGRATIONS.iter().take(12).enumerate() {
+            legacy.execute_batch(migration).unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO schema_migrations(version) VALUES (?1)",
+                    [index + 1],
+                )
+                .unwrap();
+        }
+        legacy.execute_batch("INSERT INTO accounts (id,display_name,email,username,provider,
+            auth_type,imap_host,imap_port,imap_tls,smtp_host,smtp_port,smtp_tls)
+            VALUES ('owner','Owner','owner@example.test','owner','gmail','password',
+            'imap.example.test',993,'tls','smtp.example.test',465,'tls');
+            INSERT INTO folders(id,account_id,name,role) VALUES ('folder','owner','Drafts','drafts');
+            INSERT INTO drafts(id,account_id,html,remote_folder_id,remote_uidvalidity,remote_uid,
+                revision,synced_revision,send_separately)
+            VALUES ('88888888-8888-4888-8888-888888888888','owner','<p>Saved</p>','folder',7,9,2,2,1);
+            INSERT INTO messages(id,account_id,date,message_id_header,provider_message_id)
+            VALUES ('mirror','owner',1,'88888888-8888-4888-8888-888888888888-2@draft.pipit.local','stable');
+            INSERT INTO message_folders(message_id,folder_id,uidvalidity,uid)
+            VALUES ('mirror','folder',7,9);
+            INSERT INTO draft_cleanup(account_id,folder_id,uidvalidity,uid)
+            VALUES ('owner','folder',7,8);").unwrap();
+        drop(legacy);
+
+        let database = Database::open(path).unwrap();
+        database
+            .with_connection(|db| {
+                let draft: (String, String, String, String, bool) = db.query_row(
+                "SELECT remote_cache_id,remote_provider_id,recipient_input_json,html,send_separately
+                    FROM drafts WHERE account_id='owner'", [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )?;
+                assert_eq!(
+                    draft,
+                    (
+                        "mirror".into(),
+                        "stable".into(),
+                        "{}".into(),
+                        "<p>Saved</p>".into(),
+                        true
+                    )
+                );
+                let cleanup: i64 = db.query_row(
+                    "SELECT uid FROM draft_cleanup WHERE folder_id='folder'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(cleanup, 8);
                 Ok(())
             })
             .unwrap();

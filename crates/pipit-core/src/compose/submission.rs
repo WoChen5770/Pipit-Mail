@@ -24,6 +24,10 @@ struct IndividualCopy {
 impl MailSync {
     pub fn queue_send(&self, draft: &Draft) -> Result<()> {
         validate_draft(draft)?;
+        if draft.recipient_input.is_pending() {
+            return Err(CoreError::InvalidInput("请先确认收件人地址".into()));
+        }
+        let _assets = self.lock_compose_assets()?;
         let account = self.accounts.get(&draft.account_id)?;
         if !account.settings.enabled {
             return Err(CoreError::InvalidInput("请先启用发件账户".into()));
@@ -51,6 +55,11 @@ impl MailSync {
                 ensure_draft_not_queued(&transaction, &draft.id)?;
                 validate_sender(&transaction, &account, draft)?;
                 insert_outgoing(&transaction, draft, &eml)?;
+                transaction.execute(
+                    "DELETE FROM compose_assets WHERE compose_id=?1
+                        AND id NOT IN (SELECT value FROM json_each(?2))",
+                    params![draft.id, encode(&draft.asset_ids)?],
+                )?;
                 transaction.execute(
                     "UPDATE compose_assets SET account_id=?2 WHERE compose_id=?1",
                     params![draft.id, draft.account_id],

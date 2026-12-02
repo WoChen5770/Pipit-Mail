@@ -1,6 +1,8 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
-import { FileText, ImagePlus, Paperclip, RefreshCw, Send, Signature as SignatureIcon, Trash2, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { flushSync } from "react-dom";
+import { ImagePlus, Paperclip, RefreshCw, Send, Signature as SignatureIcon, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
+import { registerComposeQuitPreparation } from "../lib/compose-quit";
 import { command, native } from "../lib/ipc";
 import { automaticSignature, replyRecipients, replySender, restoreSignature, senderAvailable, senderIdentity, signatureOnAccountChange } from "../lib/compose-identity";
 import { composeEditorHtml, hasSignatureContent, placeSignature, signatureAttribute, splitComposeHtml } from "../lib/compose-signature";
@@ -21,6 +23,38 @@ const Editor = lazy(() => import("./Editor").then(({ Editor }) => ({ default: Ed
 
 const inlineOrigin = /Win/.test(navigator.platform) ? "http://pipit-cid.localhost" : "pipit-cid://localhost";
 const draftAutoSaveMs = 30_000;
+const attachmentLimit = 25 * 1024 * 1024;
+const attachmentLimitError = "附件合计大小上限为 25 MiB。";
+const emptyRecipientInput = { to: "", cc: "", bcc: "" };
+
+interface ComposeSession {
+  id: string;
+  detached: boolean;
+  pending: Promise<void>;
+  finished?: Promise<void>;
+  quit?: AbortSignal;
+}
+
+interface ComposeFormHandle {
+  prepareQuit: (signal: AbortSignal, freeze: () => void) => Promise<void>;
+}
+
+function enqueue(session: ComposeSession, run: () => Promise<void>) {
+  const work = session.pending.then(run);
+  session.pending = work.catch(() => {});
+  return work;
+}
+
+function finishEditing(session: ComposeSession) {
+  session.finished ??= native
+    ? command("finish_draft_edit", { id: session.id }).catch((error: Error) => useAppStore.getState().setError(error.message))
+    : Promise.resolve();
+  return session.finished;
+}
+
+function sameDraft(saved: Draft, current: Draft) {
+  return saved === current || JSON.stringify(saved) === JSON.stringify(current);
+}
 
 function newId() {
   if (globalThis.crypto.randomUUID) return globalThis.crypto.randomUUID();
@@ -39,10 +73,12 @@ function senderKey(accountId: string, aliasId?: string | null) {
   return aliasId ? accountId + "/" + aliasId : accountId;
 }
 
-function initialize(request: ComposeRequest, accounts: Account[], aliases: AccountAlias[], signatures: AccountSignature[], global: string): Draft {
+function initialize(id: string, request: ComposeRequest, accounts: Account[], aliases: AccountAlias[], signatures: AccountSignature[], global: string): Draft {
   if ("draft" in request) {
     const account = accounts.find((item) => item.id === request.draft.account_id);
     return { ...request.draft, ...restoreSignature(request.draft, signatures),
+      recipient_input: request.draft.recipient_input ?? emptyRecipientInput,
+      send_separately: Boolean(request.draft.send_separately),
       sender: request.draft.sender ?? (account ? senderIdentity(account) : null) };
   }
   const message = request.kind === "new" ? undefined : request.message;
@@ -64,17 +100,57 @@ function initialize(request: ComposeRequest, accounts: Account[], aliases: Accou
     "收件人 " + header.to.map(({ address }) => address).join(", "), "主题 " + title].map(escapeHtml).join("<br>") : "";
   const html = header ? "<p></p><blockquote><p>" + original + "</p><p>" + escapeHtml(message?.text ?? "").replace(/\r?\n/g, "<br>") + "</p></blockquote>" : "<p></p>";
   const inReplyTo = isReply ? header?.message_id_header ?? null : null;
-  return { id: newId(), account_id: accountId, subject, to, cc, bcc: [], html, asset_ids: [],
+  return { id, account_id: accountId, subject, to, cc, bcc: [], html, asset_ids: [], recipient_input: emptyRecipientInput,
     in_reply_to: inReplyTo, references: inReplyTo ? [...new Set([...(message?.references ?? []), inReplyTo])] : [],
     ...automaticSignature(signatures, global, accountId), sender, kind: request.kind, updated_at: 0, send_separately: false };
 }
 
-export function Composer({ request, onClose }: { request: ComposeRequest; onClose: () => void }) {
+interface ComposerProps { request: ComposeRequest; onClose: () => void }
+
+export function Composer(props: ComposerProps) {
+  const { request } = props;
+  const key = "draft" in request ? request.draft.id
+    : request.kind === "new" ? "new/" + (request.recipient?.address ?? "")
+    : request.kind + "/" + request.message.headers.id;
+  return <ComposeWindow key={key} {...props} />;
+}
+
+function ComposeWindow({ request, onClose }: ComposerProps) {
   const accounts = useAppStore((state) => state.accounts);
   const aliases = useAppStore((state) => state.aliases);
   const [settings, setSettings] = useState<{ signatures: AccountSignature[]; global: string } | null>(null);
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [quitLocked, setQuitLocked] = useState(false);
+  const [session] = useState<ComposeSession>(() => ({
+    id: "draft" in request ? request.draft.id : newId(),
+    pending: Promise.resolve(),
+    detached: false,
+  }));
+  const generation = useRef(0);
+  const form = useRef<ComposeFormHandle>(null);
+  useLayoutEffect(() => {
+    const mounted = ++generation.current;
+    session.detached = false;
+    const unregister = registerComposeQuitPreparation(async (signal) => {
+      if (session.detached || session.finished) return session.pending;
+      session.quit = signal;
+      signal.addEventListener("abort", () => {
+        if (!session.detached) setQuitLocked(false);
+      }, { once: true });
+      const freeze = () => { if (!signal.aborted && !session.detached) flushSync(() => setQuitLocked(true)); };
+      if (form.current) await form.current.prepareQuit(signal, freeze);
+      else freeze();
+    });
+    return () => {
+      session.detached = true;
+      // The development StrictMode replay remounts effects before this microtask.
+      queueMicrotask(() => {
+        if (generation.current !== mounted) { unregister(); return; }
+        void enqueue(session, () => finishEditing(session)).then(unregister);
+      });
+    };
+  }, [session]);
   useEffect(() => {
     let live = true;
     setLoadError("");
@@ -83,44 +159,61 @@ export function Composer({ request, onClose }: { request: ComposeRequest; onClos
       .catch((error: Error) => { if (live) setLoadError(error.message); });
     return () => { live = false; };
   }, [attempt]);
-  if (!settings) return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }} title="写邮件" variant="compose">
+  if (!settings) return <Dialog open onOpenChange={(open) => { if (!open && !quitLocked) onClose(); }} title="写邮件" variant="compose">
     {loadError ? <div className="mt-4 space-y-3">
       <p role="alert" className="text-sm text-destructive">{loadError}</p>
-      <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>重试</Button>
+      <Button variant="outline" size="sm" disabled={quitLocked} onClick={() => setAttempt((value) => value + 1)}>重试</Button>
     </div> : <p role="status" className="py-8 text-sm text-muted-foreground">正在载入撰写窗口…</p>}
   </Dialog>;
-  return <ComposeForm request={request} accounts={accounts} aliases={aliases} {...settings} onClose={onClose} />;
+  return <ComposeForm request={request} accounts={accounts} aliases={aliases} {...settings}
+    session={session} handle={form} quitLocked={quitLocked} onClose={onClose} />;
 }
 
-function ComposeForm({ request, accounts, aliases, signatures, global, onClose }: {
+function ComposeForm({ request, accounts, aliases, signatures, global, session, handle, quitLocked, onClose }: {
   request: ComposeRequest; accounts: Account[]; aliases: AccountAlias[]; signatures: AccountSignature[]; global: string; onClose: () => void;
+  session: ComposeSession; handle: Ref<ComposeFormHandle>; quitLocked: boolean;
 }) {
-  const [draft, setDraft] = useState(() => placeSignature(initialize(request, accounts, aliases, signatures, global)));
-  const [assets, setAssets] = useState<ComposeAsset[]>([]);
+  const [draft, setDraft] = useState(() => placeSignature(initialize(session.id, request, accounts, aliases, signatures, global)));
+  const [assets, setAssets] = useState<ComposeAsset[] | null>(() => draft.asset_ids.length ? null : []);
+  const [assetError, setAssetError] = useState("");
+  const [assetAttempt, setAssetAttempt] = useState(0);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
-  const [busy, setBusyState] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [discardError, setDiscardError] = useState("");
-  const [showCc, setShowCc] = useState(draft.cc.length !== 0);
-  const [showBcc, setShowBcc] = useState(draft.bcc.length !== 0);
+  const input = draft.recipient_input ?? emptyRecipientInput;
+  const [showCc, setShowCc] = useState(() => Boolean(draft.cc.length || input.cc));
+  const [showBcc, setShowBcc] = useState(() => Boolean(draft.bcc.length || input.bcc));
+  const form = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorHandle>(null);
-  const input = useRef({ to: "", cc: "", bcc: "" });
+  const composing = useRef<HTMLElement | null>(null);
   const current = useRef(draft);
   const saved = useRef(draft);
-  const pending = useRef<Promise<void>>(Promise.resolve());
-  const busyRef = useRef(false);
+  const initialContent = useRef(!("draft" in request) && Boolean(draft.subject || draft.to.length || draft.cc.length || draft.bcc.length));
+  const action = useRef<{ terminal: boolean; work: Promise<void> } | null>(null);
+  const autosaving = useRef(false);
   const deliveryModeId = useId();
-  const setBusy = (value: boolean) => {
-    busyRef.current = value;
-    setBusyState(value);
-  };
+  const busy = actionBusy || quitLocked;
+  const actionBlocked = () => session.detached || Boolean(action.current || session.finished || (session.quit && !session.quit.aborted));
   useEffect(() => {
+    if (assets !== null) return;
     let live = true;
-    void command("list_compose_assets", { composeId: draft.id }).then((values) => { if (live) setAssets(values); })
-      .catch((error: Error) => { if (live) setError(error.message); });
+    setAssetError("");
+    void command("list_compose_assets", { composeId: session.id }).then((values) => { if (live) setAssets(values); })
+      .catch((error: Error) => { if (live) setAssetError(error.message); });
     return () => { live = false; };
-  }, [draft.id]);
+  }, [session.id, assetAttempt, assets]);
+  useEffect(() => {
+    const preserveEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !(event.target instanceof HTMLElement) || !form.current?.contains(event.target)) return;
+      // Radix handles Escape in the document capture phase, before either input does.
+      if (event.isComposing || event.keyCode === 229 || composing.current) event.stopPropagation();
+      else if (event.target.matches('input[role="combobox"][aria-expanded="true"]')) event.preventDefault();
+    };
+    window.addEventListener("keydown", preserveEscape, true);
+    return () => window.removeEventListener("keydown", preserveEscape, true);
+  }, []);
 
   const update = (patch: Partial<Draft>) => {
     current.current = placeSignature({ ...current.current, ...patch });
@@ -132,100 +225,133 @@ function ComposeForm({ request, accounts, aliases, signatures, global, onClose }
     update({ asset_ids, ...splitComposeHtml(html), ...(signatureChanged ? { signature_id: null, signature_automatic: false } : {}) });
   };
 
-  const save = (immediate: boolean) => {
-    const snapshot = current.current;
-    if (!snapshot.account_id || (!immediate && saved.current === snapshot) ||
-        (immediate && saved.current === snapshot && snapshot.updated_at === 0 && !snapshot.subject && !snapshot.to.length && !snapshot.asset_ids.length)) return pending.current;
-    const work = pending.current.catch(() => {}).then(async () => {
-      if (!immediate && saved.current === snapshot) return;
-      await command("save_draft", { draft: snapshot, immediate });
-      saved.current = snapshot;
-      if (current.current === snapshot) setStatus(immediate ? "草稿已保存" : "草稿已自动保存");
-    });
-    pending.current = work;
-    return work;
+  const updateRecipientInput = (field: keyof typeof emptyRecipientInput, value: string) => {
+    const previous = current.current.recipient_input ?? emptyRecipientInput;
+    if (previous[field] !== value) update({ recipient_input: { ...previous, [field]: value } });
   };
+  const changeSubject = ({ currentTarget }: { currentTarget: HTMLInputElement }) => {
+    if (!busy && currentTarget.value !== current.current.subject) update({ subject: currentTarget.value });
+  };
+
+  const persist = async (snapshot: Draft, immediate: boolean) => {
+    if (sameDraft(saved.current, snapshot) && !(immediate && initialContent.current)) return;
+    await command("save_draft", { draft: snapshot, immediate });
+    saved.current = snapshot;
+    initialContent.current = false;
+    if (!session.detached && current.current === snapshot) {
+      setError("");
+      setStatus(immediate ? "草稿已保存" : "草稿已自动保存");
+    }
+  };
+
   useEffect(() => {
     const interval = window.setInterval(() => {
-      if (!busyRef.current && current.current !== saved.current) void save(false).catch((error: Error) => setError(error.message));
+      if (actionBlocked() || autosaving.current || composing.current || editor.current?.flush() === false) return;
+      const snapshot = current.current;
+      if (sameDraft(saved.current, snapshot)) return;
+      autosaving.current = true;
+      const work = enqueue(session, () => persist(snapshot, false));
+      void work.catch((error: Error) => { if (!session.detached) setError(error.message); })
+        .finally(() => { autosaving.current = false; });
     }, draftAutoSaveMs);
     return () => window.clearInterval(interval);
   }, []);
 
-  const close = async () => {
-    if (busyRef.current) return;
-    if (Object.values(input.current).some((value) => value.trim())) {
-      setError("请按回车确认收件人地址，再保存草稿。");
-      return;
+  const settleEdits = async () => {
+    if (composing.current) {
+      composing.current.blur();
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
     }
-    setBusy(true);
-    try { await save(true); onClose(); }
-    catch (error) { setError((error as Error).message); setBusy(false); }
+    if (composing.current || editor.current?.flush() === false) throw new Error("请完成输入法编辑后重试。");
   };
-  const discard = async () => {
-    if (busyRef.current) return;
-    setBusy(true);
-    setDiscardError("");
-    try {
-      await pending.current.catch(() => {});
-      await command("delete_draft", { id: current.current.id });
-      onClose();
-    } catch (failure) {
-      setDiscardError((failure as Error).message);
-      setBusy(false);
-    }
+
+  const runAction = (terminal: boolean, perform: () => Promise<void>, reportError = setError) => {
+    if (actionBlocked()) return;
+    reportError("");
+    const work = Promise.resolve().then(async () => {
+      await settleEdits();
+      if (session.detached) return;
+      flushSync(() => setActionBusy(true));
+      await enqueue(session, async () => {
+        if (session.detached) return;
+        await perform();
+        if (terminal) {
+          await finishEditing(session);
+          if (!session.detached) onClose();
+        }
+      });
+    });
+    action.current = { terminal, work };
+    const end = () => {
+      action.current = null;
+      if (!session.detached && !session.finished) setActionBusy(false);
+    };
+    void work.then(end, (error: Error) => {
+      if (!session.detached) reportError(error.message);
+      end();
+    });
   };
-  const send = async () => {
-    if (busyRef.current) return;
-    if (!draft.to.length && !draft.cc.length && !draft.bcc.length || Object.values(input.current).some((value) => value.trim())) {
-      setError("请添加收件人并按回车确认地址。");
-      return;
+
+  useImperativeHandle(handle, () => ({
+    prepareQuit: async (signal, freeze) => {
+      const running = action.current;
+      if (running?.terminal) return running.work;
+      if (running) await running.work.catch(() => {});
+      if (signal.aborted || session.detached) return session.pending;
+      await settleEdits();
+      if (signal.aborted || session.detached) return session.pending;
+      freeze();
+      const snapshot = current.current;
+      await enqueue(session, async () => {
+        if (!signal.aborted && !session.detached) await persist(snapshot, true);
+      });
+    },
+  }));
+
+  const close = () => runAction(true, () => persist(current.current, true));
+  const discard = () => runAction(true, () => command("delete_draft", { id: session.id }), setDiscardError);
+  const send = () => runAction(true, async () => {
+    const snapshot = current.current;
+    if ((!snapshot.to.length && !snapshot.cc.length && !snapshot.bcc.length) ||
+        Object.values(snapshot.recipient_input ?? emptyRecipientInput).some((value) => value.trim())) {
+      throw new Error("请添加收件人并按回车确认地址。");
     }
-    setBusy(true);
-    setError("");
-    try {
-      await pending.current.catch(() => {});
-      await command("queue_send", { draft: current.current });
-      onClose();
-    } catch (error) {
-      setError((error as Error).message);
-      setBusy(false);
-    }
-  };
-  const pick = async (inline: boolean) => {
-    if (busyRef.current) return;
-    setBusy(true);
-    setError("");
-    try {
-      const imported = await command("select_compose_assets", { composeId: draft.id, accountId: draft.account_id, inline });
-      if (!imported.length) return;
-      setAssets((previous) => [...previous, ...imported]);
+    await command("queue_send", { draft: snapshot });
+  });
+
+  const attachments = draft.asset_ids.map((id) => ({ id, asset: assets?.find((item) => item.id === id) }));
+  const attachmentBytes = attachments.reduce((total, { asset }) => total + (asset?.size ?? 0), 0);
+  const overLimit = attachmentBytes > attachmentLimit;
+  const missingAssets = assets !== null && attachments.some(({ asset }) => !asset);
+  const pick = (inline: boolean) => {
+    if (assets === null || overLimit) return;
+    runAction(false, async () => {
+      const snapshot = current.current;
+      const imported = await command("select_compose_assets", {
+        composeId: session.id, accountId: snapshot.account_id, inline, assetIds: snapshot.asset_ids,
+      });
+      if (!imported.length || session.detached) return;
+      if (attachmentBytes + imported.reduce((total, asset) => total + asset.size, 0) > attachmentLimit) throw new Error(attachmentLimitError);
+      setAssets([...assets, ...imported]);
       update({ asset_ids: [...current.current.asset_ids, ...imported.map((entry) => entry.id)] });
       for (const file of imported.filter((entry) => entry.inline)) editor.current?.insertImage(inlineOrigin + "/compose/" + file.id, file.filename);
-    } catch (error) {
-      setError((error as Error).message);
-    } finally { setBusy(false); }
+    });
   };
-  const remove = async (asset: ComposeAsset) => {
-    if (busyRef.current) return;
-    setBusy(true);
-    try {
-      await command("remove_compose_asset", { composeId: draft.id, id: asset.id });
-      const assetIds = current.current.asset_ids.filter((id) => id !== asset.id);
-      if (asset.inline) {
-        const body = document.createElement("template");
-        body.innerHTML = composeEditorHtml(current.current);
-        const images = [...body.content.querySelectorAll("img")]
-          .filter((img) => img.getAttribute("src")?.endsWith("/compose/" + asset.id));
-        const signatureChanged = images.some((img) => img.closest(`[${signatureAttribute}]`));
-        for (const img of images) img.remove();
-        updateBody(body.innerHTML, signatureChanged, assetIds);
-      } else {
-        update({ asset_ids: assetIds });
-      }
-      setAssets((previous) => previous.filter((entry) => entry.id !== asset.id));
-    } catch (error) { setError((error as Error).message); }
-    finally { setBusy(false); }
+  const remove = (assetId: string) => {
+    if (actionBlocked() || composing.current || editor.current?.flush() === false) return;
+    const snapshot = current.current;
+    const assetIds = snapshot.asset_ids.filter((id) => id !== assetId);
+    const body = document.createElement("template");
+    body.innerHTML = composeEditorHtml(snapshot);
+    const images = [...body.content.querySelectorAll("img")]
+      .filter((img) => img.getAttribute("src")?.endsWith("/compose/" + assetId));
+    if (images.length) {
+      const signatureChanged = images.some((img) => img.closest(`[${signatureAttribute}]`));
+      for (const img of images) img.remove();
+      updateBody(body.innerHTML, signatureChanged, assetIds);
+    } else {
+      update({ asset_ids: assetIds });
+    }
   };
   const selectedAccount = accounts.find((account) => account.id === draft.account_id);
   const available = senderAvailable(selectedAccount, draft.sender, aliases);
@@ -237,26 +363,30 @@ function ComposeForm({ request, accounts, aliases, signatures, global, onClose }
     })),
   }));
   const switchSender = (value: string) => {
+    if (actionBlocked() || composing.current || editor.current?.flush() === false) return;
     const entry = choices.flatMap((group) => group.senders).find((item) => item.value === value);
     if (!entry) return;
-    const signature = entry.accountId === draft.account_id ? {} : signatureOnAccountChange(draft, entry.accountId, signatures, global);
+    const snapshot = current.current;
+    const signature = entry.accountId === snapshot.account_id ? {} : signatureOnAccountChange(snapshot, entry.accountId, signatures, global);
     update({ account_id: entry.accountId, sender: entry.sender, ...signature });
     setError("");
   };
   const chooseSignature = (id: string) => {
+    if (actionBlocked() || composing.current || editor.current?.flush() === false) return;
     if (id === "automatic") {
-      update(automaticSignature(signatures, global, draft.account_id));
+      update(automaticSignature(signatures, global, current.current.account_id));
     } else if (id === "") {
       update({ signature_id: null, signature_html: "", signature_automatic: false });
     }
   };
   const customSignature = !draft.signature_automatic && hasSignatureContent(draft.signature_html);
-  const attachments = assets.filter((asset) => draft.asset_ids.includes(asset.id));
   const separate = Boolean(draft.send_separately);
-  const hasCopies = draft.cc.length > 0 || draft.bcc.length > 0;
+  const hasCopies = Boolean(draft.cc.length || draft.bcc.length || input.cc.trim() || input.bcc.trim());
   const setDeliveryMode = (sendSeparately: boolean) => {
+    if (actionBlocked()) return;
     if (sendSeparately) {
-      if (current.current.cc.length || current.current.bcc.length || input.current.cc.trim() || input.current.bcc.trim()) {
+      const snapshot = current.current;
+      if (snapshot.cc.length || snapshot.bcc.length || snapshot.recipient_input?.cc.trim() || snapshot.recipient_input?.bcc.trim()) {
         setError("清空抄送和密送后才能分别发送。");
         return;
       }
@@ -266,19 +396,22 @@ function ComposeForm({ request, accounts, aliases, signatures, global, onClose }
     update({ send_separately: sendSeparately });
     setError("");
   };
-  return <Dialog open onOpenChange={(open) => { if (!open) void close(); }}
+  return <Dialog open onOpenChange={(open) => { if (!open) close(); }}
     title={draft.kind === "forward" ? "转发邮件" : draft.kind === "new" ? "写邮件" : "回复邮件"} variant="compose">
-    <div className="compose-form">
+    <div className="compose-form" ref={form}
+      onCompositionStartCapture={(event) => { if (event.target instanceof HTMLElement) composing.current = event.target; }}
+      onCompositionEndCapture={() => { composing.current = null; }}>
       <div className="compose-envelope">
-        <Addresses label="收件人" values={draft.to} disabled={busy} change={(to) => update({ to })} register={(value) => { input.current.to = value; }}
+        <Addresses label="收件人" values={draft.to} text={input.to} disabled={busy}
+          change={(to) => update({ to })} changeText={(value) => updateRecipientInput("to", value)}
           actions={!separate && (!showCc || !showBcc) && <div className="compose-recipient-actions">
             {!showCc && <Button type="button" variant="ghost" size="sm" aria-label="添加抄送" disabled={busy} onClick={() => setShowCc(true)}>抄送</Button>}
             {!showBcc && <Button type="button" variant="ghost" size="sm" aria-label="添加密送" disabled={busy} onClick={() => setShowBcc(true)}>密送</Button>}
           </div>} />
-        {showCc && <Addresses label="抄送" values={draft.cc} disabled={busy} autoFocus={!draft.cc.length}
-          change={(cc) => update({ cc })} register={(value) => { input.current.cc = value; }} />}
-        {showBcc && <Addresses label="密送" values={draft.bcc} disabled={busy} autoFocus={!draft.bcc.length}
-          change={(bcc) => update({ bcc })} register={(value) => { input.current.bcc = value; }} />}
+        {showCc && <Addresses label="抄送" values={draft.cc} text={input.cc} disabled={busy} autoFocus={!draft.cc.length && !input.cc}
+          change={(cc) => update({ cc })} changeText={(value) => updateRecipientInput("cc", value)} />}
+        {showBcc && <Addresses label="密送" values={draft.bcc} text={input.bcc} disabled={busy} autoFocus={!draft.bcc.length && !input.bcc}
+          change={(bcc) => update({ bcc })} changeText={(value) => updateRecipientInput("bcc", value)} />}
         {(draft.to.length > 1 || separate) && <div className="compose-delivery-mode" role="group" aria-label="发送方式">
           <span className="compose-label" aria-hidden="true">发送方式</span>
           <label>
@@ -295,14 +428,16 @@ function ComposeForm({ request, accounts, aliases, signatures, global, onClose }
         <label className="compose-address-row compose-subject">
           <span className="compose-label">主题</span>
           <input className="field-input" autoFocus={"kind" in request && request.kind === "new" && Boolean(request.recipient)}
-            value={draft.subject} onChange={(event) => update({ subject: event.target.value })} />
+            value={draft.subject} disabled={busy} onChange={changeSubject} onCompositionEnd={changeSubject} />
         </label>
       </div>
       <Suspense fallback={<p role="status" className="compose-editor-loading">正在载入编辑器…</p>}>
-        <Editor compose value={composeEditorHtml(draft)} onChange={updateBody} handle={editor} toolbarActions={<>
+        <Editor compose value={composeEditorHtml(draft)} onChange={updateBody} handle={editor} disabled={busy} toolbarActions={<>
           <span className="compose-toolbar-divider" aria-hidden="true" />
-          <Button type="button" variant="ghost" size="icon" disabled={busy} title="添加附件" aria-label="添加附件" onClick={() => void pick(false)}><Paperclip /></Button>
-          <Button type="button" variant="ghost" size="icon" disabled={busy} title="插入图片" aria-label="插入图片" onClick={() => void pick(true)}><ImagePlus /></Button>
+          <Button type="button" variant="ghost" size="icon" disabled={busy || assets === null || overLimit}
+            title="添加附件" aria-label="添加附件" onClick={() => pick(false)}><Paperclip /></Button>
+          <Button type="button" variant="ghost" size="icon" disabled={busy || assets === null || overLimit}
+            title="插入图片" aria-label="插入图片" onClick={() => pick(true)}><ImagePlus /></Button>
           <Select className="compose-signature-select" ariaLabel="签名" align="end" disabled={busy}
             icon={<SignatureIcon size={15} className="shrink-0" aria-hidden="true" />}
             value={draft.signature_automatic ? "automatic" : customSignature ? "custom" : ""} onValueChange={chooseSignature}
@@ -313,13 +448,23 @@ function ComposeForm({ request, accounts, aliases, signatures, global, onClose }
             ]} />
         </>} />
       </Suspense>
-      {attachments.length > 0 && <div className="compose-attachments">
-        {attachments.map((asset) => <span className="address-chip" key={asset.id} title={asset.filename}>
-          <Paperclip size={13} className="shrink-0" />
-          <span className="min-w-0 truncate">{asset.filename}</span>
-          <button type="button" aria-label={"移除 " + asset.filename} disabled={busy} onClick={() => void remove(asset)}><X size={13} /></button>
-        </span>)}
+      {assets === null ? (
+        assetError ? <div className="compose-attachments">
+          <span role="alert" className="text-xs text-destructive">{assetError}</span>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setAssetAttempt((value) => value + 1)}>重试载入附件</Button>
+        </div> : <p role="status" className="text-xs text-muted-foreground">正在载入附件…</p>
+      ) : attachments.length > 0 && <div className="compose-attachments">
+        {attachments.map(({ id, asset }) => {
+          const filename = asset?.filename ?? "缺失附件 " + id;
+          return <span className={"address-chip" + (asset ? "" : " text-destructive")} key={id} title={filename}>
+            <Paperclip size={13} className="shrink-0" />
+            <span className="min-w-0 truncate">{filename}</span>
+            <button type="button" aria-label={"移除 " + filename} disabled={busy} onClick={() => remove(id)}><X size={13} /></button>
+          </span>;
+        })}
       </div>}
+      {overLimit && <p role="alert" className="text-xs text-destructive">{attachmentLimitError} 请移除部分附件后再发送。</p>}
+      {missingAssets && <p role="alert" className="text-xs text-destructive">请移除缺失的附件后再发送。</p>}
       <footer className="compose-footer">
         <div className="compose-footer-start">
           <Button type="button" variant="ghost" size="sm" disabled={busy}
@@ -338,48 +483,22 @@ function ComposeForm({ request, accounts, aliases, signatures, global, onClose }
                 value, label: sender.email,
               })) }))} />
           </div>
-          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void close()}>保存并关闭</Button>
-          <Button type="button" size="sm" disabled={busy || !available} onClick={() => void send()}><Send />
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={close}>保存并关闭</Button>
+          <Button type="button" size="sm" disabled={busy || !available || assets === null || overLimit || missingAssets} onClick={send}><Send />
             {separate && draft.to.length > 1 ? `发送 ${draft.to.length} 封` : "发送"}
           </Button>
         </div>
       </footer>
     </div>
-    <Dialog open={confirmDiscard} onOpenChange={(open) => { if (!busyRef.current) setConfirmDiscard(open); }}
+    <Dialog open={confirmDiscard} onOpenChange={(open) => { if (!actionBlocked()) setConfirmDiscard(open); }}
       title="放弃这封邮件？" description="确认后将删除当前草稿和已添加的附件。">
       {discardError && <p role="alert" className="mb-3 text-sm text-destructive">{discardError}</p>}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setConfirmDiscard(false)}>继续编辑</Button>
-        <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => void discard()}>删除草稿</Button>
+        <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={discard}>删除草稿</Button>
       </div>
     </Dialog>
   </Dialog>;
-}
-
-export function DraftRows({ accountId, onEdit }: { accountId?: string; onEdit: (draft: Draft) => void }) {
-  const revision = useWorkspace((state) => state.revision);
-  const [drafts, setDrafts] = useState<Draft[]>([]);
-  const [deleting, setDeleting] = useState<Draft | null>(null);
-  const setError = useAppStore((state) => state.setError);
-  useEffect(() => {
-    if (!native) return;
-    let live = true;
-    void command("list_drafts", { accountId }).then((rows) => { if (live) setDrafts(rows); }).catch((error: Error) => { if (live) setError(error.message); });
-    return () => { live = false; };
-  }, [accountId, revision, setError]);
-  if (!drafts.length) return null;
-  return <div className="max-h-64 shrink-0 overflow-auto border-y border-border">
-    {drafts.map((draft) => <div className="flex items-center gap-2 px-3 py-2 hover:bg-accent" key={draft.id}>
-      <button className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm" onClick={() => onEdit(draft)}><FileText size={16} className="shrink-0 text-primary" /><span className="truncate">{draft.subject || "无主题"}</span></button>
-      <Button size="icon" variant="ghost" title="删除草稿" aria-label="删除草稿" onClick={() => setDeleting(draft)}><Trash2 /></Button>
-    </div>)}
-    <Dialog open={!!deleting} onOpenChange={(open) => { if (!open) setDeleting(null); }} title="删除草稿">
-      <p className="py-4 text-sm">删除「{deleting?.subject || "无主题"}」及其草稿附件？</p>
-      <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setDeleting(null)}>取消</Button><Button variant="destructive" onClick={() => {
-        if (deleting) void command("delete_draft", { id: deleting.id }).then(() => setDeleting(null)).catch((error: Error) => setError(error.message));
-      }}>删除</Button></div>
-    </Dialog>
-  </div>;
 }
 
 const mailStates: Record<string, string> = { queued: "等待发送", preparing: "连接服务器", sending: "正在发送", retry: "等待重试", failed: "发送失败", uncertain: "投递状态待确认" };

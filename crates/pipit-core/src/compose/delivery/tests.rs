@@ -146,6 +146,7 @@ async fn aliased_drafts_retries_and_accepted_mail_keep_the_sender_and_signature_
             display_name: alias.display_name.clone(),
         }),
         signature_automatic: Some(true),
+        recipient_input: Default::default(),
         send_separately: false,
         updated_at: 0,
     };
@@ -281,6 +282,7 @@ fn multi_recipient_draft(owner: &str) -> Draft {
         kind: ComposeKind::New,
         sender: None,
         signature_automatic: Some(true),
+        recipient_input: Default::default(),
         send_separately: true,
         updated_at: 0,
     }
@@ -442,4 +444,391 @@ fn discard_removes_only_the_current_draft_and_retires_its_mirrored_copy() {
     sync.delete_draft(&unsaved.id).unwrap();
     assert!(sync.compose_assets(&unsaved.id).unwrap().is_empty());
     assert_eq!(sync.drafts(Some(&owner)).unwrap().len(), 1);
+}
+
+const DRAFT_SELECT: &str = r#"SELECT "Drafts""#;
+const VALIDITY_10: &str = "* 0 EXISTS\r\n* OK [UIDVALIDITY 10] valid\r\n";
+const VALIDITY_11: &str = "* 0 EXISTS\r\n* OK [UIDVALIDITY 11] valid\r\n";
+const CAPABILITIES: (&str, &str, &str) = (
+    "CAPABILITY",
+    "* CAPABILITY IMAP4rev1 UIDPLUS\r\n",
+    "OK capabilities",
+);
+
+async fn draft_imap<T>(
+    commands: &[(&str, &str, &str)],
+    run: impl AsyncFnOnce(ImapConnection) -> T,
+) -> T {
+    use crate::{
+        discovery::tests::tls_fixture,
+        protocol::tests::{connect_fixture, serve_commands},
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tls, acceptor) = tls_fixture();
+    let server = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        serve_commands(acceptor.accept(stream).await.unwrap(), commands).await;
+    };
+    let client = async { run(connect_fixture(port, tls).await).await };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .unwrap()
+    .1
+}
+
+fn insert_draft_mailbox(fixture: &Fixture, account: &str) {
+    fixture.database.with_connection(|db| {
+        db.execute(
+            "INSERT INTO folders(id,account_id,name,role,uidvalidity) VALUES ('drafts',?1,'Drafts','drafts',10)",
+            [account],
+        )?;
+        db.execute("INSERT INTO draft_mailboxes VALUES (?1,'drafts')", [account])?;
+        Ok(())
+    }).unwrap();
+}
+
+fn header_fetch(index: u32, uid: u32, header: &str) -> String {
+    let header = format!("Message-ID: <{header}>\r\n\r\n");
+    format!(
+        "* {index} FETCH (UID {uid} BODY[HEADER] {{{}}}\r\n{header})\r\n",
+        header.len()
+    )
+}
+
+#[tokio::test]
+async fn draft_append_retry_recovers_exact_header_after_lost_confirmation() {
+    use crate::{discovery::tests::tls_fixture, protocol::tests::connect_fixture};
+    use tokio::io::AsyncReadExt;
+
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    let account = fixture.sync.accounts.get(&owner).unwrap();
+    insert_draft_mailbox(&fixture, &owner);
+    let id = Uuid::new_v4().to_string();
+    fixture
+        .database
+        .with_connection(|db| {
+            db.execute(
+                "INSERT INTO drafts(id,account_id,subject) VALUES (?1,?2,'Unfinished')",
+                params![id, owner],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tls, acceptor) = tls_fixture();
+    let server = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(acceptor.accept(stream).await.unwrap());
+        let mut line = String::new();
+        for (command, result) in [
+            ("LOGIN ", ""),
+            ("CAPABILITY", CAPABILITIES.1),
+            (DRAFT_SELECT, VALIDITY_10),
+            ("UID SEARCH HEADER Message-ID ", "* SEARCH\r\n"),
+        ] {
+            line.clear();
+            stream.read_line(&mut line).await.unwrap();
+            let (tag, request) = line.split_once(' ').unwrap();
+            assert!(request.starts_with(command), "{request}");
+            if command.starts_with("UID SEARCH") {
+                // The lookup identity is already durable even at the first search.
+                let persisted: String = fixture.database.with_connection(|db| {
+                    Ok(db.query_row("SELECT message_id FROM draft_mirrors WHERE draft_id=?1 AND uid IS NULL",
+                        [&id], |row| row.get(0))?)
+                }).unwrap();
+                assert!(request.contains(&persisted));
+            }
+            stream
+                .write_all(format!("{result}{tag} OK completed\r\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        line.clear();
+        stream.read_line(&mut line).await.unwrap();
+        let (_, literal) = line
+            .split_once(" APPEND \"Drafts\" (\\Draft \\Seen) {")
+            .unwrap();
+        let size: usize = literal
+            .trim_end()
+            .strip_suffix('}')
+            .unwrap()
+            .parse()
+            .unwrap();
+        stream.write_all(b"+ send the message\r\n").await.unwrap();
+        let mut raw = vec![0; size + 2];
+        stream.read_exact(&mut raw).await.unwrap();
+        let parsed = MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(parsed.subject(), Some("Unfinished"));
+        parsed.message_id().unwrap().to_owned()
+    };
+    let client = async {
+        let mut connection = connect_fixture(port, tls).await;
+        write_draft(
+            &fixture.sync,
+            &account,
+            &mut connection,
+            &id,
+            1,
+            "drafts",
+            "Drafts",
+        )
+        .await
+    };
+    let (message_id, lost) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(lost, Err(CoreError::Network(_))));
+
+    let search = format!(r#"UID SEARCH HEADER Message-ID "<{message_id}>""#);
+    let headers = header_fetch(1, 7, &message_id) + &header_fetch(2, 50, "different@example.test");
+    let commands = [
+        CAPABILITIES,
+        (DRAFT_SELECT, VALIDITY_10, "OK selected"),
+        (&search, "* SEARCH 7 50\r\n", "OK found"),
+        (
+            "UID FETCH 7,50 (UID BODY.PEEK[HEADER])",
+            &headers,
+            "OK fetched",
+        ),
+    ];
+    let outcome = draft_imap(&commands, async |mut connection| {
+        write_draft(
+            &fixture.sync,
+            &account,
+            &mut connection,
+            &id,
+            1,
+            "drafts",
+            "Drafts",
+        )
+        .await
+    })
+    .await
+    .unwrap();
+    assert!(matches!(outcome, DraftWrite::Linked));
+    fixture
+        .database
+        .with_connection(|db| {
+            let linked: (u32, i64, String) = db.query_row(
+                "SELECT remote_uid,synced_revision,remote_message_id FROM drafts WHERE id=?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!(linked, (7, 1, message_id));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn retired_uncertain_draft_cleans_only_verified_uid_after_epoch_change() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    let account = fixture.sync.accounts.get(&owner).unwrap();
+    insert_draft_mailbox(&fixture, &owner);
+    let id = Uuid::new_v4().to_string();
+    let hidden = fixture.message(&owner, "drafts", "Retired", false);
+    let unrelated = fixture.message(&owner, "drafts", "Still here", false);
+    let message_id = fixture
+        .database
+        .with_connection(|db| {
+            db.execute(
+                "INSERT INTO drafts(id,account_id) VALUES (?1,?2)",
+                params![id, owner],
+            )?;
+            let write = reserve_write(db, &id, &owner, "drafts", 1)?.unwrap();
+            db.execute(
+                "UPDATE draft_mirrors SET attempts=2,next_attempt_at=unixepoch()+400
+            WHERE message_id=?1",
+                [&write.message_id],
+            )?;
+            db.execute(
+                "UPDATE messages SET message_id_header=?2 WHERE id=?1",
+                params![hidden, write.message_id],
+            )?;
+            db.execute(
+                "UPDATE message_folders SET uidvalidity=11,uid=17 WHERE message_id=?1",
+                [&hidden],
+            )?;
+            Ok(write.message_id)
+        })
+        .unwrap();
+    fixture.sync.delete_draft(&id).unwrap();
+
+    let search = format!(r#"UID SEARCH HEADER Message-ID "<{message_id}>""#);
+    let headers = header_fetch(1, 1, "another@example.test") + &header_fetch(2, 17, &message_id);
+    let commands = [
+        CAPABILITIES,
+        (DRAFT_SELECT, VALIDITY_11, "OK selected"),
+        (&search, "* SEARCH 1 17\r\n", "OK found"),
+        (
+            "UID FETCH 1,17 (UID BODY.PEEK[HEADER])",
+            &headers,
+            "OK fetched",
+        ),
+        ("UID STORE 17 +FLAGS.SILENT (\\Deleted)", "", "OK stored"),
+        ("UID EXPUNGE 17", "* 2 EXPUNGE\r\n", "OK removed"),
+        ("UID SEARCH UID 17", "* SEARCH\r\n", "OK confirmed"),
+    ];
+    draft_imap(&commands, async |connection| {
+        run_draft_work(
+            &fixture.sync,
+            &account,
+            &mut Some(connection),
+            &mut DraftEffects::default(),
+        )
+        .await
+        .unwrap();
+    })
+    .await;
+    fixture
+        .database
+        .with_connection(|db| {
+            let kept: String = db.query_row(
+                "SELECT message_id FROM message_folders WHERE folder_id='drafts'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(kept, unrelated);
+            let retired: (bool, bool, i64) = db.query_row(
+                "SELECT retired,cleanup_done,attempts FROM draft_mirrors WHERE message_id=?1",
+                [&message_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!(retired, (true, true, 0));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn invalid_draft_mime_yields_to_the_next_pending_draft() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    let account = fixture.sync.accounts.get(&owner).unwrap();
+    insert_draft_mailbox(&fixture, &owner);
+    let (bad, good) = fixture
+        .database
+        .with_connection(|db| {
+            db.execute(
+                "INSERT INTO drafts(id,account_id,attachments_json,updated_at) VALUES
+            ('bad',?1,'[\"missing\"]',1),('good',?1,'[]',2)",
+                [&owner],
+            )?;
+            Ok((
+                reserve_write(db, "bad", &owner, "drafts", 1)?
+                    .unwrap()
+                    .message_id,
+                reserve_write(db, "good", &owner, "drafts", 1)?
+                    .unwrap()
+                    .message_id,
+            ))
+        })
+        .unwrap();
+    let search_bad = format!(r#"UID SEARCH HEADER Message-ID "<{bad}>""#);
+    let search_good = format!(r#"UID SEARCH HEADER Message-ID "<{good}>""#);
+    let header = header_fetch(1, 2, &good);
+    let commands = [
+        CAPABILITIES,
+        (DRAFT_SELECT, VALIDITY_10, "OK selected"),
+        (&search_bad, "* SEARCH\r\n", "OK found"),
+        (DRAFT_SELECT, VALIDITY_10, "OK selected"),
+        (&search_good, "* SEARCH 2\r\n", "OK found"),
+        ("UID FETCH 2 (UID BODY.PEEK[HEADER])", &header, "OK fetched"),
+    ];
+    draft_imap(&commands, async |connection| {
+        run_draft_work(
+            &fixture.sync,
+            &account,
+            &mut Some(connection),
+            &mut DraftEffects::default(),
+        )
+        .await
+        .unwrap();
+    })
+    .await;
+    fixture.database.with_connection(|db| {
+        let delayed: bool = db.query_row(
+            "SELECT sync_error IS NOT NULL AND sync_retry_at>unixepoch() FROM drafts WHERE id='bad'",
+            [], |row| row.get(0),
+        )?;
+        let linked: i64 = db.query_row("SELECT synced_revision FROM drafts WHERE id='good'",
+            [], |row| row.get(0))?;
+        assert!(delayed);
+        assert_eq!(linked, 1);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn replacement_keeps_the_new_mirror_and_a_late_commit_cannot_restore_a_discarded_draft() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    insert_draft_mailbox(&fixture, &owner);
+    let id = Uuid::new_v4().to_string();
+    let write = fixture
+        .database
+        .with_connection(|db| {
+            db.execute(
+                "INSERT INTO drafts(id,account_id) VALUES (?1,?2)",
+                params![id, owner],
+            )?;
+            for revision in 1..=2 {
+                db.execute(
+                    "UPDATE drafts SET revision=?2 WHERE id=?1",
+                    params![id, revision],
+                )?;
+                let write = reserve_write(db, &id, &owner, "drafts", revision)?.unwrap();
+                assert!(commit_mirror(
+                    db,
+                    &write,
+                    10,
+                    &[MirrorMatch {
+                        uid: revision as u32,
+                        provider_id: None,
+                    }]
+                )?);
+            }
+            let retired = db
+                .prepare("SELECT retired FROM draft_mirrors ORDER BY revision")?
+                .query_map([], |row| row.get::<_, bool>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(retired, [true, false]);
+            db.execute("UPDATE drafts SET revision=3 WHERE id=?1", [&id])?;
+            Ok(reserve_write(db, &id, &owner, "drafts", 3)?.unwrap())
+        })
+        .unwrap();
+    fixture.sync.delete_draft(&id).unwrap();
+    fixture
+        .database
+        .with_connection(|db| {
+            assert!(!commit_mirror(
+                db,
+                &write,
+                10,
+                &[MirrorMatch {
+                    uid: 3,
+                    provider_id: None
+                }]
+            )?);
+            let retired: bool = db.query_row(
+                "SELECT retired AND uid=3 FROM draft_mirrors WHERE message_id=?1",
+                [&write.message_id],
+                |row| row.get(0),
+            )?;
+            let drafts: i64 = db.query_row("SELECT count(*) FROM drafts", [], |row| row.get(0))?;
+            assert!(retired);
+            assert_eq!(drafts, 0);
+            Ok(())
+        })
+        .unwrap();
 }

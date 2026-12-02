@@ -8,7 +8,10 @@ use pipit_core::{
     mailbox, CoreError,
 };
 use std::{
-    sync::atomic::{AtomicU64, AtomicU8, Ordering},
+    sync::{
+        atomic::{AtomicU64, AtomicU8, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 use tauri::{
@@ -18,12 +21,81 @@ use tauri::{
     AppHandle, Emitter, Manager, RunEvent, Window, WindowEvent,
 };
 use tauri_plugin_notification::NotificationExt;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 const TRAY_ID: &str = "mail";
 const EXIT_RUNNING: u8 = 0;
 const EXIT_FLUSHING: u8 = 1;
 const EXIT_READY: u8 = 2;
+const PREPARE_QUIT: &str = "pipit:prepare-quit";
+const QUIT_FAILED: &str = "pipit:quit-failed";
+
+type QuitReply = Result<(), String>;
+
+struct PendingQuit {
+    id: u64,
+    reply: oneshot::Sender<QuitReply>,
+}
+
+#[derive(Default)]
+pub(crate) struct QuitPreparation {
+    sequence: AtomicU64,
+    pending: Mutex<Option<PendingQuit>>,
+}
+
+impl QuitPreparation {
+    fn begin(&self) -> Result<(u64, oneshot::Receiver<QuitReply>), CoreError> {
+        let id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let (reply, response) = oneshot::channel();
+        *self.pending.lock().map_err(|_| quit_state_error())? = Some(PendingQuit { id, reply });
+        Ok((id, response))
+    }
+
+    fn take(&self, id: u64) -> Result<Option<PendingQuit>, CoreError> {
+        let mut pending = self.pending.lock().map_err(|_| quit_state_error())?;
+        Ok(if pending.as_ref().is_some_and(|active| active.id == id) {
+            pending.take()
+        } else {
+            None
+        })
+    }
+}
+
+fn quit_state_error() -> CoreError {
+    CoreError::Internal("暂时无法确认草稿保存状态，请重试退出".into())
+}
+
+#[tauri::command]
+pub fn complete_quit_preparation(
+    state: tauri::State<'_, AppState>,
+    request_id: u64,
+    error: Option<String>,
+) -> Result<(), IpcError> {
+    if let Some(pending) = state.quit_preparation.take(request_id)? {
+        let _ = pending.reply.send(error.map_or(Ok(()), Err));
+    }
+    Ok(())
+}
+
+async fn prepare_quit(app: &AppHandle, preparation: &QuitPreparation) -> QuitReply {
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    #[derive(Clone, serde::Serialize)]
+    struct Request {
+        request_id: u64,
+    }
+    let (request_id, reply) = preparation.begin().map_err(|error| error.to_string())?;
+    let outcome = match window.emit(PREPARE_QUIT, Request { request_id }) {
+        Ok(()) => match tokio::time::timeout(Duration::from_secs(12), reply).await {
+            Ok(Ok(result)) => result,
+            _ => Err("写信窗口未确认保存。请检查草稿后重试退出。".into()),
+        },
+        Err(_) => Err("无法请求写信窗口保存草稿，请重试退出。".into()),
+    };
+    let _ = preparation.take(request_id);
+    outcome
+}
 
 struct TrayStatus {
     status: MenuItem<tauri::Wry>,
@@ -339,6 +411,12 @@ fn quit_app(app: &AppHandle) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = handle.state::<AppState>();
+        if let Err(message) = prepare_quit(&handle, &state.quit_preparation).await {
+            state.exit.store(EXIT_RUNNING, Ordering::Release);
+            focus(&handle);
+            let _ = handle.emit_to("main", QUIT_FAILED, message);
+            return;
+        }
         state.mail.shutdown().await;
         let _ = state.search.shutdown().await;
         let _ = state.database.checkpoint();
@@ -366,4 +444,29 @@ pub fn run_event(app: &AppHandle, event: RunEvent) {
 
 pub fn exit_state() -> AtomicU8 {
     AtomicU8::new(EXIT_RUNNING)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::QuitPreparation;
+
+    #[test]
+    fn quit_preparation_ignores_late_replies_from_a_previous_attempt() {
+        let preparation = QuitPreparation::default();
+        let (first, mut expired) = preparation.begin().unwrap();
+        drop(preparation.take(first).unwrap().unwrap());
+        assert!(expired.try_recv().is_err());
+
+        let (second, mut current) = preparation.begin().unwrap();
+        assert_ne!(first, second);
+        assert!(preparation.take(first).unwrap().is_none());
+        preparation
+            .take(second)
+            .unwrap()
+            .unwrap()
+            .reply
+            .send(Ok(()))
+            .unwrap();
+        assert_eq!(current.try_recv().unwrap(), Ok(()));
+    }
 }

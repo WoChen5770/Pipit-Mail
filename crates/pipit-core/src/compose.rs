@@ -1,4 +1,7 @@
 mod delivery;
+pub mod drafts_view;
+#[cfg(test)]
+mod snapshot_tests;
 mod submission;
 
 use crate::{
@@ -10,26 +13,44 @@ use lettre::{
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
-use std::io::Read;
+use std::{io::Read, sync::MutexGuard};
 use uuid::Uuid;
 
 pub(crate) use delivery::{deliver_in_background, sync_drafts_in_background};
 
 const SELECT_DRAFT: &str = "SELECT id,account_id,subject,to_json,cc_json,bcc_json,html,
     attachments_json,in_reply_to,references_json,signature_id,signature_html,compose_kind,updated_at,
-    sender_json,signature_automatic,send_separately FROM drafts";
+    sender_json,signature_automatic,send_separately,recipient_input_json FROM drafts";
+
+pub const MAX_COMPOSE_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 
 // The editor leaves this placeholder at the saved position of the signature.
 const SIGNATURE_SLOT: &str = r#"<div data-pipit-signature=""></div>"#;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DraftSender {
     pub alias_id: Option<String>,
     pub email: String,
     pub display_name: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DraftRecipientInput {
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+}
+
+impl DraftRecipientInput {
+    fn is_pending(&self) -> bool {
+        [&self.to, &self.cc, &self.bcc]
+            .iter()
+            .any(|value| !value.trim().is_empty())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Draft {
     pub id: String,
     pub account_id: String,
@@ -37,6 +58,8 @@ pub struct Draft {
     pub to: Vec<MailAddress>,
     pub cc: Vec<MailAddress>,
     pub bcc: Vec<MailAddress>,
+    #[serde(default)]
+    pub recipient_input: DraftRecipientInput,
     pub html: String,
     pub asset_ids: Vec<String>,
     pub in_reply_to: Option<String>,
@@ -54,7 +77,7 @@ pub struct Draft {
     pub updated_at: i64,
 }
 
-#[derive(Clone, Debug, Copy, Deserialize, Serialize)]
+#[derive(Clone, Debug, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComposeKind {
     New,
@@ -85,6 +108,14 @@ pub struct ComposeAsset {
     hash: String,
 }
 
+#[derive(Clone, Copy)]
+pub struct ComposeFile<'a> {
+    pub filename: &'a str,
+    pub mime_type: &'a str,
+    pub inline: bool,
+    pub bytes: &'a [u8],
+}
+
 #[derive(Debug, Serialize)]
 pub struct Outgoing {
     pub id: String,
@@ -96,6 +127,12 @@ pub struct Outgoing {
 }
 
 impl MailSync {
+    pub(crate) fn lock_compose_assets(&self) -> Result<MutexGuard<'_, ()>> {
+        self.compose_assets_gate
+            .lock()
+            .map_err(|_| CoreError::Internal("草稿附件暂时不可用".into()))
+    }
+
     pub fn drafts(&self, account_id: Option<&str>) -> Result<Vec<Draft>> {
         self.database.with_connection(|db| {
             let mut statement = db.prepare(&format!(
@@ -107,19 +144,34 @@ impl MailSync {
     }
 
     pub fn save_draft(&self, draft: &Draft, immediate: bool) -> Result<()> {
+        self.save_draft_snapshot(draft, immediate, false)
+    }
+
+    pub fn save_open_draft(&self, draft: &Draft, immediate: bool) -> Result<()> {
+        self.save_draft_snapshot(draft, immediate, true)
+    }
+
+    fn save_draft_snapshot(&self, draft: &Draft, immediate: bool, editing: bool) -> Result<()> {
         validate_draft(draft)?;
-        self.database.with_connection(|db| {
+        let _assets = self.lock_compose_assets()?;
+        let changed = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
-            persist_draft(&transaction, draft, immediate)?;
+            let changed = persist_draft(&transaction, draft, immediate)?;
+            if editing {
+                transaction.execute("UPDATE drafts SET editing=1 WHERE id=?1", [&draft.id])?;
+            }
             transaction.commit()?;
-            Ok(())
+            Ok(changed)
         })?;
-        self.changed(&draft.account_id);
+        if changed {
+            self.changed(&draft.account_id);
+        }
         Ok(())
     }
 
     pub fn delete_draft(&self, id: &str) -> Result<()> {
         validate_id(id)?;
+        let _assets = self.lock_compose_assets()?;
         let account = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
             ensure_draft_not_queued(&transaction, id)?;
@@ -148,37 +200,82 @@ impl MailSync {
         inline: bool,
         bytes: &[u8],
     ) -> Result<ComposeAsset> {
-        validate_id(compose_id)?;
-        if bytes.len() > 25 * 1024 * 1024 {
-            return Err(CoreError::InvalidInput("单个附件的大小上限为 25 MB".into()));
-        }
-        if inline
-            && !matches!(
+        let mut assets = self.import_compose_assets(
+            compose_id,
+            account_id,
+            &[],
+            &[ComposeFile {
+                filename,
                 mime_type,
-                "image/png"
-                    | "image/jpeg"
-                    | "image/gif"
-                    | "image/webp"
-                    | "image/bmp"
-                    | "image/avif"
-            )
-        {
-            return Err(CoreError::InvalidInput(
-                "请选择 PNG、JPEG、GIF、WebP、BMP 或 AVIF 图片".into(),
-            ));
+                inline,
+                bytes,
+            }],
+        )?;
+        Ok(assets.remove(0))
+    }
+
+    pub fn import_compose_assets(
+        &self,
+        compose_id: &str,
+        account_id: &str,
+        selected_ids: &[String],
+        files: &[ComposeFile<'_>],
+    ) -> Result<Vec<ComposeAsset>> {
+        validate_id(compose_id)?;
+        let _assets = self.lock_compose_assets()?;
+        let existing = self.compose_assets(compose_id)?;
+        let mut total = existing
+            .iter()
+            .filter(|asset| selected_ids.contains(&asset.id))
+            .map(|asset| asset.size)
+            .sum::<u64>();
+        if selected_ids.len() + files.len() > 100 {
+            return Err(CoreError::InvalidInput("附件数量上限为 100 个".into()));
         }
-        let blob = self.blobs.store_attachment(bytes)?;
-        let asset = ComposeAsset {
-            id: Uuid::new_v4().to_string(),
-            filename: filename.into(),
-            mime_type: mime_type.into(),
-            size: blob.size,
-            inline,
-            hash: blob.id.clone(),
-        };
-        self.database
-            .with_connection(|db| insert_compose_asset(db, compose_id, account_id, &asset))?;
-        Ok(asset)
+        for file in files {
+            total += file.bytes.len() as u64;
+            if total > MAX_COMPOSE_ATTACHMENT_BYTES {
+                return Err(attachment_size_error());
+            }
+            if file.inline
+                && !matches!(
+                    file.mime_type,
+                    "image/png"
+                        | "image/jpeg"
+                        | "image/gif"
+                        | "image/webp"
+                        | "image/bmp"
+                        | "image/avif"
+                )
+            {
+                return Err(CoreError::InvalidInput(
+                    "请选择 PNG、JPEG、GIF、WebP、BMP 或 AVIF 图片".into(),
+                ));
+            }
+        }
+        let mut pending = Vec::with_capacity(files.len());
+        for file in files {
+            let blob = self.blobs.store_attachment(file.bytes)?;
+            let asset = ComposeAsset {
+                id: Uuid::new_v4().to_string(),
+                filename: file.filename.into(),
+                mime_type: file.mime_type.into(),
+                size: blob.size,
+                inline: file.inline,
+                hash: blob.id.clone(),
+            };
+            pending.push((asset, blob));
+        }
+        self.database.with_connection(|db| {
+            let transaction = db.transaction()?;
+            ensure_draft_not_queued(&transaction, compose_id)?;
+            for (asset, _) in &pending {
+                insert_compose_asset(&transaction, compose_id, account_id, asset)?;
+            }
+            transaction.commit()?;
+            Ok(())
+        })?;
+        Ok(pending.into_iter().map(|(asset, _)| asset).collect())
     }
 
     pub fn compose_assets(&self, owner: &str) -> Result<Vec<ComposeAsset>> {
@@ -190,13 +287,38 @@ impl MailSync {
     }
 
     pub fn remove_compose_asset(&self, owner: &str, id: &str) -> Result<()> {
+        let _assets = self.lock_compose_assets()?;
         self.database.with_connection(|db| {
-            db.execute("DELETE FROM compose_assets WHERE id=?1 AND compose_id=?2 AND NOT EXISTS (SELECT 1 FROM outbox WHERE id=?2)", params![id,owner])?;
+            db.execute("DELETE FROM compose_assets WHERE id=?1 AND compose_id=?2
+                AND NOT EXISTS (SELECT 1 FROM outbox WHERE id=?2)
+                AND NOT EXISTS (SELECT 1 FROM drafts d, json_each(d.attachments_json) a WHERE d.id=?2 AND a.value=?1)",
+                params![id, owner])?;
             Ok(())
         })
     }
 
+    pub fn finish_draft_edit(&self, id: &str) -> Result<()> {
+        validate_id(id)?;
+        let _assets = self.lock_compose_assets()?;
+        let account =
+            self.database.with_connection(|db| {
+                let transaction = db.transaction()?;
+                let account = transaction.query_row(
+                "UPDATE drafts SET editing=0 WHERE id=?1 AND editing=1 RETURNING account_id",
+                [id], |row| row.get::<_, String>(0),
+            ).optional()?;
+                remove_staged_assets(&transaction, Some(id))?;
+                transaction.commit()?;
+                Ok(account)
+            })?;
+        if let Some(account) = account {
+            self.changed(&account);
+        }
+        Ok(())
+    }
+
     pub fn compose_inline(&self, id: &str) -> Result<(String, Vec<u8>)> {
+        let _assets = self.lock_compose_assets()?;
         let asset = self.database.with_connection(|db| {
             db.query_row("SELECT id,filename,mime_type,size,inline,sha256 FROM compose_assets WHERE id=?1 AND inline=1", [id], asset_row)
                 .optional()?.ok_or_else(|| CoreError::NotFound("内嵌图片已不存在".into()))
@@ -233,6 +355,7 @@ impl MailSync {
     }
 
     pub fn edit_outgoing(&self, id: &str) -> Result<Draft> {
+        let _assets = self.lock_compose_assets()?;
         let draft = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
             let draft = transaction
@@ -247,6 +370,7 @@ impl MailSync {
                     CoreError::InvalidInput("邮件正在发送、已提交给 SMTP，或已不存在".into())
                 })?;
             persist_draft(&transaction, &draft, false)?;
+            transaction.execute("UPDATE drafts SET editing=1 WHERE id=?1", [id])?;
             transaction.commit()?;
             Ok(draft)
         })?;
@@ -262,6 +386,7 @@ impl MailSync {
         Ok(bytes)
     }
 
+    #[cfg(test)]
     fn build_message(
         &self,
         account: &Account,
@@ -269,6 +394,7 @@ impl MailSync {
         message_id: &str,
         keep_bcc: bool,
     ) -> Result<Message> {
+        let _assets = self.lock_compose_assets()?;
         let assets = self.compose_assets(&draft.id)?;
         self.build_message_with_assets(account, draft, message_id, keep_bcc, &assets)
     }
@@ -347,8 +473,8 @@ impl MailSync {
                 .find(|asset| &asset.id == id)
                 .ok_or_else(|| CoreError::NotFound("草稿附件已不存在".into()))?;
             size += asset.size;
-            if size > 25 * 1024 * 1024 {
-                return Err(CoreError::InvalidInput("附件合计大小上限为 25 MB".into()));
+            if size > MAX_COMPOSE_ATTACHMENT_BYTES {
+                return Err(attachment_size_error());
             }
             let content_type = ContentType::parse(&asset.mime_type).unwrap_or(
                 ContentType::parse("application/octet-stream").expect("known MIME type"),
@@ -391,12 +517,20 @@ impl MailSync {
     }
 }
 
+fn attachment_size_error() -> CoreError {
+    CoreError::InvalidInput("附件合计大小上限为 25 MB".into())
+}
+
 fn validate_draft(draft: &Draft) -> Result<()> {
     validate_id(&draft.id)?;
     if draft.html.len() + draft.signature_html.len() > 2_000_000
         || draft.subject.chars().any(char::is_control)
         || draft.asset_ids.len() > 100
         || draft.to.len() + draft.cc.len() + draft.bcc.len() > 500
+        || draft.recipient_input.to.len()
+            + draft.recipient_input.cc.len()
+            + draft.recipient_input.bcc.len()
+            > 128_000
     {
         return Err(CoreError::InvalidInput(
             "邮件正文、主题或收件人数量超出支持范围".into(),
@@ -482,39 +616,132 @@ fn ensure_draft_not_queued(db: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn persist_draft(db: &Connection, draft: &Draft, immediate: bool) -> Result<()> {
+fn persist_draft(db: &Connection, draft: &Draft, immediate: bool) -> Result<bool> {
     ensure_draft_not_queued(db, &draft.id)?;
-    let previous: Option<String> = db
+    let previous = db
         .query_row(
-            "SELECT account_id FROM drafts WHERE id=?1",
+            &format!("{SELECT_DRAFT} WHERE id=?1"),
             [&draft.id],
-            |row| row.get(0),
+            read_draft,
         )
         .optional()?;
+    let mut draft = draft.clone();
+    if let Some(signature_id) = &draft.signature_id {
+        draft.signature_id = db
+            .query_row(
+                "SELECT id FROM signatures WHERE id=?1 AND account_id=?2",
+                params![signature_id, draft.account_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+    }
+    if let Some(previous) = &previous {
+        draft.updated_at = previous.updated_at;
+        if previous == &draft {
+            return Ok(false);
+        }
+    }
+    let wire_changed = previous
+        .as_ref()
+        .is_none_or(|saved| !same_mirror_content(saved, &draft));
     if previous
-        .as_deref()
-        .is_some_and(|account| account != draft.account_id)
+        .as_ref()
+        .is_some_and(|saved| saved.account_id != draft.account_id)
     {
         retire_remote_draft(db, &draft.id)?;
-        db.execute("UPDATE drafts SET remote_uid=NULL,remote_folder_id=NULL,remote_uidvalidity=NULL,synced_revision=0,last_synced_at=0 WHERE id=?1", [&draft.id])?;
+        db.execute(
+            "UPDATE drafts SET remote_uid=NULL,remote_folder_id=NULL,remote_uidvalidity=NULL,
+            remote_cache_id=NULL,remote_message_id=NULL,remote_provider_id=NULL,
+            conflict_kind=NULL,conflict_message_id=NULL,synced_revision=0,last_synced_at=0
+            WHERE id=?1",
+            [&draft.id],
+        )?;
     }
+    let prior_assets = encode(
+        previous
+            .as_ref()
+            .map_or(&[][..], |saved| saved.asset_ids.as_slice()),
+    )?;
+    let next_assets = encode(&draft.asset_ids)?;
+    let missing_asset: bool = db.query_row(
+        "SELECT EXISTS(
+        SELECT 1 FROM json_each(?2) a
+        WHERE NOT EXISTS (SELECT 1 FROM compose_assets WHERE compose_id=?1 AND id=a.value)
+          AND a.value NOT IN (SELECT value FROM json_each(?3)))",
+        params![draft.id, next_assets, prior_assets],
+        |row| row.get(0),
+    )?;
+    if missing_asset {
+        return Err(CoreError::NotFound("草稿附件已不存在".into()));
+    }
+    db.execute(
+        "DELETE FROM compose_assets WHERE compose_id=?1
+        AND id IN (SELECT value FROM json_each(?2))
+        AND id NOT IN (SELECT value FROM json_each(?3))",
+        params![draft.id, prior_assets, next_assets],
+    )?;
     db.execute(
         "UPDATE compose_assets SET account_id=?2 WHERE compose_id=?1 AND account_id<>?2",
         params![draft.id, draft.account_id],
     )?;
+    let recipient_input = if draft.recipient_input == DraftRecipientInput::default() {
+        "{}".to_owned()
+    } else {
+        encode(&draft.recipient_input)?
+    };
     db.execute("INSERT INTO drafts(id,account_id,subject,to_json,cc_json,bcc_json,html,attachments_json,
-            in_reply_to,references_json,signature_id,signature_html,compose_kind,sync_now,sender_json,signature_automatic,send_separately)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,
-            (SELECT id FROM signatures WHERE id=?11 AND account_id=?2),?12,?13,?14,?15,?16,?17)
+            in_reply_to,references_json,signature_id,signature_html,compose_kind,sync_now,sender_json,
+            signature_automatic,send_separately,recipient_input_json)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
         ON CONFLICT(id) DO UPDATE SET account_id=excluded.account_id,subject=excluded.subject,
             to_json=excluded.to_json,cc_json=excluded.cc_json,bcc_json=excluded.bcc_json,html=excluded.html,
             attachments_json=excluded.attachments_json,in_reply_to=excluded.in_reply_to,references_json=excluded.references_json,
             signature_id=excluded.signature_id,signature_html=excluded.signature_html,compose_kind=excluded.compose_kind,
             sender_json=excluded.sender_json,signature_automatic=excluded.signature_automatic,send_separately=excluded.send_separately,
-            revision=revision+1,updated_at=unixepoch(),sync_now=MAX(sync_now,excluded.sync_now)",
+            recipient_input_json=excluded.recipient_input_json,revision=revision+?19,updated_at=unixepoch(),
+            sync_now=MAX(sync_now,excluded.sync_now),sync_error=CASE WHEN ?19 THEN NULL ELSE sync_error END",
         params![draft.id,draft.account_id,draft.subject,encode(&draft.to)?,encode(&draft.cc)?,encode(&draft.bcc)?,
-            draft.html,encode(&draft.asset_ids)?,draft.in_reply_to,encode(&draft.references)?,draft.signature_id,
-            draft.signature_html,draft.kind.as_str(),immediate,encode(&draft.sender)?,draft.signature_automatic,draft.send_separately])?;
+            draft.html,next_assets,draft.in_reply_to,encode(&draft.references)?,draft.signature_id,
+            draft.signature_html,draft.kind.as_str(),immediate && wire_changed,encode(&draft.sender)?,
+            draft.signature_automatic,draft.send_separately,recipient_input,wire_changed])?;
+    Ok(true)
+}
+
+fn same_mirror_content(previous: &Draft, draft: &Draft) -> bool {
+    previous.account_id == draft.account_id
+        && previous.subject == draft.subject
+        && previous.to == draft.to
+        && previous.cc == draft.cc
+        && previous.bcc == draft.bcc
+        && previous.html == draft.html
+        && previous.signature_html == draft.signature_html
+        && previous.asset_ids == draft.asset_ids
+        && previous.in_reply_to == draft.in_reply_to
+        && previous.references == draft.references
+        && previous.sender == draft.sender
+}
+
+pub fn recover_draft_editing(database: &Database) -> Result<()> {
+    database.with_connection(|db| {
+        let transaction = db.transaction()?;
+        transaction.execute("UPDATE drafts SET editing=0 WHERE editing=1", [])?;
+        remove_staged_assets(&transaction, None)?;
+        transaction.commit()?;
+        Ok(())
+    })
+}
+
+fn remove_staged_assets(db: &Connection, id: Option<&str>) -> Result<()> {
+    db.execute(
+        "DELETE FROM compose_assets
+        WHERE (?1 IS NULL OR compose_id=?1)
+          AND NOT EXISTS (SELECT 1 FROM outbox WHERE id=compose_assets.compose_id)
+          AND NOT EXISTS (
+            SELECT 1 FROM drafts d, json_each(d.attachments_json) a
+            WHERE d.id=compose_assets.compose_id AND a.value=compose_assets.id
+          )",
+        [id],
+    )?;
     Ok(())
 }
 
@@ -528,10 +755,10 @@ fn retire_remote_draft(db: &Connection, id: &str) -> Result<()> {
     db.execute("INSERT OR IGNORE INTO draft_cleanup(account_id,folder_id,uidvalidity,uid)
         SELECT account_id,remote_folder_id,remote_uidvalidity,remote_uid FROM drafts
         WHERE id=?1 AND remote_folder_id IS NOT NULL AND remote_uidvalidity IS NOT NULL AND remote_uid IS NOT NULL", [id])?;
-    Ok(())
+    delivery::retire_mirror_writes(db, id)
 }
 
-fn encode(value: &impl Serialize) -> Result<String> {
+fn encode(value: &(impl Serialize + ?Sized)) -> Result<String> {
     serde_json::to_string(value).map_err(|_| CoreError::Internal("无法保存草稿".into()))
 }
 
@@ -569,6 +796,7 @@ fn read_draft(row: &Row<'_>) -> rusqlite::Result<Draft> {
         sender: decode_json(row, 14)?,
         signature_automatic: row.get(15)?,
         send_separately: row.get(16)?,
+        recipient_input: decode_json(row, 17)?,
     })
 }
 

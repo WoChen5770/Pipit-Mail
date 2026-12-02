@@ -3,6 +3,7 @@ mod attachment_commands;
 mod compose_commands;
 mod contact_commands;
 mod desktop;
+mod draft_commands;
 mod email_ai_commands;
 mod mail_commands;
 mod rule_commands;
@@ -35,6 +36,7 @@ struct AppState {
     model_secrets: std::sync::Arc<dyn SecretStore>,
     preferences: std::sync::Mutex<Preferences>,
     exit: std::sync::atomic::AtomicU8,
+    quit_preparation: desktop::QuitPreparation,
 }
 
 impl AppState {
@@ -152,6 +154,7 @@ pub fn run() {
                     },
                 );
             pipit_core::compose::recover_outbox(&database)?;
+            pipit_core::compose::recover_draft_editing(&database)?;
             let preferences = paths.preferences()?;
             mail.set_sync_intervals(&preferences);
             app.manage(AppState {
@@ -164,6 +167,7 @@ pub fn run() {
                 model_secrets,
                 preferences: std::sync::Mutex::new(preferences),
                 exit: desktop::exit_state(),
+                quit_preparation: desktop::QuitPreparation::default(),
             });
             attachment_commands::cleanup_opened(&app.state::<AppState>());
             let main = app
@@ -260,6 +264,7 @@ pub fn run() {
             compose_commands::list_drafts,
             compose_commands::save_draft,
             compose_commands::delete_draft,
+            compose_commands::finish_draft_edit,
             compose_commands::list_compose_assets,
             compose_commands::select_compose_assets,
             compose_commands::remove_compose_asset,
@@ -267,6 +272,12 @@ pub fn run() {
             compose_commands::list_outbox,
             compose_commands::retry_outbox,
             compose_commands::edit_outbox,
+            desktop::complete_quit_preparation,
+            draft_commands::list_draft_items,
+            draft_commands::open_draft_item,
+            draft_commands::delete_draft_item,
+            draft_commands::resolve_draft_conflict,
+            draft_commands::get_draft_mailboxes,
             attachment_commands::list_attachments,
             attachment_commands::preview_attachment,
             attachment_commands::save_attachment,

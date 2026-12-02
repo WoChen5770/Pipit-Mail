@@ -1,4 +1,9 @@
-use crate::{blobs::BlobStore, database::Database, CoreError, Result};
+use crate::{
+    blobs::BlobStore,
+    database::Database,
+    mailbox::{NOT_MIRRORED_DRAFT, VISIBLE},
+    CoreError, Result,
+};
 use jieba_rs::{Jieba, TokenizeMode};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -606,6 +611,26 @@ impl SearchEngine {
             })?
         };
         let mut clauses = vec![(Occur::Must, base)];
+        // SQLite owns draft visibility even while the index still contains the old document.
+        let hidden = database.with_connection(|db| {
+            let mut statement = db.prepare_cached(&format!(
+                "SELECT m.id FROM messages m
+                 WHERE (?1 IS NULL OR m.account_id=?1) AND NOT ({VISIBLE} AND {NOT_MIRRORED_DRAFT})
+                 UNION
+                 SELECT j.message_id FROM search_jobs j
+                 WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=j.message_id)"
+            ))?;
+            let rows = statement.query_map([&request.account_id], |row| row.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        if !hidden.is_empty() {
+            clauses.push((
+                Occur::MustNot,
+                Box::new(TermSetQuery::new(
+                    hidden.iter().map(|id| Term::from_field_text(fields.id, id)),
+                )),
+            ));
+        }
         if let Some(account_id) = &request.account_id {
             clauses.push((
                 Occur::Must,
@@ -816,11 +841,94 @@ mod tests {
         database.with_connection(|connection| {
             connection.execute("INSERT INTO accounts(id,display_name,email,username,provider,auth_type,imap_host,imap_port,imap_tls,smtp_host,smtp_port,smtp_tls) VALUES (?1,'Test','alice@example.com','alice','generic','password','imap.example.com',993,'tls','smtp.example.com',465,'tls')", [&account])?;
             connection.execute("INSERT INTO messages(id,account_id,subject,sender_address,date,body_text,has_attachments) VALUES (?1,?2,'本月报销','alice@example.com',100,'Invoice <img src=x onerror=alert(1)> 发票准备好了',1)", params![message, account])?;
+            connection.execute("INSERT INTO folders(id,account_id,name,role) VALUES ('inbox',?1,'INBOX','inbox')", [&account])?;
+            connection.execute("INSERT INTO message_folders(message_id,folder_id,uid,uidvalidity) VALUES (?1,'inbox',1,10)", [&message])?;
             connection.execute("INSERT INTO attachments(id,message_id,part_id,filename) VALUES ('attachment',?1,'1','项目合同-invoice.pdf')", [&message])?;
             Ok(())
         }).unwrap();
         let blobs = BlobStore::new(paths.clone(), database.clone());
         (directory, paths, database, blobs, account, message)
+    }
+
+    #[test]
+    fn cached_draft_retirement_filters_hits_counts_and_selection_before_index_updates() {
+        let (_directory, paths, database, blobs, account, message) = fixture();
+        let other = "other";
+        let header = "a-draft@example.test";
+        database.with_connection(|db| {
+            db.execute(
+                "INSERT INTO accounts(id,display_name,email,username,provider,auth_type,
+                    imap_host,imap_port,imap_tls,smtp_host,smtp_port,smtp_tls)
+                 SELECT ?1,display_name,email,username,provider,auth_type,
+                    imap_host,imap_port,imap_tls,smtp_host,smtp_port,smtp_tls FROM accounts WHERE id=?2",
+                params![other, account],
+            )?;
+            db.execute(
+                "UPDATE messages SET message_id_header=?1 WHERE id=?2",
+                params![header, message],
+            )?;
+            db.execute(
+                "INSERT INTO messages(id,account_id,message_id_header,subject,date) VALUES
+                    ('other-mail',?1,?2,'本月报销',90),('remote-draft',?3,'remote@example.test','本月报销',80)",
+                params![other, header, account],
+            )?;
+            db.execute(
+                "INSERT INTO folders(id,account_id,name,role,uidvalidity) VALUES ('drafts',?1,'Drafts','drafts',11)",
+                [&account],
+            )?;
+            db.execute(
+                "INSERT INTO folders(id,account_id,name,role,uidvalidity) VALUES ('other-inbox',?1,'INBOX','inbox',11)",
+                [other],
+            )?;
+            db.execute(
+                "INSERT INTO message_folders(message_id,folder_id,uid,uidvalidity)
+                 VALUES (?1,'drafts',1,11),('remote-draft','drafts',2,11),('other-mail','other-inbox',1,11)",
+                [&message],
+            )?;
+            Ok(())
+        }).unwrap();
+        let mut search = SearchEngine::open(&paths.search_index).unwrap();
+        search.index_pending(&database, &blobs).unwrap();
+        let request = SearchRequest {
+            query: "报销".into(),
+            limit: 1,
+            ..Default::default()
+        };
+        assert_eq!(search.search(&database, &request).unwrap().total, 3);
+
+        database.with_connection(|db| {
+            db.execute(
+                "INSERT INTO draft_mirrors(message_id,draft_id,account_id,folder_id,revision,retired)
+                 VALUES (?1,'old-draft',?2,'drafts',1,1)",
+                params![header, account],
+            )?;
+            db.execute(
+                "INSERT INTO draft_cleanup(account_id,folder_id,uidvalidity,uid) VALUES (?1,'drafts',11,2)",
+                [&account],
+            )?;
+            Ok(())
+        }).unwrap();
+        let page = search.search(&database, &request).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.hits[0].id, "other-mail");
+        assert_eq!(
+            search.matching_ids(&database, &request).unwrap(),
+            ["other-mail"]
+        );
+        database
+            .with_connection(|db| {
+                db.execute(
+                    "DELETE FROM message_folders WHERE message_id='remote-draft'",
+                    [],
+                )?;
+                db.execute(
+                    "DELETE FROM draft_cleanup WHERE folder_id='drafts' AND uid=2",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(search.search(&database, &request).unwrap().total, 1);
     }
 
     #[tokio::test]

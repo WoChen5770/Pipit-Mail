@@ -99,6 +99,47 @@ pub(super) async fn refresh(
     store_folders(database, account, &list, protocol.utf8)
 }
 
+pub(crate) async fn ensure_drafts_mailbox(
+    database: &Database,
+    account: &Account,
+    connection: &mut ImapConnection,
+) -> Result<Option<(String, String)>> {
+    fn binding(database: &Database, account_id: &str) -> Result<Option<Option<(String, String)>>> {
+        database.with_connection(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT f.id,f.name FROM draft_mailboxes b
+                 LEFT JOIN folders f ON f.id=b.folder_id AND f.account_id=b.account_id
+                    AND f.selectable=1 AND f.role='drafts'
+                 WHERE b.account_id=?1",
+                    [account_id],
+                    |row| Ok(row.get::<_, Option<String>>(0)?.zip(row.get(1)?)),
+                )
+                .optional()?)
+        })
+    }
+
+    match binding(database, &account.id)? {
+        None => return Ok(None),
+        Some(Some(folder)) => return Ok(Some(folder)),
+        Some(None) => {}
+    }
+    // Refresh again before CREATE. A previous CREATE may have succeeded before disconnecting.
+    refresh(database, account, connection).await?;
+    if let Some(folder) = binding(database, &account.id)?.flatten() {
+        return Ok(Some(folder));
+    }
+    match imap_command(connection.session.create("Drafts")).await {
+        Ok(()) | Err(ImapError::No(_) | ImapError::Bad(_)) => {}
+        Err(error) => return Err(imap_error(error)),
+    }
+    refresh(database, account, connection).await?;
+    binding(database, &account.id)?
+        .flatten()
+        .map(Some)
+        .ok_or_else(|| CoreError::Network("无法创建或选择服务器草稿箱，请检查邮箱设置".into()))
+}
+
 struct ListedFolder {
     name: String,
     delimiter: Option<String>,
@@ -113,6 +154,7 @@ pub(super) struct RemoteFolder {
     pub highest_modseq: Option<u64>,
     pub last_uid: u32,
     pub inbox: bool,
+    pub drafts: bool,
 }
 
 fn store_folders(
@@ -128,27 +170,50 @@ fn store_folders(
         for name in list {
             let display_name = display_name(&name.name, utf8);
             let selectable = selectable(name);
-            let role = account.settings.provider.folder_role(&display_name, &name.attributes).map(FolderRole::as_str);
+            let advertised_drafts = name.attributes.iter().any(|attribute| {
+                matches!(attribute, NameAttribute::Drafts)
+                    || matches!(attribute, NameAttribute::Extension(flag) if flag.eq_ignore_ascii_case("\\Drafts"))
+            });
+            let role = if advertised_drafts && !name.name.eq_ignore_ascii_case("INBOX") {
+                Some(FolderRole::Drafts)
+            } else {
+                account.settings.provider.folder_role(&display_name, &name.attributes)
+            };
+            let draft_priority = match (selectable, role, advertised_drafts) {
+                (true, Some(FolderRole::Drafts), true) => 2,
+                (true, Some(FolderRole::Drafts), false) => 1,
+                _ => 0,
+            };
             transaction.execute(
-                "INSERT INTO folders(id,account_id,name,delimiter,role,display_name,selectable) VALUES (?1,?2,?3,?4,?5,?6,?7)
+                "INSERT INTO folders(id,account_id,name,delimiter,role,display_name,selectable,draft_priority)
+                VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
                 ON CONFLICT(account_id,name) DO UPDATE SET delimiter=excluded.delimiter,role=excluded.role,
-                    display_name=excluded.display_name,selectable=excluded.selectable",
-                params![Uuid::new_v4().to_string(), account.id, &name.name, &name.delimiter, role, display_name, selectable],
+                    display_name=excluded.display_name,selectable=excluded.selectable,draft_priority=excluded.draft_priority",
+                params![Uuid::new_v4().to_string(), account.id, &name.name, &name.delimiter,
+                    role.map(FolderRole::as_str), display_name, selectable, draft_priority],
             )?;
         }
-        let existing: Vec<String> = {
+        let existing: Vec<(String, String)> = {
             let mut statement = transaction.prepare(
-                "SELECT f.name FROM folders f WHERE f.account_id=?1 AND NOT EXISTS (
+                "SELECT f.id,f.name FROM folders f WHERE f.account_id=?1 AND NOT EXISTS (
                     SELECT 1 FROM pending_ops p WHERE p.account_id=f.account_id AND p.kind='move'
                     AND json_extract(p.payload_json,'$.to_id')=f.id
                     AND json_extract(p.payload_json,'$.ensure_target')=1)",
             )?;
-            let rows = statement.query_map([&account.id], |row| row.get(0))?;
+            let rows = statement.query_map([&account.id], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        for name in existing.iter().filter(|name| !current.contains(name.as_str())) {
-            transaction.execute("DELETE FROM folders WHERE account_id=?1 AND name=?2", params![account.id, name])?;
+        for (id, _) in existing.iter().filter(|(_, name)| !current.contains(name.as_str())) {
+            remove_catalog_folder(&transaction, &account.id, id)?;
         }
+        transaction.execute(
+            "INSERT INTO draft_mailboxes(account_id,folder_id) VALUES (?1,(
+                SELECT id FROM folders WHERE account_id=?1 AND draft_priority>0
+                ORDER BY draft_priority DESC,
+                    id IS NOT (SELECT folder_id FROM draft_mailboxes WHERE account_id=?1),name,id LIMIT 1
+             )) ON CONFLICT(account_id) DO UPDATE SET folder_id=excluded.folder_id",
+            [&account.id],
+        )?;
         transaction.commit()?;
         let folders = stored_folders(db, &account.id, false)?;
         Ok(folders
@@ -161,14 +226,18 @@ fn store_folders(
 pub(super) fn stored_folders(
     db: &Connection,
     account_id: &str,
-    inbox_only: bool,
+    frequent_only: bool,
 ) -> Result<Vec<RemoteFolder>> {
     let mut statement = db.prepare(
-        "SELECT id,name,uidvalidity,highest_modseq,last_uid,COALESCE(role='inbox',0)
-        FROM folders WHERE account_id=?1 AND selectable=1 AND (NOT ?2 OR role='inbox')
+        "WITH catalog AS (
+            SELECT f.*,role='drafts' OR EXISTS (SELECT 1 FROM drafts d
+                WHERE d.account_id=f.account_id AND d.remote_folder_id=f.id) AS tracks_drafts
+            FROM folders f WHERE f.account_id=?1 AND f.selectable=1
+        ) SELECT id,name,uidvalidity,highest_modseq,last_uid,COALESCE(role='inbox',0),COALESCE(tracks_drafts,0)
+        FROM catalog WHERE NOT ?2 OR role='inbox' OR tracks_drafts
         ORDER BY role IS NOT 'inbox',name",
     )?;
-    let rows = statement.query_map(params![account_id, inbox_only], |row| {
+    let rows = statement.query_map(params![account_id, frequent_only], |row| {
         Ok(RemoteFolder {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -176,6 +245,7 @@ pub(super) fn stored_folders(
             highest_modseq: row.get(3)?,
             last_uid: row.get(4)?,
             inbox: row.get(5)?,
+            drafts: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -589,14 +659,26 @@ fn apply_change(
         db.execute(
             "DELETE FROM messages WHERE account_id=?1 AND move_to IS NULL
              AND EXISTS (SELECT 1 FROM message_folders mf WHERE mf.message_id=messages.id AND mf.folder_id=?2)
-             AND NOT EXISTS (SELECT 1 FROM message_folders mf WHERE mf.message_id=messages.id AND mf.folder_id<>?2)",
+             AND NOT EXISTS (SELECT 1 FROM message_folders mf WHERE mf.message_id=messages.id AND mf.folder_id<>?2)
+             AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.account_id=messages.account_id
+                 AND (d.remote_cache_id=messages.id OR d.conflict_message_id=messages.id))",
             params![account_id, change.folder_id],
         )?;
-        db.execute(
-            "DELETE FROM folders WHERE id=?1 AND account_id=?2",
-            params![change.folder_id, account_id],
-        )?;
+        remove_catalog_folder(db, account_id, &change.folder_id)?;
     }
+    Ok(())
+}
+
+fn remove_catalog_folder(db: &Connection, account_id: &str, folder_id: &str) -> Result<()> {
+    // Record successful catalog evidence before the foreign key clears the old folder link.
+    db.execute(
+        "UPDATE drafts SET remote_folder_removed=1 WHERE account_id=?1 AND remote_folder_id=?2",
+        params![account_id, folder_id],
+    )?;
+    db.execute(
+        "DELETE FROM folders WHERE account_id=?1 AND id=?2",
+        params![account_id, folder_id],
+    )?;
     Ok(())
 }
 
@@ -763,6 +845,59 @@ mod tests {
             assert_eq!(destination, "Archive");
             Ok(())
         }).unwrap();
+    }
+
+    #[test]
+    fn draft_catalog_prefers_selectable_special_use_and_keeps_a_tied_binding() {
+        let (db, account) = setup();
+        let listed = |name: &str, attributes| ListedFolder {
+            name: name.into(),
+            delimiter: Some("/".into()),
+            attributes,
+        };
+        let primary = || {
+            db.with_connection(|db| {
+                Ok(db.query_row(
+                    "SELECT f.name FROM draft_mailboxes b JOIN folders f ON f.id=b.folder_id",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )?)
+            })
+            .unwrap()
+        };
+
+        assert!(db
+            .with_connection(|db| {
+                Ok(
+                    db.query_row("SELECT count(*)=0 FROM draft_mailboxes", [], |row| {
+                        row.get::<_, bool>(0)
+                    })?,
+                )
+            })
+            .unwrap());
+        store_folders(&db, &account, &[listed("Drafts", vec![])], false).unwrap();
+        assert_eq!(primary(), "Drafts");
+
+        for names in [
+            vec!["Z preferred"],
+            vec!["A preferred", "Z preferred"],
+            vec!["A preferred"],
+        ] {
+            let mut catalog = vec![
+                listed("Drafts", vec![]),
+                listed(
+                    "0 hidden",
+                    vec![NameAttribute::Drafts, NameAttribute::NoSelect],
+                ),
+            ];
+            catalog.extend(
+                names
+                    .iter()
+                    .map(|name| listed(name, vec![NameAttribute::Drafts])),
+            );
+            store_folders(&db, &account, &catalog, false).unwrap();
+            assert_eq!(primary(), *names.last().unwrap());
+        }
     }
 
     async fn perform(

@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { AttachmentCenter } from "./components/Attachments";
-import { Composer, DraftRows, Outbox, type ComposeRequest } from "./components/Composer";
+import { Composer, Outbox, type ComposeRequest } from "./components/Composer";
 import { Contacts } from "./components/Contacts";
 import { AccountDialog } from "./components/Accounts";
+import { Drafts } from "./components/Drafts";
 import { changeMail } from "./components/MailActions";
 import { MailboxPanes } from "./components/MessageList";
 import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
 import { WindowsTitleBar } from "./components/WindowsTitleBar";
 import { useAppLifecycle, useAppStore } from "./lib/app-state";
+import { draftItemKey, draftItemTarget, type DraftItem } from "./lib/drafts";
 import { command, native, onCoreEvent } from "./lib/ipc";
 import type { Draft } from "./lib/types";
 import { useWorkspace } from "./store";
@@ -74,8 +76,16 @@ function useMailEvents() {
           store.setFolders(folders);
           if (store.view === "outbox" && folders.outbox_count === 0) store.setView("inbox");
           if (store.view === "folder" && !folders.folders.some((folder) => folder.id === store.folderId)) store.setView("inbox");
+          const { account_id, folder_id } = store.draftScope ?? {};
+          if (account_id && folder_id && !folders.folders.some((folder) => folder.id === folder_id && folder.selectable && folder.role === "drafts")) {
+            store.setDraftView(account_id);
+          }
           store.invalidate();
-        }).catch((error: Error) => { if (!disposed && requested === version) useAppStore.getState().setError(error.message); });
+        }).catch((error: Error) => {
+          if (disposed || requested !== version) return;
+          useWorkspace.getState().invalidate();
+          useAppStore.getState().setError(error.message);
+        });
       }, 100);
     };
     void onCoreEvent((event) => {
@@ -100,8 +110,11 @@ export function App() {
   useAppLifecycle();
   useMailEvents();
   const { error, setError, preferences, updatePreferences, accounts, setAccountForm } = useAppStore();
-  const { view, folderId, folders, selectedMessageId, selection, clearSelection } = useWorkspace();
+  const { view, draftScope, selectedMessageId, selection, clearSelection, setView } = useWorkspace();
   const [composeRequest, setComposeRequest] = useState<ComposeRequest | null>(null);
+  const composeVersion = useRef(0);
+  const pendingDraftOpens = useRef(new Set<string>());
+  const [openingDrafts, setOpeningDrafts] = useState<ReadonlySet<string>>(() => new Set());
   const searchInput = useRef<HTMLInputElement>(null);
   const [sidebar, setSidebar] = useState<number | null>(null);
   const [list, setList] = useState<number | null>(null);
@@ -111,8 +124,11 @@ export function App() {
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
+  useEffect(() => {
+    if (draftScope?.account_id && !accounts.some(({ id }) => id === draftScope.account_id)) setView("drafts");
+  }, [accounts, draftScope, setView]);
   const uiStyle = preferences.ui_style;
-  const utilityView = view === "outbox" || view === "attachments" || view === "contacts";
+  const utilityView = view === "outbox" || view === "attachments" || view === "contacts" || view === "drafts";
   const sidebarMax = utilityView ? 340 : Math.max(MIN_SIDEBAR, Math.min(340, windowWidth - MIN_LIST - MIN_READER - 2));
   const sidebarWidth = Math.max(MIN_SIDEBAR, Math.min(sidebarMax, sidebar ?? preferences.sidebar_width));
   const listMax = Math.max(MIN_LIST, Math.min(600, windowWidth - sidebarWidth - MIN_READER - 2));
@@ -122,14 +138,34 @@ export function App() {
     const savedWidth = Math.round(width);
     if (settings[pane] !== savedWidth) void updatePreferences({ ...settings, [pane]: savedWidth }).catch(() => {});
   };
+  const showComposer = (request: ComposeRequest) => {
+    composeVersion.current += 1;
+    setComposeRequest(request);
+  };
   const compose = (request: ComposeRequest = { kind: "new" }) => {
-    if (accounts.length) setComposeRequest(request);
+    if (accounts.length) showComposer(request);
     else setAccountForm("new");
   };
-  const editing = (draft: Draft) => setComposeRequest({ draft });
-  const folder = folders.folders.find((entry) => entry.id === folderId);
-  const drafts = view === "drafts" || folder?.role === "drafts"
-    ? <DraftRows accountId={folder?.account_id} onEdit={editing} /> : undefined;
+  const editing = (draft: Draft) => showComposer({ draft });
+  const openDraft = async (item: DraftItem, isCurrent: () => boolean) => {
+    const key = draftItemKey(item);
+    const pending = pendingDraftOpens.current;
+    if (pending.has(key) || composeRequest || !isCurrent()) return;
+    const version = ++composeVersion.current;
+    pending.add(key);
+    setOpeningDrafts(new Set(pending));
+    try {
+      const draft = await command("open_draft_item", draftItemTarget(item));
+      if (isCurrent() && version === composeVersion.current && !document.querySelector('[role="dialog"]')) editing(draft);
+      else {
+        // Opening a server item can return a newly imported draft ID.
+        await command("finish_draft_edit", { id: draft.id }).catch((error: Error) => setError(error.message));
+      }
+    } finally {
+      pending.delete(key);
+      setOpeningDrafts(new Set(pending));
+    }
+  };
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
       if (event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
@@ -144,20 +180,21 @@ export function App() {
       }
       if (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable]")) return;
       if (event.key === "Escape" && selection.length) clearSelection();
-      if (event.key === "Delete" && (selection.length || selectedMessageId)) {
+      if (event.key === "Delete" && view !== "drafts" && (selection.length || selectedMessageId)) {
         event.preventDefault();
         void changeMail(selection.length ? selection.map(({ id }) => id) : [selectedMessageId!], { type: "delete" });
       }
     };
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
-  }, [selection, selectedMessageId, clearSelection, accounts, setAccountForm]);
+  }, [selection, selectedMessageId, clearSelection, accounts, setAccountForm, view]);
   const workspace = <div className="workspace">
     <Sidebar width={sidebarWidth} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
     {view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
-      <Contacts searchInput={searchInput} onCompose={(recipient) => compose({ kind: "new", recipient })} /> :
-      <MailboxPanes view={view} width={listWidth} searchInput={searchInput} extra={drafts} uiStyle={uiStyle} onReply={(kind, message) => compose({ kind, message })}
+      <Contacts searchInput={searchInput} onCompose={(recipient) => compose({ kind: "new", recipient })} /> : view === "drafts" ?
+      draftScope && <Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} /> :
+      <MailboxPanes view={view} width={listWidth} searchInput={searchInput} uiStyle={uiStyle} onReply={(kind, message) => compose({ kind, message })}
         divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} />}
     <Settings />
     <AccountDialog />

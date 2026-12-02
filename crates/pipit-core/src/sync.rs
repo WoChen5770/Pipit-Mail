@@ -2,6 +2,7 @@ mod envelope;
 mod folder_management;
 mod mutations;
 
+pub(crate) use folder_management::ensure_drafts_mailbox;
 pub use folder_management::FolderAction;
 pub use mutations::Mutation;
 pub(crate) use mutations::{enqueue as enqueue_mutation, expunge as expunge_uid};
@@ -90,6 +91,7 @@ pub struct MailSync {
     pub database: Arc<Database>,
     pub blobs: BlobStore,
     pub accounts: Arc<Accounts>,
+    pub(crate) compose_assets_gate: std::sync::Mutex<()>,
     emit: Box<dyn Fn(CoreEvent) + Send + Sync>,
     workers: Mutex<HashMap<String, Worker>>,
     contact_worker: Mutex<Option<JoinHandle<()>>>,
@@ -111,6 +113,7 @@ impl MailSync {
             database,
             blobs,
             accounts,
+            compose_assets_gate: std::sync::Mutex::new(()),
             emit: Box::new(emit),
             workers: Mutex::new(HashMap::new()),
             contact_worker: Mutex::new(None),
@@ -221,7 +224,7 @@ impl MailSync {
         }
     }
 
-    async fn folder_lock(&self, account_id: &str) -> Arc<RwLock<()>> {
+    pub(crate) async fn folder_lock(&self, account_id: &str) -> Arc<RwLock<()>> {
         self.folder_locks
             .lock()
             .await
@@ -317,10 +320,10 @@ impl MailSync {
                     folder_management::stored_folders(db, &account.id, true)
                 })?
             };
+            let mut draft_mailboxes = Vec::new();
             for folder in &folders {
-                envelope::synchronize_folder(
-                    &self.database,
-                    &self.accounts,
+                if let Some(mailbox) = envelope::synchronize_folder(
+                    self,
                     account,
                     &mut connection,
                     folder,
@@ -331,13 +334,19 @@ impl MailSync {
                         }
                     },
                 )
-                .await?;
+                .await?
+                {
+                    draft_mailboxes.push(mailbox);
+                }
             }
+            envelope::reconcile_drafts(self, &account.id, &draft_mailboxes).await?;
             self.database.with_connection(|db| {
                 db.execute(
                     "DELETE FROM messages WHERE account_id=?1 AND move_to IS NULL
                     AND NOT EXISTS (SELECT 1 FROM message_folders WHERE message_id=messages.id)
-                    AND NOT EXISTS (SELECT 1 FROM pending_ops WHERE message_id=messages.id)",
+                    AND NOT EXISTS (SELECT 1 FROM pending_ops WHERE message_id=messages.id)
+                    AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.account_id=messages.account_id
+                        AND (d.remote_cache_id=messages.id OR d.conflict_message_id=messages.id))",
                     [&account.id],
                 )?;
                 Ok(())

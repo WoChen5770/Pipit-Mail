@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { DraftMailbox, DraftScope } from "./lib/drafts";
 import type { ContactDirectoryFilters, CoreEvent, CorrespondenceDirection, CorrespondenceScope, Folder, FolderList, MailFilter, MailView, SelectableMessage } from "./lib/types";
 
 export type View = MailView | "outbox" | "attachments" | "contacts" | "correspondence";
@@ -20,6 +21,8 @@ export function folderLabel(folder: Folder, fallback = folder.name) {
 type WorkspaceState = {
   view: View;
   folderId: string | null;
+  draftScope: DraftScope | null;
+  draftMailboxes: DraftMailbox[] | null;
   selectedMessageId: string | null;
   selectedContactId: string | null;
   selection: SelectableMessage[];
@@ -32,6 +35,8 @@ type WorkspaceState = {
   contactDirectory: ContactDirectoryFilters;
   correspondence: CorrespondenceScope | null;
   setView: (view: Exclude<View, "correspondence">, folderId?: string) => void;
+  setDraftView: (accountId: string) => void;
+  setDraftMailboxes: (mailboxes: DraftMailbox[]) => void;
   selectMessage: (id: string | null) => void;
   openMessage: (id: string) => void;
   openContact: (id: string) => void;
@@ -50,11 +55,13 @@ type WorkspaceState = {
   invalidateContacts: () => void;
 };
 
-const emptyMailView = { folderId: null, selectedMessageId: null, selectedContactId: null, search: "", filter: "all" } as const;
+const emptyMailView = { folderId: null, draftScope: null, selectedMessageId: null, selectedContactId: null, search: "", filter: "all" } as const;
 
 export const useWorkspace = create<WorkspaceState>((set) => ({
   view: "inbox",
   folderId: null,
+  draftScope: null,
+  draftMailboxes: null,
   selectedMessageId: null,
   selectedContactId: null,
   selection: [],
@@ -66,7 +73,25 @@ export const useWorkspace = create<WorkspaceState>((set) => ({
   contactRevision: 0,
   contactDirectory: { query: "", sort: "recent", order: "desc" },
   correspondence: null,
-  setView: (view, folderId) => set({ ...emptyMailView, view, folderId: folderId ?? null, selection: [], correspondence: null }),
+  setView: (view, folderId) => set(({ folders, draftMailboxes }) => {
+    if (view === "drafts") return { ...emptyMailView, view, draftScope: {}, selection: [], correspondence: null };
+    if (view === "folder" && folderId) {
+      const folder = folders.folders.find((entry) => entry.id === folderId);
+      if (folder?.selectable) {
+        const primary = draftMailboxes?.some((mailbox) => mailbox.account_id === folder.account_id && mailbox.folder_id === folderId);
+        if (primary || folder.role === "drafts") {
+          return { ...emptyMailView, view: "drafts", draftScope: { account_id: folder.account_id, folder_id: primary ? undefined : folderId }, selection: [], correspondence: null };
+        }
+      }
+    }
+    return { ...emptyMailView, view, folderId: folderId ?? null, selection: [], correspondence: null };
+  }),
+  setDraftView: (accountId) => set({ ...emptyMailView, view: "drafts", draftScope: { account_id: accountId }, selection: [], correspondence: null }),
+  setDraftMailboxes: (draftMailboxes) => set(({ draftScope }) => {
+    const becamePrimary = draftScope?.folder_id && draftMailboxes.some((mailbox) =>
+      mailbox.account_id === draftScope.account_id && mailbox.folder_id === draftScope.folder_id);
+    return { draftMailboxes, draftScope: becamePrimary ? { account_id: draftScope.account_id } : draftScope };
+  }),
   selectMessage: (selectedMessageId) => set({ selectedMessageId }),
   openMessage: (selectedMessageId) => set({ ...emptyMailView, view: "inbox", selectedMessageId, selection: [], correspondence: null }),
   openContact: (selectedContactId) => set({ ...emptyMailView, view: "contacts", selectedContactId, selection: [], correspondence: null }),

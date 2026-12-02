@@ -1,6 +1,6 @@
 use crate::{mail_commands::safe_filename, AppState};
 use pipit_core::{
-    compose::{ComposeAsset, Draft, Outgoing},
+    compose::{ComposeAsset, ComposeFile, Draft, Outgoing, MAX_COMPOSE_ATTACHMENT_BYTES},
     error::IpcError,
     signatures::{self, AccountSignature},
     CoreError,
@@ -53,7 +53,7 @@ pub async fn save_draft(
     draft: Draft,
     immediate: bool,
 ) -> Result<(), IpcError> {
-    state.mail.save_draft(&draft, immediate)?;
+    state.mail.save_open_draft(&draft, immediate)?;
     if immediate {
         state.mail.wake(Some(&draft.account_id)).await;
     }
@@ -63,6 +63,11 @@ pub async fn save_draft(
 #[tauri::command]
 pub fn delete_draft(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
     Ok(state.mail.delete_draft(&id)?)
+}
+
+#[tauri::command]
+pub fn finish_draft_edit(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
+    Ok(state.mail.finish_draft_edit(&id)?)
 }
 
 #[tauri::command]
@@ -80,6 +85,7 @@ pub async fn select_compose_assets(
     compose_id: String,
     account_id: String,
     inline: bool,
+    asset_ids: Vec<String>,
 ) -> Result<Vec<ComposeAsset>, IpcError> {
     let dialog = app.dialog().file();
     let choices = if inline {
@@ -93,30 +99,41 @@ pub async fn select_compose_assets(
     } else {
         dialog.blocking_pick_files()
     };
-    let mut assets = Vec::new();
+    let mut files = Vec::new();
+    let mut remaining = MAX_COMPOSE_ATTACHMENT_BYTES;
     for choice in choices.unwrap_or_default() {
         let path = choice
             .into_path()
             .map_err(|_| CoreError::InvalidInput("请选择本地文件".into()))?;
         let mut bytes = Vec::new();
         File::open(&path)
-            .and_then(|file| file.take(25 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+            .and_then(|file| file.take(remaining + 1).read_to_end(&mut bytes))
             .map_err(CoreError::from)?;
+        remaining = remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or_else(|| CoreError::InvalidInput("附件合计大小上限为 25 MB".into()))?;
         let name = safe_filename(
             &path.file_name().unwrap_or_default().to_string_lossy(),
             "attachment",
         );
         let mime = infer::get(&bytes).map_or("application/octet-stream", |data| data.mime_type());
-        assets.push(state.mail.import_compose_asset(
-            &compose_id,
-            &account_id,
-            &name,
-            mime,
-            inline,
-            &bytes,
-        )?);
+        files.push((name, mime, bytes));
     }
-    Ok(assets)
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let files: Vec<_> = files
+        .iter()
+        .map(|(filename, mime_type, bytes)| ComposeFile {
+            filename,
+            mime_type,
+            inline,
+            bytes,
+        })
+        .collect();
+    Ok(state
+        .mail
+        .import_compose_assets(&compose_id, &account_id, &asset_ids, &files)?)
 }
 
 #[tauri::command]

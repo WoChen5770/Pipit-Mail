@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailAddress {
     pub name: String,
     pub address: String,
@@ -164,14 +164,44 @@ pub struct SidebarTotals {
 pub(crate) const SUMMARY: &str =
     "m.id,m.account_id,m.subject,m.sender_name,m.sender_address,m.date,
     m.preview,m.is_read,m.is_starred,m.has_attachments";
-const VISIBLE: &str = "m.is_deleted=0 AND (m.move_to IS NOT NULL OR EXISTS (
+pub(crate) const VISIBLE: &str = "m.is_deleted=0 AND (m.move_to IS NOT NULL OR EXISTS (
     SELECT 1 FROM message_folders mf WHERE mf.message_id=m.id))";
 pub(crate) const EFFECTIVE_FOLDER: &str =
     "(m.move_to=f.id OR EXISTS (SELECT 1 FROM message_folders mf
     WHERE mf.message_id=m.id AND mf.folder_id=f.id AND mf.folder_id IS NOT m.move_from))";
-pub(crate) const NOT_MIRRORED_DRAFT: &str =
-    "NOT (COALESCE(m.message_id_header,'') LIKE '%@draft.pipit.local'
-    AND EXISTS (SELECT 1 FROM drafts WHERE id=substr(m.message_id_header,1,36)))";
+pub(crate) const NOT_MIRRORED_DRAFT: &str = "
+    NOT EXISTS (
+        SELECT 1 FROM draft_mirrors dm
+        WHERE dm.account_id=m.account_id AND dm.message_id=lower(trim(m.message_id_header,'<> '))
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM drafts d
+        WHERE d.account_id=m.account_id AND d.remote_cache_id=m.id
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM drafts d WHERE d.account_id=m.account_id AND (
+            d.conflict_message_id=m.id
+            OR (m.provider_message_id IS NOT NULL AND d.remote_provider_id=m.provider_message_id)
+        )
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM drafts d
+        WHERE d.account_id=m.account_id AND d.id=substr(m.message_id_header,1,36)
+            AND (m.message_id_header=d.id || '@draft.pipit.local'
+                 OR m.message_id_header GLOB d.id || '-[0-9]*@draft.pipit.local')
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM message_folders mf JOIN drafts d
+            ON d.account_id=m.account_id AND d.remote_folder_id=mf.folder_id
+            AND d.remote_uidvalidity=mf.uidvalidity AND d.remote_uid=mf.uid
+        WHERE mf.message_id=m.id
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM message_folders mf JOIN draft_cleanup dc
+            ON dc.account_id=m.account_id AND dc.folder_id=mf.folder_id
+            AND dc.uidvalidity=mf.uidvalidity AND dc.uid=mf.uid
+        WHERE mf.message_id=m.id
+    )";
 
 const DIALOGUE_PREFIX: &str = "dialogue:";
 
@@ -416,14 +446,10 @@ pub fn sidebar_totals(database: &Database) -> Result<SidebarTotals> {
                 WHERE mf.folder_id IS NOT m.move_from
                 UNION
                 SELECT move_to, id, account_id FROM visible WHERE move_to IS NOT NULL
-            ), local_drafts AS (
-                SELECT account_id, count(*) AS total FROM drafts GROUP BY account_id
             )
             SELECT f.id, f.account_id, count(p.message_id)
-                + CASE WHEN f.role='drafts' THEN COALESCE(d.total,0) ELSE 0 END
             FROM folders f
             LEFT JOIN placements p ON p.folder_id=f.id AND p.account_id=f.account_id
-            LEFT JOIN local_drafts d ON d.account_id=f.account_id
             GROUP BY f.id
             UNION ALL
             SELECT NULL, f.account_id, count(DISTINCT p.message_id)
@@ -445,6 +471,11 @@ pub fn sidebar_totals(database: &Database) -> Result<SidebarTotals> {
             } else {
                 totals.inbox += count;
                 totals.account_inboxes.insert(account_id, count);
+            }
+        }
+        for mailbox in crate::compose::drafts_view::draft_mailboxes_in(db, true)? {
+            if let Some(folder_id) = mailbox.folder_id {
+                totals.folders.insert(folder_id, mailbox.total);
             }
         }
         Ok(totals)
@@ -736,7 +767,8 @@ pub fn selectable_search_messages(
     database.with_connection(|db| {
         let mut statement = db.prepare_cached(&format!(
             "SELECT m.id,m.account_id,m.is_read,m.is_starred
-             FROM messages m WHERE m.id IN (SELECT value FROM json_each(?1)) AND {VISIBLE}"
+             FROM messages m WHERE m.id IN (SELECT value FROM json_each(?1))
+             AND {VISIBLE} AND {NOT_MIRRORED_DRAFT}"
         ))?;
         let rows = statement.query_map([ids], |row| {
             Ok(SelectableMessage {
@@ -826,7 +858,7 @@ pub fn inbox_counts(database: &Database, folder_id: Option<&str>) -> Result<Inbo
 pub fn summaries(database: &Database, ids: &[String]) -> Result<Vec<MessageSummary>> {
     database.with_connection(|db| {
         let mut statement = db.prepare(&format!(
-            "SELECT {SUMMARY} FROM messages m WHERE m.id=?1 AND {VISIBLE}"
+            "SELECT {SUMMARY} FROM messages m WHERE m.id=?1 AND {VISIBLE} AND {NOT_MIRRORED_DRAFT}"
         ))?;
         let mut messages = Vec::with_capacity(ids.len());
         for id in ids.iter().take(250) {

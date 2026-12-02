@@ -1,49 +1,85 @@
 use super::{
-    decode_json, outgoing_message_id, parse_address, read_draft, retire_remote_draft,
+    decode_json, outgoing_message_id, parse_address, read_draft, remove_draft, safe_message_id,
     validate_sender, Draft, SELECT_DRAFT,
 };
 use crate::{
     accounts::{Account, AuthState},
-    protocol::{imap_request, smtp_error, smtp_transport, ImapConnection, NETWORK_TIMEOUT},
+    mailbox::update_unread,
+    protocol::{
+        imap_request, smtp_error, smtp_transport, uid_set, ImapConnection, NETWORK_TIMEOUT,
+    },
     provider::AuthType,
-    sync::{expunge_uid, MailSync},
+    sync::{ensure_drafts_mailbox, expunge_uid, MailSync},
     CoreError, Result,
 };
+use async_imap::error::{Error as ImapError, ParseError};
+use imap_proto::{AttributeValue, MessageSection, Response, SectionPath, Status};
 use lettre::{address::Envelope, AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
-use rusqlite::{params, OptionalExtension};
+use mail_parser::MessageParser;
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 use uuid::Uuid;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) fn retire_mirror_writes(db: &Connection, id: &str) -> Result<()> {
+    db.execute(
+        "UPDATE draft_mirrors SET retired=1,attempts=0,next_attempt_at=0
+         WHERE draft_id=?1 AND retired=0",
+        [id],
+    )?;
+    Ok(())
+}
+
+impl MailSync {
+    /// The caller holds the compose asset lock and has revalidated the observed base.
+    pub(crate) fn remove_observed_draft(db: &Connection, id: &str) -> Result<()> {
+        remove_draft(db, id)?;
+        db.execute("DELETE FROM compose_assets WHERE compose_id=?1", [id])?;
+        Ok(())
+    }
+}
+
+const WRITES_DUE: &str = "account_id=?1 AND revision<>synced_revision AND conflict_kind IS NULL
+    AND (sync_now=1 OR last_synced_at<=unixepoch()-20)
+    AND (sync_retry_revision IS NOT revision OR sync_retry_at<=unixepoch())
+    AND EXISTS (SELECT 1 FROM draft_mailboxes b WHERE b.account_id=drafts.account_id)";
+
+#[derive(Default)]
+struct DraftEffects {
+    changed: bool,
+    refresh: bool,
+}
+
+enum DraftWrite {
+    Unchanged,
+    Linked,
+    Refresh,
+}
+
 pub(crate) async fn sync_drafts_in_background(sync: &MailSync, account: &Account) {
+    let folder_lock = sync.folder_lock(&account.id).await;
     let mut delay = 3;
     loop {
         tokio::time::sleep(Duration::from_secs(delay)).await;
-        let pending = sync
-            .database
-            .with_connection(|db| {
-                Ok(db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM drafts WHERE account_id=?1
-                AND revision<>synced_revision AND (sync_now=1 OR last_synced_at<=unixepoch()-20))
-                OR EXISTS(SELECT 1 FROM draft_cleanup WHERE account_id=?1)",
-                    [&account.id],
-                    |row| row.get::<_, bool>(0),
-                )?)
-            })
-            .unwrap_or(false);
-        if !pending {
-            delay = 3;
-            continue;
+        let mut effects = DraftEffects::default();
+        let mut connection = None;
+        let result = {
+            // Serialize catalog, envelope observations and writes within this account.
+            let _guard = folder_lock.write().await;
+            run_draft_work(sync, account, &mut connection, &mut effects).await
+        };
+        if effects.changed {
+            sync.changed(&account.id);
         }
-        let result = async {
-            let mut connection = sync.accounts.imap(account).await?;
-            sync_drafts(sync, account, &mut connection).await?;
+        if effects.refresh {
+            sync.wake(Some(&account.id)).await;
+        }
+        if let Some(mut connection) = connection {
             let _ = imap_request(connection.session.logout()).await;
-            Ok::<(), CoreError>(())
         }
-        .await;
         delay = if result.is_ok() {
             3
         } else {
@@ -52,63 +88,128 @@ pub(crate) async fn sync_drafts_in_background(sync: &MailSync, account: &Account
     }
 }
 
-async fn sync_drafts(
+async fn draft_connection<'a>(
     sync: &MailSync,
     account: &Account,
-    connection: &mut ImapConnection,
+    connection: &'a mut Option<ImapConnection>,
+) -> Result<&'a mut ImapConnection> {
+    if connection.is_none() {
+        *connection = Some(sync.accounts.imap(account).await?);
+    }
+    Ok(connection.as_mut().expect("IMAP session was opened"))
+}
+
+async fn run_draft_work(
+    sync: &MailSync,
+    account: &Account,
+    connection: &mut Option<ImapConnection>,
+    effects: &mut DraftEffects,
 ) -> Result<()> {
-    let pending = sync.database.with_connection(|db| {
-        let mut statement = db.prepare(
-            "SELECT id,revision FROM drafts WHERE account_id=?1 AND revision<>synced_revision
-            AND (sync_now=1 OR last_synced_at<=unixepoch()-20)
-            ORDER BY updated_at LIMIT 12",
+    let writes = sync.database.with_connection(|db| {
+        // An autosave can supersede a write whose acknowledgement was lost. Keep the linked
+        // base until a replacement commits, but retire abandoned attempts independently.
+        db.execute(
+            "UPDATE draft_mirrors AS dm SET retired=1,attempts=0,next_attempt_at=0
+             WHERE account_id=?1 AND retired=0 AND NOT EXISTS (
+                 SELECT 1 FROM drafts d WHERE d.id=dm.draft_id AND d.account_id=dm.account_id
+                 AND ((d.remote_message_id=dm.message_id AND d.remote_folder_id=dm.folder_id)
+                     OR (d.revision=dm.revision AND d.revision<>d.synced_revision AND EXISTS (
+                         SELECT 1 FROM draft_mailboxes b
+                         WHERE b.account_id=dm.account_id AND b.folder_id=dm.folder_id))))",
+            [&account.id],
         )?;
+        let mut statement = db.prepare_cached(&format!(
+            "SELECT id,revision FROM drafts WHERE {WRITES_DUE} ORDER BY updated_at,id LIMIT 12"
+        ))?;
         let rows = statement.query_map([&account.id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         })?;
-        let mut drafts = Vec::new();
-        for row in rows {
-            let (id, revision) = row?;
-            let draft = db.query_row(&format!("{SELECT_DRAFT} WHERE id=?1"), [&id], read_draft)?;
-            drafts.push((draft, revision));
-        }
-        Ok(drafts)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     })?;
-    if !pending.is_empty() {
-        let (folder_id, name) =
-            ensure_folder(sync, connection, account, "drafts", "Drafts").await?;
-        for (draft, revision) in pending {
-            let message_id = format!("{}-{revision}@draft.pipit.local", draft.id);
-            let raw = match sync.build_message(account, &draft, &message_id, true) {
-                Ok(message) => message.formatted(),
-                Err(_) => continue,
-            };
-            let (validity, uid) =
-                append_once(connection, &name, &message_id, "(\\Draft \\Seen)", &raw).await?;
-            sync.database.with_connection(|db| {
-                let transaction = db.transaction()?;
-                let current: Option<(String, i64)> = transaction.query_row("SELECT account_id,revision FROM drafts WHERE id=?1", [&draft.id],
-                    |row| Ok((row.get(0)?,row.get(1)?))).optional()?;
-                if let Some((_, current_revision)) = current.filter(|(id,_)| id == &account.id) {
-                    retire_remote_draft(&transaction, &draft.id)?;
-                    transaction.execute("UPDATE drafts SET remote_uid=?2,remote_folder_id=?3,remote_uidvalidity=?4,
-                        synced_revision=?5,last_synced_at=unixepoch(),sync_now=CASE WHEN revision=?5 THEN 0 ELSE sync_now END
-                        WHERE id=?1", params![draft.id,uid,folder_id,validity,revision])?;
-                    if current_revision == revision {
-                        transaction.execute("DELETE FROM draft_cleanup WHERE folder_id=?1 AND uidvalidity=?2 AND uid=?3", params![folder_id,validity,uid])?;
+    if !writes.is_empty() {
+        let session = draft_connection(sync, account, connection).await?;
+        match ensure_drafts_mailbox(&sync.database, account, session).await {
+            Ok(Some((folder_id, name))) => {
+                for (id, revision) in &writes {
+                    let session = draft_connection(sync, account, connection).await?;
+                    match write_draft(sync, account, session, id, *revision, &folder_id, &name)
+                        .await
+                    {
+                        Ok(DraftWrite::Unchanged) => {}
+                        Ok(DraftWrite::Linked) => {
+                            effects.changed = true;
+                            effects.refresh = true;
+                        }
+                        Ok(DraftWrite::Refresh) => {
+                            effects.refresh = true;
+                            let error =
+                                CoreError::Network("服务器草稿位置已变化，正在核对远端版本".into());
+                            record_write_error(sync, account, id, *revision, &error, effects)?;
+                        }
+                        Err(error) => {
+                            record_write_error(sync, account, id, *revision, &error, effects)?;
+                            if matches!(error, CoreError::Network(_)) {
+                                // A timeout can leave a command in progress on this stream.
+                                *connection = None;
+                            }
+                        }
                     }
-                } else {
-                    transaction.execute("INSERT OR IGNORE INTO draft_cleanup(account_id,folder_id,uidvalidity,uid) VALUES (?1,?2,?3,?4)", params![account.id,folder_id,validity,uid])?;
                 }
-                transaction.commit()?;
-                Ok(())
-            })?;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                *connection = None;
+                for (id, revision) in &writes {
+                    record_write_error(sync, account, id, *revision, &error, effects)?;
+                }
+            }
         }
     }
-    let cleanup = sync.database.with_connection(|db| {
-        let mut statement = db.prepare(
+
+    let retired = sync.database.with_connection(|db| {
+        let mut statement = db.prepare_cached(
+            "SELECT dm.message_id,dm.folder_id,f.name FROM draft_mirrors dm
+             LEFT JOIN folders f ON f.id=dm.folder_id AND f.account_id=dm.account_id
+             WHERE dm.account_id=?1 AND dm.retired=1 AND dm.cleanup_done=0 AND dm.next_attempt_at<=unixepoch()
+             ORDER BY dm.next_attempt_at,dm.rowid LIMIT 12",
+        )?;
+        let rows = statement.query_map([&account.id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
+    for (message_id, folder_id, name) in retired {
+        let result = if let Some(name) = name {
+            let session = draft_connection(sync, account, connection).await?;
+            clean_retired_mirror(sync, account, session, &message_id, &folder_id, &name).await
+        } else {
+            // A successful catalog removed the mailbox. Keep the suppression identity.
+            Ok(())
+        };
+        sync.database.with_connection(|db| {
+            if result.is_ok() {
+                db.execute("UPDATE draft_mirrors SET cleanup_done=1 WHERE message_id=?1 AND retired=1", [&message_id])?;
+            } else {
+                db.execute(
+                    "UPDATE draft_mirrors SET next_attempt_at=unixepoch()+min(600,20 << min(attempts,5)),
+                        attempts=attempts+1 WHERE message_id=?1 AND retired=1",
+                    [&message_id],
+                )?;
+            }
+            Ok(())
+        })?;
+        effects.changed |= result.is_ok();
+        if matches!(result, Err(CoreError::Network(_))) {
+            *connection = None;
+        }
+    }
+
+    let locations = sync.database.with_connection(|db| {
+        let mut statement = db.prepare_cached(
             "SELECT c.folder_id,f.name,c.uidvalidity,c.uid FROM draft_cleanup c
-            JOIN folders f ON f.id=c.folder_id WHERE c.account_id=?1 ORDER BY c.rowid LIMIT 20",
+             JOIN folders f ON f.id=c.folder_id AND f.account_id=c.account_id
+             WHERE c.account_id=?1 AND c.next_attempt_at<=unixepoch()
+             ORDER BY c.next_attempt_at,c.rowid LIMIT 20",
         )?;
         let rows = statement.query_map([&account.id], |row| {
             Ok((
@@ -120,20 +221,518 @@ async fn sync_drafts(
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     })?;
-    for (id, name, validity, uid) in cleanup {
-        let folder = imap_request(connection.session.select(&name)).await?;
-        if folder.uid_validity == Some(validity) {
-            expunge_uid(connection, uid).await?;
+    for (folder_id, name, validity, uid) in locations {
+        let session = draft_connection(sync, account, connection).await?;
+        let result =
+            clean_draft_location(sync, account, session, &folder_id, &name, validity, uid).await;
+        if result.is_err() {
+            sync.database.with_connection(|db| {
+                db.execute(
+                    "UPDATE draft_cleanup SET next_attempt_at=unixepoch()+min(600,20 << min(attempts,5)),
+                        attempts=attempts+1 WHERE account_id=?1 AND folder_id=?2 AND uidvalidity=?3 AND uid=?4",
+                    params![account.id, folder_id, validity, uid],
+                )?;
+                Ok(())
+            })?;
         }
-        sync.database.with_connection(|db| {
-            db.execute(
-                "DELETE FROM draft_cleanup WHERE folder_id=?1 AND uidvalidity=?2 AND uid=?3",
-                params![id, validity, uid],
-            )?;
-            Ok(())
-        })?;
+        effects.changed |= result.is_ok();
+        if matches!(result, Err(CoreError::Network(_))) {
+            *connection = None;
+        }
     }
     Ok(())
+}
+
+fn record_write_error(
+    sync: &MailSync,
+    account: &Account,
+    id: &str,
+    revision: i64,
+    error: &CoreError,
+    effects: &mut DraftEffects,
+) -> Result<()> {
+    let delay = match error {
+        CoreError::InvalidInput(_) | CoreError::NotFound(_) | CoreError::Io(_) => 60,
+        _ => 15,
+    };
+    effects.changed |= sync.database.with_connection(|db| {
+        Ok(db.execute(
+            "UPDATE drafts SET sync_error=?4,
+                sync_retry_at=unixepoch()+min(600,?5 << min(
+                    CASE WHEN sync_retry_revision=?3 THEN sync_attempts ELSE 0 END,5)),
+                sync_attempts=CASE WHEN sync_retry_revision=?3 THEN sync_attempts+1 ELSE 1 END,
+                sync_retry_revision=?3
+             WHERE id=?1 AND account_id=?2 AND revision=?3 AND revision<>synced_revision AND conflict_kind IS NULL",
+            params![id, account.id, revision, error.to_string(), delay],
+        )? != 0)
+    })?;
+    Ok(())
+}
+
+#[derive(PartialEq, Eq)]
+struct DraftBase {
+    folder_id: Option<String>,
+    validity: Option<u32>,
+    uid: Option<u32>,
+}
+
+impl DraftBase {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            folder_id: row.get(0)?,
+            validity: row.get(1)?,
+            uid: row.get(2)?,
+        })
+    }
+}
+
+struct MirrorWrite<'a> {
+    message_id: String,
+    base: DraftBase,
+    id: &'a str,
+    account_id: &'a str,
+    folder_id: &'a str,
+    revision: i64,
+}
+
+fn reserve_write<'a>(
+    db: &Connection,
+    id: &'a str,
+    account_id: &'a str,
+    folder_id: &'a str,
+    revision: i64,
+) -> Result<Option<MirrorWrite<'a>>> {
+    let base = db.query_row(
+        "SELECT remote_folder_id,remote_uidvalidity,remote_uid FROM drafts
+         WHERE id=?1 AND account_id=?2 AND revision=?3 AND revision<>synced_revision AND conflict_kind IS NULL",
+        params![id, account_id, revision],
+        DraftBase::read,
+    ).optional()?;
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    let existing = db.query_row(
+        "SELECT message_id FROM draft_mirrors WHERE draft_id=?1 AND account_id=?2 AND folder_id=?3
+         AND revision=?4 AND retired=0 AND uid IS NULL ORDER BY rowid LIMIT 1",
+        params![id, account_id, folder_id, revision],
+        |row| row.get::<_, String>(0),
+    ).optional()?;
+    let message_id = if let Some(existing) = existing {
+        existing
+    } else {
+        // A draft can return from the outbox with the same local revision.
+        let message_id = format!("{}@draft.pipit.local", Uuid::new_v4());
+        db.execute(
+            "INSERT INTO draft_mirrors(message_id,draft_id,account_id,folder_id,revision) VALUES (?1,?2,?3,?4,?5)",
+            params![message_id, id, account_id, folder_id, revision],
+        )?;
+        message_id
+    };
+    Ok(Some(MirrorWrite {
+        message_id,
+        base,
+        id,
+        account_id,
+        folder_id,
+        revision,
+    }))
+}
+
+fn write_is_current(db: &Connection, write: &MirrorWrite<'_>) -> Result<bool> {
+    let base = db.query_row(
+        "SELECT d.remote_folder_id,d.remote_uidvalidity,d.remote_uid FROM draft_mirrors dm
+         JOIN drafts d ON d.id=dm.draft_id AND d.account_id=dm.account_id AND d.revision=dm.revision
+         WHERE dm.message_id=?1 AND dm.retired=0 AND d.revision<>d.synced_revision AND d.conflict_kind IS NULL",
+        [&write.message_id],
+        DraftBase::read,
+    ).optional()?;
+    Ok(base.as_ref() == Some(&write.base))
+}
+
+async fn write_draft(
+    sync: &MailSync,
+    account: &Account,
+    connection: &mut ImapConnection,
+    id: &str,
+    revision: i64,
+    folder_id: &str,
+    name: &str,
+) -> Result<DraftWrite> {
+    let Some(write) = sync
+        .database
+        .with_connection(|db| reserve_write(db, id, &account.id, folder_id, revision))?
+    else {
+        return Ok(DraftWrite::Unchanged);
+    };
+
+    if let Some(uid) = write.base.uid {
+        let base_name = sync.database.with_connection(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT name FROM folders WHERE account_id=?1 AND id=?2 AND selectable=1",
+                    params![account.id, write.base.folder_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?)
+        })?;
+        let confirmed = if let Some(base_name) = base_name {
+            let validity = select_draft_folder(connection, &base_name).await?;
+            Some(validity) == write.base.validity && uid_exists(connection, uid).await?
+        } else {
+            false
+        };
+        if !confirmed {
+            // The envelope worker reads the full mailbox before classifying a change.
+            return Ok(DraftWrite::Refresh);
+        }
+    }
+
+    let mut validity = select_draft_folder(connection, name).await?;
+    let mut matches = find_mirror(connection, &write.message_id).await?;
+    if matches.is_empty() {
+        let raw = {
+            let _assets = sync.lock_compose_assets()?;
+            let draft = sync.database.with_connection(|db| {
+                if !write_is_current(db, &write)? {
+                    return Ok(None);
+                }
+                Ok(db
+                    .query_row(&format!("{SELECT_DRAFT} WHERE id=?1"), [id], read_draft)
+                    .optional()?)
+            })?;
+            let Some(draft) = draft else {
+                return Ok(DraftWrite::Unchanged);
+            };
+            let assets = sync.compose_assets(id)?;
+            sync.build_message_with_assets(account, &draft, &write.message_id, true, &assets)?
+                .formatted()
+        };
+        let content_sha256 = Sha256::digest(&raw);
+        let current = sync.database.with_connection(|db| {
+            if !write_is_current(db, &write)? {
+                return Ok(false);
+            }
+            db.execute(
+                "UPDATE draft_mirrors SET content_sha256=?2 WHERE message_id=?1",
+                params![write.message_id, content_sha256.as_slice()],
+            )?;
+            Ok(true)
+        })?;
+        if !current {
+            return Ok(DraftWrite::Unchanged);
+        }
+        imap_request(
+            connection
+                .session
+                .append(name, Some("(\\Draft \\Seen)"), None, &raw),
+        )
+        .await?;
+        validity = select_draft_folder(connection, name).await?;
+        matches = find_mirror(connection, &write.message_id).await?;
+    }
+    if matches.is_empty() {
+        return Err(CoreError::Network(
+            "服务器尚未确认草稿副本，稍后重试".into(),
+        ));
+    }
+    sync.database.with_connection(|db| {
+        let tx = db.transaction()?;
+        let linked = commit_mirror(&tx, &write, validity, &matches)?;
+        tx.commit()?;
+        Ok(if linked {
+            DraftWrite::Linked
+        } else {
+            DraftWrite::Unchanged
+        })
+    })
+}
+
+fn commit_mirror(
+    db: &Connection,
+    write: &MirrorWrite<'_>,
+    validity: u32,
+    matches: &[MirrorMatch],
+) -> Result<bool> {
+    let MirrorWrite {
+        id,
+        account_id,
+        folder_id,
+        revision,
+        ..
+    } = write;
+    let newest = matches.last().expect("validated mirror matches");
+    let current = write_is_current(db, write)?;
+    db.execute(
+        "UPDATE draft_mirrors SET uidvalidity=?2,uid=?3,
+            retired=CASE WHEN ?4 THEN retired ELSE 1 END,cleanup_done=0,attempts=0,next_attempt_at=0
+         WHERE message_id=?1",
+        params![write.message_id, validity, newest.uid, current],
+    )?;
+    if !current {
+        return Ok(false);
+    }
+    db.execute(
+        "INSERT OR IGNORE INTO draft_cleanup(account_id,folder_id,uidvalidity,uid)
+         SELECT d.account_id,d.remote_folder_id,d.remote_uidvalidity,d.remote_uid FROM drafts d
+         JOIN folders f ON f.id=d.remote_folder_id AND f.account_id=d.account_id
+         WHERE d.id=?1 AND d.remote_uidvalidity IS NOT NULL AND d.remote_uid IS NOT NULL
+            AND (d.remote_folder_id IS NOT ?2 OR d.remote_uidvalidity IS NOT ?3 OR d.remote_uid IS NOT ?4)",
+        params![id, folder_id, validity, newest.uid],
+    )?;
+    db.execute(
+        "UPDATE draft_mirrors SET retired=1,attempts=0,next_attempt_at=0
+         WHERE draft_id=?1 AND message_id<>?2 AND retired=0",
+        params![id, write.message_id],
+    )?;
+    for duplicate in &matches[..matches.len() - 1] {
+        db.execute(
+            "INSERT OR IGNORE INTO draft_cleanup(account_id,folder_id,uidvalidity,uid) VALUES (?1,?2,?3,?4)",
+            params![account_id, folder_id, validity, duplicate.uid],
+        )?;
+    }
+    db.execute(
+        "UPDATE drafts SET remote_folder_id=?2,remote_uidvalidity=?3,remote_uid=?4,
+            remote_message_id=?5,remote_provider_id=?6,remote_cache_id=(
+                SELECT m.id FROM messages m JOIN message_folders mf ON mf.message_id=m.id
+                WHERE m.account_id=drafts.account_id AND mf.folder_id=?2 AND mf.uidvalidity=?3
+                    AND mf.uid=?4 AND m.message_id_header=?5),
+            synced_revision=?7,last_synced_at=unixepoch(),sync_now=0,sync_error=NULL,
+            sync_retry_revision=NULL,sync_attempts=0,sync_retry_at=0,remote_folder_removed=0
+         WHERE id=?1",
+        params![
+            id,
+            folder_id,
+            validity,
+            newest.uid,
+            write.message_id,
+            newest.provider_id,
+            revision
+        ],
+    )?;
+    db.execute(
+        "DELETE FROM draft_cleanup WHERE account_id=?1 AND folder_id=?2 AND uidvalidity=?3 AND uid=?4",
+        params![account_id, folder_id, validity, newest.uid],
+    )?;
+    Ok(true)
+}
+
+async fn select_draft_folder(connection: &mut ImapConnection, name: &str) -> Result<u32> {
+    imap_request(connection.session.select(name))
+        .await?
+        .uid_validity
+        .filter(|value| *value != 0)
+        .ok_or_else(|| CoreError::Network("服务器草稿箱没有 UIDVALIDITY".into()))
+}
+
+#[derive(Debug)]
+struct MirrorMatch {
+    uid: u32,
+    provider_id: Option<String>,
+}
+
+async fn find_mirror(
+    connection: &mut ImapConnection,
+    message_id: &str,
+) -> Result<Vec<MirrorMatch>> {
+    // SEARCH HEADER is a substring query. Fetch the header to confirm the entire ID.
+    if !safe_message_id(message_id) {
+        return Err(CoreError::InvalidInput(
+            "无法验证服务器草稿的 Message-ID".into(),
+        ));
+    }
+    let escaped = message_id.replace('\\', "\\\\").replace('"', "\\\"");
+    let matches =
+        imap_request(connection.search_uids(format!("HEADER Message-ID \"<{escaped}>\""))).await?;
+    let mut uids: Vec<_> = matches.into_iter().collect();
+    uids.sort_unstable();
+    let mut verified = Vec::new();
+    for batch in uids.chunks(80) {
+        let found = imap_request(fetch_mirror_headers(connection, batch)).await?;
+        for uid in batch {
+            if let Some((header, provider_id)) = found.get(uid) {
+                if header.as_deref() == Some(message_id) {
+                    verified.push(MirrorMatch {
+                        uid: *uid,
+                        provider_id: provider_id.clone(),
+                    });
+                }
+            } else if uid_exists(connection, *uid).await? {
+                return Err(CoreError::Network("IMAP 未返回草稿的 Message-ID".into()));
+            }
+        }
+    }
+    Ok(verified)
+}
+
+async fn fetch_mirror_headers(
+    connection: &mut ImapConnection,
+    uids: &[u32],
+) -> async_imap::error::Result<std::collections::HashMap<u32, (Option<String>, Option<String>)>> {
+    let attributes = if connection.capabilities.has_str("X-GM-EXT-1") {
+        "(UID BODY.PEEK[HEADER] X-GM-MSGID)"
+    } else {
+        "(UID BODY.PEEK[HEADER])"
+    };
+    let session = &mut connection.session;
+    let tag = session
+        .run_command(format!("UID FETCH {} {attributes}", uid_set(uids)))
+        .await?;
+    let mut found = std::collections::HashMap::new();
+    while let Some(reply) = session.read_response().await? {
+        match reply.parsed() {
+            Response::Fetch(_, attributes) => {
+                let mut uid = None;
+                let mut header = None;
+                let mut provider_id = None;
+                for attribute in attributes {
+                    match attribute {
+                        AttributeValue::Uid(value) => uid = Some(*value),
+                        AttributeValue::GmailMsgId(value) => provider_id = Some(value.to_string()),
+                        AttributeValue::BodySection {
+                            section: Some(SectionPath::Full(MessageSection::Header)),
+                            data: Some(raw),
+                            ..
+                        } => header = Some(raw),
+                        _ => {}
+                    }
+                }
+                if let (Some(uid), Some(header)) = (uid, header) {
+                    let message_id =
+                        MessageParser::default()
+                            .parse_headers(header)
+                            .and_then(|parsed| {
+                                parsed
+                                    .message_id()
+                                    .map(|id| id.trim().trim_matches(['<', '>']).to_owned())
+                            });
+                    found.insert(uid, (message_id, provider_id));
+                }
+            }
+            Response::Done {
+                tag: reply_tag,
+                status,
+                ..
+            } if *reply_tag == tag => {
+                return match status {
+                    Status::Ok => Ok(found),
+                    Status::No => Err(ImapError::No("UID FETCH".into())),
+                    Status::Bad => Err(ImapError::Bad("UID FETCH".into())),
+                    _ => Err(ImapError::ConnectionLost),
+                };
+            }
+            Response::Data {
+                status: Status::Bye,
+                ..
+            } => return Err(ImapError::ConnectionLost),
+            _ => {}
+        }
+    }
+    Err(ParseError::ExpectedResponseNotFound("FETCH".into()).into())
+}
+
+async fn uid_exists(connection: &mut ImapConnection, uid: u32) -> Result<bool> {
+    Ok(imap_request(connection.search_uids(format!("UID {uid}")))
+        .await?
+        .contains(&uid))
+}
+
+async fn clean_retired_mirror(
+    sync: &MailSync,
+    account: &Account,
+    connection: &mut ImapConnection,
+    message_id: &str,
+    folder_id: &str,
+    name: &str,
+) -> Result<()> {
+    let validity = select_draft_folder(connection, name).await?;
+    for matched in find_mirror(connection, message_id).await? {
+        let linked = sync.database.with_connection(|db| {
+            cleanup_is_linked(db, &account.id, folder_id, validity, matched.uid)
+        })?;
+        if linked {
+            continue;
+        }
+        expunge_uid(connection, matched.uid).await?;
+        if uid_exists(connection, matched.uid).await? {
+            return Err(CoreError::Network("服务器尚未移除草稿副本".into()));
+        }
+        finish_draft_cleanup(sync, account, folder_id, validity, matched.uid)?;
+    }
+    Ok(())
+}
+
+async fn clean_draft_location(
+    sync: &MailSync,
+    account: &Account,
+    connection: &mut ImapConnection,
+    folder_id: &str,
+    name: &str,
+    validity: u32,
+    uid: u32,
+) -> Result<()> {
+    let linked = sync.database.with_connection(|db| {
+        let linked = cleanup_is_linked(db, &account.id, folder_id, validity, uid)?;
+        if linked {
+            db.execute(
+                "DELETE FROM draft_cleanup WHERE account_id=?1 AND folder_id=?2 AND uidvalidity=?3 AND uid=?4",
+                params![account.id, folder_id, validity, uid],
+            )?;
+        }
+        Ok(linked)
+    })?;
+    if linked {
+        return Ok(());
+    }
+    if select_draft_folder(connection, name).await? == validity
+        && uid_exists(connection, uid).await?
+    {
+        expunge_uid(connection, uid).await?;
+        if uid_exists(connection, uid).await? {
+            return Err(CoreError::Network("服务器尚未移除草稿副本".into()));
+        }
+    }
+    finish_draft_cleanup(sync, account, folder_id, validity, uid)
+}
+
+fn cleanup_is_linked(
+    db: &Connection,
+    account_id: &str,
+    folder_id: &str,
+    validity: u32,
+    uid: u32,
+) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM drafts d WHERE d.account_id=?1 AND (
+            (d.remote_folder_id=?2 AND d.remote_uidvalidity=?3 AND d.remote_uid=?4)
+            OR EXISTS (SELECT 1 FROM message_folders mf WHERE mf.message_id=d.conflict_message_id
+                AND mf.folder_id=?2 AND mf.uidvalidity=?3 AND mf.uid=?4)))",
+        params![account_id, folder_id, validity, uid],
+        |row| row.get(0),
+    )?)
+}
+
+fn finish_draft_cleanup(
+    sync: &MailSync,
+    account: &Account,
+    folder_id: &str,
+    validity: u32,
+    uid: u32,
+) -> Result<()> {
+    sync.database.with_connection(|db| {
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM message_folders WHERE folder_id=?2 AND uidvalidity=?3 AND uid=?4
+             AND EXISTS (SELECT 1 FROM messages m WHERE m.id=message_folders.message_id AND m.account_id=?1)",
+            params![account.id, folder_id, validity, uid],
+        )?;
+        tx.execute(
+            "DELETE FROM draft_cleanup WHERE account_id=?1 AND folder_id=?2 AND uidvalidity=?3 AND uid=?4",
+            params![account.id, folder_id, validity, uid],
+        )?;
+        update_unread(&tx, &account.id)?;
+        tx.commit()?;
+        Ok(())
+    })
 }
 
 struct Work {

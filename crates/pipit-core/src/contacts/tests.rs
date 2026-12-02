@@ -567,6 +567,7 @@ fn cached_outbox(db: &Connection, recipients: [Vec<MailAddress>; 3], accepted: b
         signature_id: None,
         sender: None,
         signature_automatic: None,
+        recipient_input: Default::default(),
         send_separately: false,
         signature_html: String::new(),
         kind: ComposeKind::New,

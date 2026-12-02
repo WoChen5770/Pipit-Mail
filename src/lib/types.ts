@@ -146,6 +146,7 @@ export interface Draft {
   sender?: DraftSender | null;
   signature_automatic?: boolean | null;
   send_separately?: boolean;
+  recipient_input?: { to: string; cc: string; bcc: string };
 }
 export interface ComposeAsset { id: string; filename: string; mime_type: string; size: number; inline: boolean }
 export interface Outgoing { id: string; account_id: string; draft: Draft; state: string; last_error: string | null; smtp_accepted: boolean }
