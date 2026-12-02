@@ -47,9 +47,10 @@ pub async fn mark_contact_received_read(
     state: State<'_, AppState>,
     contact_id: String,
 ) -> Result<(), IpcError> {
-    let accounts =
-        query_correspondence(&state, move |db| correspondence::mark_received_read(db, &contact_id))
-            .await?;
+    let accounts = query_correspondence(&state, move |db| {
+        correspondence::mark_received_read(db, &contact_id)
+    })
+    .await?;
     publish_contact_flags(&state, accounts).await;
     Ok(())
 }

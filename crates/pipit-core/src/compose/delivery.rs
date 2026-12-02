@@ -169,7 +169,10 @@ impl MailSync {
                 &transaction,
                 &account_id,
                 &outgoing_message_id(id),
-                draft.sender.as_ref().map_or(&primary, |sender| &sender.email),
+                draft
+                    .sender
+                    .as_ref()
+                    .map_or(&primary, |sender| &sender.email),
                 draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
             )?;
             let contacts_changed = crate::contacts::reconcile_in(&transaction, 100)? > 0;

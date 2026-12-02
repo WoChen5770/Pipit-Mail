@@ -54,9 +54,11 @@ pub fn set_starred(
 }
 
 fn contact_starred(db: &Connection, id: &str) -> Result<bool> {
-    db.query_row("SELECT is_starred FROM contacts WHERE id=?1", [id], |row| row.get(0))
-        .optional()?
-        .ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))
+    db.query_row("SELECT is_starred FROM contacts WHERE id=?1", [id], |row| {
+        row.get(0)
+    })
+    .optional()?
+    .ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))
 }
 
 fn incoming_ids(db: &Connection, contact_id: &str, unread_only: bool) -> Result<Vec<String>> {

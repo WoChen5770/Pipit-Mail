@@ -68,13 +68,19 @@ pub async fn list_selectable_messages(
             mailbox::selectable_messages(&state.database, &request)?
         }
         SelectionScope::Correspondence(scope) => {
-            query_correspondence(&state, move |db| correspondence::selectable(db, &scope, None)).await?
+            query_correspondence(&state, move |db| {
+                correspondence::selectable(db, &scope, None)
+            })
+            .await?
         }
         SelectionScope::Search(request) => {
             let scope = request.correspondence.clone();
             let ids = state.search.matching_ids(request).await?;
             if let Some(scope) = scope {
-                query_correspondence(&state, move |db| correspondence::selectable(db, &scope, Some(&ids))).await?
+                query_correspondence(&state, move |db| {
+                    correspondence::selectable(db, &scope, Some(&ids))
+                })
+                .await?
             } else {
                 mailbox::selectable_search_messages(&state.database, &ids)?
             }
@@ -87,7 +93,10 @@ pub fn get_inbox_counts(
     state: State<'_, AppState>,
     folder_id: Option<String>,
 ) -> Result<InboxCounts, IpcError> {
-    Ok(mailbox::inbox_counts(&state.database, folder_id.as_deref())?)
+    Ok(mailbox::inbox_counts(
+        &state.database,
+        folder_id.as_deref(),
+    )?)
 }
 
 #[derive(Serialize)]
@@ -112,7 +121,10 @@ pub async fn search_rows(
         .map(|hit| hit.id.clone())
         .collect::<Vec<_>>();
     let messages = if let Some(scope) = scope {
-        query_correspondence(&state, move |db| correspondence::search_summaries(db, &scope, &ids)).await?
+        query_correspondence(&state, move |db| {
+            correspondence::search_summaries(db, &scope, &ids)
+        })
+        .await?
     } else {
         mailbox::summaries(&state.database, &ids)?
     };
@@ -151,7 +163,10 @@ pub async fn mutate_messages(
     if correspondence.unwrap_or(false) {
         state.mail.mutate_correspondence(&ids, &action).await?;
     } else {
-        state.mail.mutate(&ids, &action, folder_id.as_deref()).await?;
+        state
+            .mail
+            .mutate(&ids, &action, folder_id.as_deref())
+            .await?;
     }
     Ok(())
 }

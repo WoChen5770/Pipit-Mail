@@ -743,9 +743,14 @@ mod tests {
         db.with_connection(|db| {
             enqueue(db, "shared", &Mutation::Archive, Some("inbox"))?;
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
 
-        let listed = [ListedFolder { name: "INBOX".into(), delimiter: Some("/".into()), attributes: vec![] }];
+        let listed = [ListedFolder {
+            name: "INBOX".into(),
+            delimiter: Some("/".into()),
+            attributes: vec![],
+        }];
         let folders = store_folders(&db, &account, &listed, false).unwrap();
         assert_eq!(folders.len(), 1);
         assert_eq!(folders[0].id, "inbox");

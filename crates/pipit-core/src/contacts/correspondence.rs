@@ -13,7 +13,9 @@ use super::{read_contact, Contact};
 
 mod evidence;
 mod flags;
-pub(crate) use evidence::{backfill, record, record_with_contact_star, remember_delivery, schedule_backfill};
+pub(crate) use evidence::{
+    backfill, record, record_with_contact_star, remember_delivery, schedule_backfill,
+};
 pub use flags::{mark_received_read, set_starred};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

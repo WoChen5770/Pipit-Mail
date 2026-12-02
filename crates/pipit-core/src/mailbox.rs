@@ -161,13 +161,16 @@ pub struct SidebarTotals {
     pub folders: HashMap<String, u64>,
 }
 
-pub(crate) const SUMMARY: &str = "m.id,m.account_id,m.subject,m.sender_name,m.sender_address,m.date,
+pub(crate) const SUMMARY: &str =
+    "m.id,m.account_id,m.subject,m.sender_name,m.sender_address,m.date,
     m.preview,m.is_read,m.is_starred,m.has_attachments";
 const VISIBLE: &str = "m.is_deleted=0 AND (m.move_to IS NOT NULL OR EXISTS (
     SELECT 1 FROM message_folders mf WHERE mf.message_id=m.id))";
-pub(crate) const EFFECTIVE_FOLDER: &str = "(m.move_to=f.id OR EXISTS (SELECT 1 FROM message_folders mf
+pub(crate) const EFFECTIVE_FOLDER: &str =
+    "(m.move_to=f.id OR EXISTS (SELECT 1 FROM message_folders mf
     WHERE mf.message_id=m.id AND mf.folder_id=f.id AND mf.folder_id IS NOT m.move_from))";
-pub(crate) const NOT_MIRRORED_DRAFT: &str = "NOT (COALESCE(m.message_id_header,'') LIKE '%@draft.pipit.local'
+pub(crate) const NOT_MIRRORED_DRAFT: &str =
+    "NOT (COALESCE(m.message_id_header,'') LIKE '%@draft.pipit.local'
     AND EXISTS (SELECT 1 FROM drafts WHERE id=substr(m.message_id_header,1,36)))";
 
 const DIALOGUE_PREFIX: &str = "dialogue:";

@@ -176,7 +176,12 @@ async fn recipient_alias_matches_use_saved_and_delivery_headers_without_narrowin
     );
     assert_eq!(
         fixture.view(MailView::Inbox, None),
-        [other.clone(), unmatched.clone(), delivered.clone(), saved.clone()]
+        [
+            other.clone(),
+            unmatched.clone(),
+            delivered.clone(),
+            saved.clone()
+        ]
     );
     assert_eq!(
         fixture.view(MailView::Folder, Some(inbox.clone())),
@@ -198,7 +203,7 @@ async fn recipient_alias_matches_use_saved_and_delivery_headers_without_narrowin
     };
     assert_eq!(
         search.matching_ids(query.clone()).await.unwrap(),
-        [delivered.clone()]
+        std::slice::from_ref(&delivered)
     );
     aliases::delete(&fixture.database, &account, &support.id).unwrap();
     assert!(mailbox::recipient_matches(&fixture.database, &saved)

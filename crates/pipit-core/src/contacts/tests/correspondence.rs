@@ -51,7 +51,10 @@ fn counts(database: &Database, id: &str) -> (u64, u64, Option<i64>) {
 
 #[test]
 fn unread_totals_and_bulk_read_use_the_cross_account_incoming_scope() {
-    let Fixture { database, directory: _root } = Fixture::new();
+    let Fixture {
+        database,
+        directory: _root,
+    } = Fixture::new();
     let (changed, untouched) = database.with_connection(|db| {
         contact(db, "lin", "lin@example.test", 100);
         let lin = address(" LIN@Example.test ", "林安");
@@ -81,9 +84,15 @@ fn unread_totals_and_bulk_read_use_the_cross_account_incoming_scope() {
     }).unwrap();
     let page = directory(&database, &DirectoryQuery::default()).unwrap();
     let lin = &page.contacts[0];
-    assert_eq!((lin.received_count, lin.unread_count, lin.sent_count), (3, 2, 1));
     assert_eq!(
-        mark_received_read(&database, "lin").unwrap().into_iter().collect::<Vec<_>>(),
+        (lin.received_count, lin.unread_count, lin.sent_count),
+        (3, 2, 1)
+    );
+    assert_eq!(
+        mark_received_read(&database, "lin")
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
         ["a", "b"],
     );
     assert!(mark_received_read(&database, "lin").unwrap().is_empty());
@@ -113,40 +122,80 @@ fn starring_a_contact_marks_existing_and_new_mail_and_respects_manual_stars() {
     let delayed = fixture.receive("b", "lin@example.test", "");
     let junk = fixture.receive("a", "lin@example.test", "");
     let outgoing = fixture.cache(
-        "a", "sent", address("me@example.test", ""),
+        "a",
+        "sent",
+        address("me@example.test", ""),
         [vec![address("lin@example.test", "")], vec![], vec![]],
     );
-    fixture.database.with_connection(|db| {
-        for id in [&existing, &manual, &junk, &outgoing] {
-            assert!(record_with_contact_star(db, id)?.is_none());
-        }
-        db.execute("UPDATE messages SET is_starred=1 WHERE id=?1", [&manual])?;
-        db.execute("INSERT INTO folders(id,account_id,name,role) VALUES ('a-junk','a','junk','junk')", [])?;
-        db.execute("UPDATE message_folders SET folder_id='a-junk' WHERE message_id=?1", [&junk])?;
-        schedule_backfill(db)
-    }).unwrap();
+    fixture
+        .database
+        .with_connection(|db| {
+            for id in [&existing, &manual, &junk, &outgoing] {
+                assert!(record_with_contact_star(db, id)?.is_none());
+            }
+            db.execute("UPDATE messages SET is_starred=1 WHERE id=?1", [&manual])?;
+            db.execute(
+                "INSERT INTO folders(id,account_id,name,role) VALUES ('a-junk','a','junk','junk')",
+                [],
+            )?;
+            db.execute(
+                "UPDATE message_folders SET folder_id='a-junk' WHERE message_id=?1",
+                [&junk],
+            )?;
+            schedule_backfill(db)
+        })
+        .unwrap();
     assert_eq!(
-        set_starred(&fixture.database, &lin.id, true).unwrap().into_iter().collect::<Vec<_>>(),
+        set_starred(&fixture.database, &lin.id, true)
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
         ["a"],
     );
-    assert!(history(&fixture.database, &lin.id).unwrap().contact.is_starred);
+    assert!(
+        history(&fixture.database, &lin.id)
+            .unwrap()
+            .contact
+            .is_starred
+    );
     let indexed = backfill(&fixture.database, 100).unwrap();
     assert!(indexed.completed());
-    assert_eq!(indexed.starred_accounts().map(String::as_str).collect::<Vec<_>>(), ["b"]);
+    assert_eq!(
+        indexed
+            .starred_accounts()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["b"]
+    );
 
     let incoming = fixture.receive("a", "lin@example.test", "");
     let other = fixture.receive("a", "lin+other@example.test", "");
-    fixture.database.with_connection(|db| {
-        assert_eq!(record_with_contact_star(db, &incoming)?.as_deref(), Some("a"));
-        assert!(record_with_contact_star(db, &incoming)?.is_none());
-        assert!(record_with_contact_star(db, &other)?.is_none());
-        enqueue_mutation(db, &incoming, &Mutation::Star { value: false }, None)?;
-        assert!(record_with_contact_star(db, &incoming)?.is_none());
-        Ok(())
-    }).unwrap();
-    assert!(set_starred(&fixture.database, &lin.id, true).unwrap().is_empty());
-    assert!(set_starred(&fixture.database, &lin.id, false).unwrap().is_empty());
-    assert!(!history(&fixture.database, &lin.id).unwrap().contact.is_starred);
+    fixture
+        .database
+        .with_connection(|db| {
+            assert_eq!(
+                record_with_contact_star(db, &incoming)?.as_deref(),
+                Some("a")
+            );
+            assert!(record_with_contact_star(db, &incoming)?.is_none());
+            assert!(record_with_contact_star(db, &other)?.is_none());
+            enqueue_mutation(db, &incoming, &Mutation::Star { value: false }, None)?;
+            assert!(record_with_contact_star(db, &incoming)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    assert!(set_starred(&fixture.database, &lin.id, true)
+        .unwrap()
+        .is_empty());
+    assert!(set_starred(&fixture.database, &lin.id, false)
+        .unwrap()
+        .is_empty());
+    assert!(
+        !history(&fixture.database, &lin.id)
+            .unwrap()
+            .contact
+            .is_starred
+    );
     let after = fixture.receive("a", "lin@example.test", "");
     fixture.database.with_connection(|db| {
         assert!(record_with_contact_star(db, &after)?.is_none());

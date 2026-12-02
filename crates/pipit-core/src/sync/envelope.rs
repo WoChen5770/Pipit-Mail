@@ -756,9 +756,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            mailbox::inbox_counts(&fixture.database, None)
-                .unwrap()
-                .all,
+            mailbox::inbox_counts(&fixture.database, None).unwrap().all,
             3
         );
         let messages = mailbox::messages(

@@ -77,7 +77,8 @@ impl MailSync {
         action: &Mutation,
         folder_context: Option<&str>,
     ) -> Result<()> {
-        self.mutate_in_view(ids, action, folder_context, false).await
+        self.mutate_in_view(ids, action, folder_context, false)
+            .await
     }
 
     pub async fn mutate_correspondence(&self, ids: &[String], action: &Mutation) -> Result<()> {
@@ -111,15 +112,26 @@ impl MailSync {
             };
             let mut accounts = BTreeSet::new();
             for id in ids {
-                let effective = if correspondence && matches!(action, Mutation::Move { .. } | Mutation::Archive | Mutation::Delete) {
-                    let Some(folder) = crate::contacts::correspondence::effective_folder(&transaction, id)? else {
+                let effective = if correspondence
+                    && matches!(
+                        action,
+                        Mutation::Move { .. } | Mutation::Archive | Mutation::Delete
+                    ) {
+                    let Some(folder) =
+                        crate::contacts::correspondence::effective_folder(&transaction, id)?
+                    else {
                         continue;
                     };
                     Some(folder)
                 } else {
                     None
                 };
-                if let Some(account) = enqueue(&transaction, id, action, effective.as_deref().or(folder_context))? {
+                if let Some(account) = enqueue(
+                    &transaction,
+                    id,
+                    action,
+                    effective.as_deref().or(folder_context),
+                )? {
                     accounts.insert(account);
                 }
             }
@@ -826,55 +838,83 @@ mod tests {
         let moved = fixture.message(&account, &inbox, "Moved by another client", false);
         let copied = fixture.message(&account, &inbox, "Move already sent", false);
         let read = fixture.message(&account, &inbox, "Independent read", false);
-        fixture.database.with_connection(|db| {
-            db.execute(
-                "INSERT INTO folders(id,account_id,name) VALUES
+        fixture
+            .database
+            .with_connection(|db| {
+                db.execute(
+                    "INSERT INTO folders(id,account_id,name) VALUES
                     ('other',?1,'Other'),('archive',?1,'Archive')",
-                [&account],
-            )?;
-            let action = Mutation::Move { folder_id: "archive".into() };
-            enqueue(db, &moved, &action, Some(&inbox))?;
-            enqueue(db, &copied, &action, Some(&inbox))?;
-            enqueue(db, &read, &Mutation::Read { value: true }, None)?;
+                    [&account],
+                )?;
+                let action = Mutation::Move {
+                    folder_id: "archive".into(),
+                };
+                enqueue(db, &moved, &action, Some(&inbox))?;
+                enqueue(db, &copied, &action, Some(&inbox))?;
+                enqueue(db, &read, &Mutation::Read { value: true }, None)?;
 
-            // Simulate folder sync removing the stale source UIDs and assigning
-            // a new local folder ID after the earlier move reached the server.
-            db.execute("UPDATE message_folders SET folder_id='other' WHERE message_id=?1", [&moved])?;
-            db.execute("DELETE FROM message_folders WHERE message_id=?1", [&copied])?;
-            db.execute("DELETE FROM folders WHERE id='archive'", [])?;
-            db.execute(
-                "INSERT INTO folders(id,account_id,name,uidvalidity)
+                // Simulate folder sync removing the stale source UIDs and assigning
+                // a new local folder ID after the earlier move reached the server.
+                db.execute(
+                    "UPDATE message_folders SET folder_id='other' WHERE message_id=?1",
+                    [&moved],
+                )?;
+                db.execute("DELETE FROM message_folders WHERE message_id=?1", [&copied])?;
+                db.execute("DELETE FROM folders WHERE id='archive'", [])?;
+                db.execute(
+                    "INSERT INTO folders(id,account_id,name,uidvalidity)
                  VALUES ('refreshed-archive',?1,'Archive',30)",
-                [&account],
-            )?;
-            db.execute(
-                "UPDATE pending_ops SET payload_json=json_set(payload_json,'$.target',
+                    [&account],
+                )?;
+                db.execute(
+                    "UPDATE pending_ops SET payload_json=json_set(payload_json,'$.target',
                     json_object('validity',30,'first_uid',42,'copied',json('true'),'uid',42))
                  WHERE message_id=?1",
-                [&copied],
-            )?;
-            Ok(())
-        }).unwrap();
+                    [&copied],
+                )?;
+                Ok(())
+            })
+            .unwrap();
 
         let commands = [
             ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n", "OK Capability"),
-            ("SELECT \"INBOX\"", "* 1 EXISTS\r\n* OK [UIDVALIDITY 10] Valid\r\n", "OK Selected"),
+            (
+                "SELECT \"INBOX\"",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 10] Valid\r\n",
+                "OK Selected",
+            ),
             ("UID STORE 3 +FLAGS.SILENT (\\Seen)", "", "OK Stored"),
-            ("SELECT \"Archive\"", "* 1 EXISTS\r\n* OK [UIDVALIDITY 30] Valid\r\n", "OK Selected"),
+            (
+                "SELECT \"Archive\"",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 30] Valid\r\n",
+                "OK Selected",
+            ),
             ("UID SEARCH UID 42", "* SEARCH 42\r\n", "OK Search"),
         ];
         with_imap_fixture(&commands, async |mut connection| {
-            let partial = drain(&fixture.sync, &account, &mut connection, false).await.unwrap();
+            let partial = drain(&fixture.sync, &account, &mut connection, false)
+                .await
+                .unwrap();
             assert!(partial.changed);
             assert!(partial.needs_full_sync);
-            fixture.database.with_connection(|db| {
-                assert_eq!(db.query_row("SELECT count(*) FROM pending_ops", [], |row| row.get::<_, u32>(0))?, 2);
-                Ok(())
-            }).unwrap();
-            let full = drain(&fixture.sync, &account, &mut connection, true).await.unwrap();
+            fixture
+                .database
+                .with_connection(|db| {
+                    assert_eq!(
+                        db.query_row("SELECT count(*) FROM pending_ops", [], |row| row
+                            .get::<_, u32>(0))?,
+                        2
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            let full = drain(&fixture.sync, &account, &mut connection, true)
+                .await
+                .unwrap();
             assert!(full.changed);
             assert!(!full.needs_full_sync);
-        }).await;
+        })
+        .await;
 
         let moved_locations = fixture.sync.message_locations(&moved).unwrap();
         assert_eq!(moved_locations.len(), 1);
@@ -883,16 +923,23 @@ mod tests {
         assert_eq!(copied_locations.len(), 1);
         assert_eq!(copied_locations[0].folder_id, "refreshed-archive");
         assert_eq!(copied_locations[0].uid, 42);
-        fixture.database.with_connection(|db| {
-            assert_eq!(db.query_row("SELECT count(*) FROM pending_ops", [], |row| row.get::<_, u32>(0))?, 0);
-            let unresolved_moves: u32 = db.query_row(
+        fixture
+            .database
+            .with_connection(|db| {
+                assert_eq!(
+                    db.query_row("SELECT count(*) FROM pending_ops", [], |row| row
+                        .get::<_, u32>(0))?,
+                    0
+                );
+                let unresolved_moves: u32 = db.query_row(
                 "SELECT count(*) FROM messages WHERE move_to IS NOT NULL OR move_from IS NOT NULL",
                 [],
                 |row| row.get(0),
             )?;
-            assert_eq!(unresolved_moves, 0);
-            Ok(())
-        }).unwrap();
+                assert_eq!(unresolved_moves, 0);
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[tokio::test]
@@ -907,7 +954,9 @@ mod tests {
                     "INSERT INTO folders(id,account_id,name) VALUES ('archive',?1,'Archive')",
                     [&account],
                 )?;
-                let action = Mutation::Move { folder_id: "archive".into() };
+                let action = Mutation::Move {
+                    folder_id: "archive".into(),
+                };
                 enqueue(db, &message, &action, Some(&inbox))?;
                 Ok(())
             })
@@ -916,23 +965,42 @@ mod tests {
         let archived = "* 2 EXISTS\r\n* OK [UIDVALIDITY 30] Valid\r\n";
         let incoming = "* 1 EXISTS\r\n* OK [UIDVALIDITY 10] Valid\r\n";
         let commands = [
-            ("CAPABILITY", "* CAPABILITY IMAP4rev1 MOVE\r\n", "OK Capability"),
+            (
+                "CAPABILITY",
+                "* CAPABILITY IMAP4rev1 MOVE\r\n",
+                "OK Capability",
+            ),
             ("SELECT \"Archive\"", archived, "OK Archive selected"),
             ("UID SEARCH ALL", "* SEARCH 41 3\r\n", "OK Search"),
             ("SELECT \"INBOX\"", incoming, "OK Inbox selected"),
-            ("UID FETCH 1 (UID BODY.PEEK[])", "* 1 FETCH (UID 1 BODY[] {7}\r\nMessage)\r\n", "OK Fetched"),
+            (
+                "UID FETCH 1 (UID BODY.PEEK[])",
+                "* 1 FETCH (UID 1 BODY[] {7}\r\nMessage)\r\n",
+                "OK Fetched",
+            ),
             ("UID MOVE 1 \"Archive\"", "", "OK Moved"),
             ("SELECT \"Archive\"", archived, "OK Archive selected"),
             ("UID SEARCH UID 42:*", "* SEARCH 42\r\n", "OK Search"),
-            ("UID FETCH 42 (UID BODY.PEEK[])", "* 3 FETCH (UID 42 BODY[] {7}\r\nMessage)\r\n", "OK Fetched"),
-            ("SELECT \"INBOX\"", "* 0 EXISTS\r\n* OK [UIDVALIDITY 10] Valid\r\n", "OK Inbox selected"),
+            (
+                "UID FETCH 42 (UID BODY.PEEK[])",
+                "* 3 FETCH (UID 42 BODY[] {7}\r\nMessage)\r\n",
+                "OK Fetched",
+            ),
+            (
+                "SELECT \"INBOX\"",
+                "* 0 EXISTS\r\n* OK [UIDVALIDITY 10] Valid\r\n",
+                "OK Inbox selected",
+            ),
             ("UID SEARCH UID 1", "* SEARCH\r\n", "OK Search"),
         ];
         with_imap_fixture(&commands, async |mut connection| {
-            let result = drain(&fixture.sync, &account, &mut connection, true).await.unwrap();
+            let result = drain(&fixture.sync, &account, &mut connection, true)
+                .await
+                .unwrap();
             assert!(result.changed);
             assert!(!result.needs_full_sync);
-        }).await;
+        })
+        .await;
 
         let locations = fixture.sync.message_locations(&message).unwrap();
         assert_eq!(locations.len(), 1);

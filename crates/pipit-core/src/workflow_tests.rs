@@ -72,7 +72,13 @@ impl Fixture {
         (id, folder)
     }
 
-    pub(crate) fn message(&self, account: &str, folder: &str, subject: &str, arrival: bool) -> String {
+    pub(crate) fn message(
+        &self,
+        account: &str,
+        folder: &str,
+        subject: &str,
+        arrival: bool,
+    ) -> String {
         let id = Uuid::new_v4().to_string();
         self.database.with_connection(|db| {
             db.execute("INSERT INTO messages(id,account_id,subject,sender_name,sender_address,date,is_arrival)
@@ -490,9 +496,7 @@ fn sender_subject_groups_cover_all_pages_and_respect_mail_filters_and_folders() 
     assert_eq!(singles[0].summary.id, different_sender);
     assert_eq!(singles[1].summary.id, different_subject);
     assert_eq!(
-        mailbox::inbox_counts(&fixture.database, None)
-            .unwrap()
-            .all,
+        mailbox::inbox_counts(&fixture.database, None).unwrap().all,
         8
     );
 
@@ -1013,10 +1017,23 @@ fn synced_copy_keeps_locally_known_bcc_after_delivery_leaves_the_queue() {
     let draft = contact_draft(&account);
     fixture.sync.queue_send(&draft).unwrap();
     fixture.sync.record_smtp_acceptance(&draft.id).unwrap();
-    let contact = contacts::find(&fixture.database, "bcc@example.test").unwrap().unwrap();
-    let scope = MailScope { contact_id: contact.id.clone(), direction: Direction::Sent };
-    assert!(correspondence::messages(&fixture.database, &scope, 0, 10).unwrap().is_empty());
-    assert_eq!(correspondence::history(&fixture.database, &contact.id).unwrap().contact.sent_count, 0);
+    let contact = contacts::find(&fixture.database, "bcc@example.test")
+        .unwrap()
+        .unwrap();
+    let scope = MailScope {
+        contact_id: contact.id.clone(),
+        direction: Direction::Sent,
+    };
+    assert!(correspondence::messages(&fixture.database, &scope, 0, 10)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        correspondence::history(&fixture.database, &contact.id)
+            .unwrap()
+            .contact
+            .sent_count,
+        0
+    );
 
     let archive = Uuid::new_v4().to_string();
     let copy = Uuid::new_v4().to_string();
@@ -1035,7 +1052,13 @@ fn synced_copy_keeps_locally_known_bcc_after_delivery_leaves_the_queue() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, copy);
     assert_eq!(rows[0].folder_id.as_deref(), Some(archive.as_str()));
-    assert_eq!(correspondence::history(&fixture.database, &contact.id).unwrap().contact.sent_count, 1);
+    assert_eq!(
+        correspondence::history(&fixture.database, &contact.id)
+            .unwrap()
+            .contact
+            .sent_count,
+        1
+    );
 }
 
 #[test]
