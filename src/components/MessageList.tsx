@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Archive, ArrowLeft, Inbox, Layers2, LoaderCircle, Paperclip, Search, Star, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
+import { cancelPendingCrossfade, crossfadeSurface } from "../lib/surface-motion";
 import type { ContactHistory, CorrespondenceScope, GroupedMessage, InboxCounts, MailFilter, MailListScope, MailView, MessageGroup, MessageSummary, ReadingMessage, SearchRequest, SelectionScope, SenderSubject } from "../lib/types";
 import { folderLabel, labels, useWorkspace } from "../store";
 import { changeMail, MailActions, MailRowContext } from "./MailActions";
@@ -283,21 +284,26 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
     : undefined;
   const groupCount = currentGroup?.count ?? (group && !members.loading && !members.error && members.page.next === null
     ? memberRows.length : group?.count ?? 0);
-  const openRow = useCallback((row: MessageSummary) => {
-    if (filter === "unread" && !row.is_read) openedUnreadIds.add(row.id);
-    selectMessage(row.id);
+  const openRow = useCallback((row: MessageSummary, group: typeof readerGroup) => {
+    const update = () => {
+      setPreviewRow(row);
+      setReaderGroup(group);
+      if (filter === "unread" && !row.is_read) openedUnreadIds.add(row.id);
+      selectMessage(row.id);
+    };
+    if (useWorkspace.getState().selectedMessageId === row.id) update();
+    else crossfadeSurface("reader", update, "mail");
   }, [filter, openedUnreadIds, selectMessage]);
   const openListRow = useCallback((row: GroupedMessage) => {
-    if (row.group && listRowId(row) === activeGroupId) return;
-    setPreviewRow(row);
-    setReaderGroup(row.group ? { listKey: key, group: row.group, message: row } : null);
-    openRow(row);
+    if (row.group && listRowId(row) === activeGroupId) {
+      cancelPendingCrossfade("reader");
+      return;
+    }
+    openRow(row, row.group ? { listKey: key, group: row.group, message: row } : null);
   }, [activeGroupId, key, openRow]);
   const openMember = (row: MessageSummary) => {
     if (!activeGroup) return;
-    setPreviewRow(row);
-    setReaderGroup({ ...activeGroup, message: row });
-    openRow(row);
+    openRow(row, { ...activeGroup, message: row });
   };
   const itemKey = useCallback((index: number) => listRowId(page.rows[index]), [page.rows]);
   const virtual = useVirtualizer({
@@ -410,12 +416,21 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
     }
   }
 
+  function switchFilter(next: MailFilter) {
+    if (useWorkspace.getState().filter === next) {
+      cancelPendingCrossfade("message-list");
+      setFilter(next);
+      return;
+    }
+    crossfadeSurface("message-list", () => setFilter(next));
+  }
+
   const contact = history?.contact;
   const contactName = contact?.display_name || contact?.email;
   const title = contactName ? `与${contactName}的邮件` : view === "folder" && folder ? folderLabel(folder) : labels[view];
-  return <><section className={"message-list-pane" + (selection.length || selecting ? " has-mail-selection" : "")} style={{ width }} aria-label={title}>
+  return <><section className={"message-list-pane" + (selection.length || selecting ? " has-mail-selection" : "")} data-crossfade-surface="message-list" style={{ width }} aria-label={title}>
     {correspondence ? <header className="pane-header correspondence-header" data-tauri-drag-region>
-      <button type="button" className="correspondence-back" aria-label="返回联系人" onClick={() => setView("contacts")}><ArrowLeft size={14} aria-hidden="true" />联系人</button>
+      <button type="button" className="correspondence-back" aria-label="返回联系人" onClick={() => setView("contacts", undefined, true)}><ArrowLeft size={14} aria-hidden="true" />联系人</button>
       <h1 className="truncate" title={title}>{title}</h1>
       {contact?.display_name && <p className="correspondence-address truncate" title={contact.email}>{contact.email}</p>}
     </header> : <header className="pane-header" data-tauri-drag-region>
@@ -438,7 +453,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
       {!correspondence && <div className="list-filters" role="group" aria-label="筛选邮件">
         {filters.map(({ id, label }) => {
           const count = counts ? formatCount(counts[id]) : null;
-          return <button key={id} type="button" aria-pressed={filter === id} aria-label={count === null ? undefined : `${label} ${count} 封`} onClick={() => setFilter(id)}>
+          return <button key={id} type="button" aria-pressed={filter === id} aria-label={count === null ? undefined : `${label} ${count} 封`} onClick={() => switchFilter(id)}>
             <span>{label}</span>
             {count !== null && <span className="list-filter-count">{count}</span>}
           </button>;

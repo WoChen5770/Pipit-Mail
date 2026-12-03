@@ -39,6 +39,7 @@ interface ComposeSession {
 }
 
 interface ComposeFormHandle {
+  requestClose: () => Promise<boolean>;
   prepareQuit: (signal: AbortSignal, beginOperation: () => Promise<void>) => Promise<boolean>;
 }
 
@@ -169,14 +170,20 @@ function ComposeWindow({ request, onClose }: ComposerProps) {
       }).catch((error: Error) => { if (live) setLoadError(error.message); });
     return () => { live = false; };
   }, [attempt]);
-  if (!settings) return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }} title="写邮件" variant="compose">
-    {loadError ? <div className="mt-4 space-y-3">
-      <p role="alert" className="text-sm text-destructive">{loadError}</p>
-      <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>重试</Button>
-    </div> : <p role="status" className="py-8 text-sm text-muted-foreground">正在载入撰写窗口…</p>}
+  const kind = "draft" in request ? request.draft.kind : request.kind;
+  return <Dialog open onOpenChange={(open) => {
+    if (open) return;
+    if (form.current) void form.current.requestClose().catch(() => {});
+    else onClose();
+  }}
+    title={kind === "forward" ? "转发邮件" : kind === "new" ? "写邮件" : "回复邮件"} variant="compose">
+    {settings ? <ComposeForm request={request} accounts={accounts} aliases={aliases} {...settings}
+      session={session} handle={form} onClose={onClose} />
+      : loadError ? <div className="mt-4 space-y-3">
+        <p role="alert" className="text-sm text-destructive">{loadError}</p>
+        <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>重试</Button>
+      </div> : <p role="status" className="py-8 text-sm text-muted-foreground">正在载入撰写窗口…</p>}
   </Dialog>;
-  return <ComposeForm request={request} accounts={accounts} aliases={aliases} {...settings}
-    session={session} handle={form} onClose={onClose} />;
 }
 
 function ComposeForm({ request, accounts, aliases, signatures, global, initialDraft, session, handle, onClose }: {
@@ -197,6 +204,14 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
   const [showCc, setShowCc] = useState(() => Boolean(draft.cc.length || input.cc));
   const [showBcc, setShowBcc] = useState(() => Boolean(draft.bcc.length || input.bcc));
   const form = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const fields = form.current;
+    const dialog = fields?.closest('[role="dialog"]');
+    const focused = document.activeElement;
+    if (fields && dialog && !fields.contains(focused) && (focused === document.body || dialog.contains(focused))) {
+      fields.querySelector<HTMLInputElement>("input:not(:disabled)")?.focus({ preventScroll: true });
+    }
+  }, []);
   const editor = useRef<EditorHandle>(null);
   const composing = useRef<HTMLElement | null>(null);
   const current = useRef(draft);
@@ -357,6 +372,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
     return work;
   };
   useImperativeHandle(handle, () => ({
+    requestClose,
     prepareQuit: async (signal, beginOperation) => {
       const running = action.current;
       if (running?.terminal) { await beginOperation(); await running.work; return Boolean(session.finished); }
@@ -455,8 +471,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
     update({ send_separately: sendSeparately });
     setError("");
   };
-  return <Dialog open onOpenChange={(open) => { if (!open) void requestClose().catch(() => {}); }}
-    title={draft.kind === "forward" ? "转发邮件" : draft.kind === "new" ? "写邮件" : "回复邮件"} variant="compose">
+  return <>
     <div className="compose-form" ref={form}
       onCompositionStartCapture={(event) => { if (event.target instanceof HTMLElement) composing.current = event.target; }}
       onCompositionEndCapture={() => { composing.current = null; }}>
@@ -556,7 +571,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
         <Button type="button" size="sm" disabled={busy} onClick={() => void saveAndClose().catch(() => {})}>保存并关闭</Button>
       </div>
     </Dialog>
-  </Dialog>;
+  </>;
 }
 
 const mailStates: Record<string, string> = { queued: "等待发送", preparing: "连接服务器", sending: "正在发送", retry: "等待重试", failed: "发送失败", uncertain: "投递状态待确认" };

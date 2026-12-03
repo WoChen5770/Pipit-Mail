@@ -5,6 +5,7 @@ import { Button } from "./ui/button";
 import { Select } from "./ui/select";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
+import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from "../lib/surface-motion";
 import { draftAutosaveIntervals } from "../lib/compose-policy";
 import type { Preferences, UiStyle } from "../lib/types";
 import { AccountSettingsList } from "./Accounts";
@@ -43,14 +44,21 @@ export function Settings() {
     finally { setTestingNotification(false); }
   };
   const update = (patch: Partial<Preferences>) => { void updatePreferences({ ...useAppStore.getState().preferences, ...patch }).catch(() => {}); };
-  return <Dialog open={settingsOpen} onOpenChange={setSettingsOpen} title="偏好设置" variant="settings">
+  const switchTab = (next: Tab) => {
+    if (next === tab) cancelPendingCrossfade("settings");
+    else crossfadeSurface("settings", () => setTab(next));
+  };
+  return <Dialog open={settingsOpen} onOpenChange={(open) => {
+    if (!open) cancelSurfaceCrossfade("settings");
+    setSettingsOpen(open);
+  }} title="偏好设置" variant="settings">
     <div className="settings-layout">
       <aside className="settings-nav">
         <div className="settings-nav-title">偏好设置</div>
         <div className="settings-nav-scroll">
           {groups.map((group) => <div key={group.label} className="settings-nav-group">
             <span>{group.label}</span>
-            {group.tabs.map(({ id, label, icon: Icon }) => <button key={id} aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}><Icon size={16} />{label}</button>)}
+            {group.tabs.map(({ id, label, icon: Icon }) => <button key={id} aria-current={tab === id ? "page" : undefined} onClick={() => switchTab(id)}><Icon size={16} />{label}</button>)}
           </div>)}
         </div>
         <div className="settings-nav-foot">
@@ -58,7 +66,7 @@ export function Settings() {
           <span>v0.1.0</span>
         </div>
       </aside>
-      <div className="settings-content">
+      <div className="settings-content" data-crossfade-surface="settings">
         <div key={tab} className="settings-tab-panel">
         {tab === "appearance" && <section className="settings-section">
           <div className="settings-section-heading"><div><h2>外观与主题</h2><p>选择界面设计风格与侧栏展示细节，所有修改实时生效并自动保存。</p></div></div>

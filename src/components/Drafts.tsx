@@ -4,6 +4,7 @@ import { CircleAlert, FileText, LoaderCircle, Paperclip, Search, Trash2, X } fro
 import { useAppStore } from "../lib/app-state";
 import { draftItemKey, draftItemTarget, type DraftItem, type DraftPage, type DraftScope } from "../lib/drafts";
 import { command, native } from "../lib/ipc";
+import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from "../lib/surface-motion";
 import { labels, useWorkspace } from "../store";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
@@ -149,12 +150,17 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
   const [action, setAction] = useState<DraftAction | null>(null);
   const [openError, setOpenError] = useState<{ key: string; message: string } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const choose = (id: string) => {
+    if (id === selectedId) cancelPendingCrossfade("draft");
+    else crossfadeSurface("draft", () => setSelectedId(id), "mail");
+  };
   const scroll = useRef<HTMLDivElement>(null);
   const identity = (item: DraftItem) => JSON.stringify([item.account_id, item.logical_id]);
   const items = page?.items ?? [];
   const currentScope = stateKey === scopeKey;
   const selected = currentScope ? items.find((item) => identity(item) === selectedId) ?? null : null;
   useLayoutEffect(() => {
+    cancelSurfaceCrossfade("draft");
     setStateKey(scopeKey);
     setAction(null);
     setOpenError(null);
@@ -169,7 +175,7 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
   const live = useRef(false);
   useLayoutEffect(() => {
     live.current = true;
-    return () => { live.current = false; };
+    return () => { live.current = false; cancelSurfaceCrossfade("draft"); };
   }, []);
 
   const isCurrent = () => {
@@ -183,6 +189,7 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
       const localId = await openDraft(item, isCurrent);
       if (localId && isCurrent()) {
         // A server draft may now be represented by its imported local identity.
+        cancelPendingCrossfade("draft");
         setSelectedId(JSON.stringify([item.account_id, localId]));
         refresh();
       }
@@ -232,14 +239,14 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
             style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${virtualRow.start}px)` }}>
             <button type="button" className="draft-open" disabled={opening} aria-current={chosen ? "true" : undefined}
               data-draft-index={virtualRow.index} tabIndex={chosen || (!selectedId && virtualRow.index === 0) ? 0 : -1}
-              onClick={() => setSelectedId(identity(item))} onDoubleClick={() => void open(item)}
+              onClick={() => choose(identity(item))} onDoubleClick={() => void open(item)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") { event.preventDefault(); void open(item); return; }
                 if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
                 event.preventDefault();
                 const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
                   : Math.max(0, Math.min(items.length - 1, virtualRow.index + (event.key === "ArrowDown" ? 1 : -1)));
-                setSelectedId(identity(items[next]));
+                choose(identity(items[next]));
                 virtual.scrollToIndex(next, { align: "auto" });
                 requestAnimationFrame(() => scroll.current?.querySelector<HTMLButtonElement>(`[data-draft-index="${next}"]`)?.focus());
               }}>

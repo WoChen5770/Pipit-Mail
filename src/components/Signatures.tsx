@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
+import { crossfadeSurface } from "../lib/surface-motion";
 import type { Account, AccountSignature } from "../lib/types";
 import { Button } from "./ui/button";
 
@@ -99,8 +100,9 @@ function AccountSignatureRow({ account, signature, expanded, onToggle, onSave }:
   account: Account; signature?: AccountSignature; expanded: boolean;
   onToggle: () => void; onSave: (signature: AccountSignature | null) => void;
 }) {
+  const toggle = () => crossfadeSurface("settings", onToggle);
   return <div className="settings-card">
-    <button type="button" className="signature-account-row" aria-expanded={expanded} onClick={onToggle}>
+    <button type="button" className="signature-account-row" aria-expanded={expanded} onClick={toggle}>
       <span className="account-settings-dot" style={{ background: account.color }} aria-hidden="true" />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium">{account.display_name}</span>
@@ -109,7 +111,7 @@ function AccountSignatureRow({ account, signature, expanded, onToggle, onSave }:
       <span className="shrink-0 text-xs text-muted-foreground">{signature ? "专用签名" : "跟随全局"}</span>
       <ChevronDown className="signature-account-chevron size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
     </button>
-    {expanded && <AccountSignatureEditor accountId={account.id} signature={signature} onCancel={onToggle} onSave={onSave} />}
+    {expanded && <AccountSignatureEditor accountId={account.id} signature={signature} onCancel={toggle} onSave={onSave} />}
   </div>;
 }
 

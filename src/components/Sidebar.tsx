@@ -3,6 +3,7 @@ import { CircleAlert, ChevronRight, FileText, Folder as FolderIcon, Inbox, Paper
 import { useAppStore } from "../lib/app-state";
 import type { DraftMailbox } from "../lib/drafts";
 import { command, native } from "../lib/ipc";
+import { crossfadeSurface } from "../lib/surface-motion";
 import type { Account, Folder, SidebarCountMode, SidebarTotals } from "../lib/types";
 import { folderLabel, labels, useWorkspace, type View } from "../store";
 import { FolderContextMenu, FolderEditor, type FolderEdit } from "./FolderActions";
@@ -71,8 +72,8 @@ function FolderBranch({ node, depth, mode, countFor, primaryDraftId, onEdit }: {
     <FolderContextMenu className={"folder-row" + (active ? " active" : "")}
       style={{ paddingLeft: 4 + Math.min(depth, 5) * 10 }} folder={folder}
       label={"文件夹操作 " + label} onEdit={folder ? onEdit : undefined}>
-      {children.length > 0 ? <button type="button" className="folder-toggle" aria-label={open ? "折叠 " + label : "展开 " + label} aria-expanded={open} onClick={() => setOpen(!open)}><ChevronRight size={13} className="tree-chevron" data-open={open ? "true" : "false"} /></button> : <span className="folder-toggle" />}
-      <button type="button" className="folder-choice" disabled={!folder?.selectable} aria-current={active ? "page" : undefined} onClick={() => { if (folder) setView("folder", folder.id); }} title={folder?.name ?? node.name}>
+      {children.length > 0 ? <button type="button" className="folder-toggle" aria-label={open ? "折叠 " + label : "展开 " + label} aria-expanded={open} onClick={() => crossfadeSurface("sidebar", () => setOpen(!open))}><ChevronRight size={13} className="tree-chevron" data-open={open ? "true" : "false"} /></button> : <span className="folder-toggle" />}
+      <button type="button" className="folder-choice" disabled={!folder?.selectable} aria-current={active ? "page" : undefined} onClick={() => { if (folder) setView("folder", folder.id, true); }} title={folder?.name ?? node.name}>
         <Icon size={14} /><span className="truncate">{label}</span>
         {folder && <SidebarCount value={countFor(folder)} mode={draft ? "drafts" : mode} />}
       </button>
@@ -111,13 +112,13 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
   };
   return <section className="account-branch" aria-label={account.display_name}>
     <FolderContextMenu className="account-heading" label={"账户操作 " + account.display_name} onEdit={edit}>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="nav-item account-toggle" title={account.email}>
+      <button type="button" aria-expanded={open} onClick={() => crossfadeSurface("sidebar", () => setOpen(!open))} className="nav-item account-toggle" title={account.email}>
         <ChevronRight size={13} className="account-chevron tree-chevron" data-open={open ? "true" : "false"} />
         <span className="account-dot" style={{ background: account.color }} aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{account.display_name}</span>
         {!open && <SidebarCount value={inboxCount} mode={mode} />}
       </button>
-      {needsAttention && <button type="button" className="account-warning" onClick={() => setOpen(true)} aria-label={detail} title={detail}><CircleAlert size={15} /></button>}
+      {needsAttention && <button type="button" className="account-warning" onClick={() => { if (!open) crossfadeSurface("sidebar", () => setOpen(true)); }} aria-label={detail} title={detail}><CircleAlert size={15} /></button>}
     </FolderContextMenu>
     <div className="tree-collapse" data-open={open ? "true" : "false"} aria-hidden={!open}><div className="tree-collapse-inner"><div className="account-folders">
       {needsAttention && <div className="account-error">
@@ -128,7 +129,7 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
       {phase === "paused" && <p className="px-3 py-1 text-xs text-muted-foreground">{detail}</p>}
       {!primaryDraftId && <div className={"folder-row pl-1" + (draftsActive ? " active" : "")}>
         <span className="folder-toggle" />
-        <button type="button" className="folder-choice" title={labels.drafts} aria-current={draftsActive ? "page" : undefined} onClick={() => setDraftView(account.id)}>
+        <button type="button" className="folder-choice" title={labels.drafts} aria-current={draftsActive ? "page" : undefined} onClick={() => setDraftView(account.id, true)}>
           <FileText size={14} /><span className="truncate">{labels.drafts}</span>
           <SidebarCount value={draftMailbox?.total ?? 0} mode="drafts" />
         </button>
@@ -204,12 +205,12 @@ export function Sidebar({ width, onCompose }: { width: number; onCompose: () => 
       <span>写邮件</span>
       <kbd>{/Mac/.test(navigator.platform) ? "⌘N" : "Ctrl N"}</kbd>
     </button>
-    <div className="sidebar-scroll">
+    <div className="sidebar-scroll" data-crossfade-surface="sidebar">
       <div className="section-label">统一视图</div>
       <nav className="space-y-0.5" aria-label="统一视图">
         {views.filter(({ id }) => id !== "outbox" || folders.outbox_count > 0).map(({ id, icon: Icon }) => {
           const active = (view === id && (id !== "drafts" || !draftScope?.account_id)) || (id === "contacts" && view === "correspondence");
-          return <button key={id} onClick={() => setView(id)} aria-current={active ? "page" : undefined} className={"nav-item" + (active ? " active" : "")}>
+          return <button key={id} onClick={() => setView(id, undefined, true)} aria-current={active ? "page" : undefined} className={"nav-item" + (active ? " active" : "")}>
             <Icon size={15.5} /><span className="truncate">{labels[id]}</span>
             {id === "inbox" && <SidebarCount value={inboxCount} mode={mode} />}
             {id === "drafts" && <SidebarCount value={accounts.length ? unifiedDraftTotal : 0} mode="drafts" />}

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, Layers2, Paperclip, Star } from "lucide-react";
 import type { Account, MessageSummary } from "../lib/types";
+import { crossfadeSurface } from "../lib/surface-motion";
 import { changeMail, MailRowContext } from "./MailActions";
 import { Button } from "./ui/button";
 
@@ -43,7 +44,7 @@ export function ReaderGroup({
 
   return <section className="reader-group" aria-label="聚合邮件">
     <button type="button" className="reader-group-toggle" aria-controls={listId} aria-expanded={expanded}
-      onClick={() => setExpanded(!expanded)}>
+      onClick={() => crossfadeSurface("reader", () => setExpanded(!expanded))}>
       <Layers2 size={15} aria-hidden="true" />
       <span>聚合邮件</span><span className="message-group-count">{formatCount(count)} 封</span>
       <ChevronRight size={15} className="reader-group-chevron" data-expanded={expanded ? "true" : "false"} aria-hidden="true" />

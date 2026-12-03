@@ -138,12 +138,12 @@ export function AttachmentCenter() {
             <time className="text-xs text-muted-foreground">{new Date(entry.date * 1000).toLocaleDateString()}</time>
             <span className="min-w-14 text-right text-xs tabular-nums text-muted-foreground">{fileSize(entry.size)}</span>
           </button>
-          <Button variant="ghost" size="icon" aria-label="打开原邮件" title="打开原邮件" onClick={() => openMessage(entry.message_id)}><ExternalLink /></Button>
+          <Button variant="ghost" size="icon" aria-label="打开原邮件" title="打开原邮件" onClick={() => openMessage(entry.message_id, true)}><ExternalLink /></Button>
         </article>;
       })}
       {more && <Button className="mx-auto block" variant="outline" size="sm" disabled={loading} onClick={() => setPage(page + 1)}>{loading ? "正在载入…" : "显示更多"}</Button>}
     </div>}
-    {active && <AttachmentDialog entry={active} close={() => setActive(null)} jump={() => openMessage(active.message_id)} />}
+    {active && <AttachmentDialog entry={active} close={() => setActive(null)} jump={() => openMessage(active.message_id, true)} />}
   </main>;
 }
 

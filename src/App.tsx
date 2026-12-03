@@ -194,12 +194,14 @@ export function App() {
   const workspace = <div className="workspace">
     <Sidebar width={sidebarWidth} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
-    {view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
-      <Contacts searchInput={searchInput} onCompose={(recipient) => compose({ kind: "new", recipient })} /> : view === "drafts" ?
-      draftScope && <Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} width={listWidth}
-        divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} /> :
-      <MailboxPanes view={view} width={listWidth} searchInput={searchInput} uiStyle={uiStyle} onReply={(kind, message) => compose({ kind, message })}
-        divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} />}
+    <div className="workspace-content" data-crossfade-surface="workspace">
+      {view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
+        <Contacts searchInput={searchInput} onCompose={(recipient) => compose({ kind: "new", recipient })} /> : view === "drafts" ?
+        draftScope && <Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} width={listWidth}
+          divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} /> :
+        <MailboxPanes view={view} width={listWidth} searchInput={searchInput} uiStyle={uiStyle} onReply={(kind, message) => compose({ kind, message })}
+          divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} />}
+    </div>
     <Settings />
     <AccountDialog />
     {composeRequest && <Composer request={composeRequest} onClose={() => setComposeRequest(null)} />}
