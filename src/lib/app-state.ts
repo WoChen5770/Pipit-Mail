@@ -12,6 +12,8 @@ const defaultPreferences: Preferences = {
   group_matching_messages: false,
   full_sync_interval_minutes: 5,
   fallback_poll_interval_seconds: 45,
+  draft_autosave_enabled: false,
+  draft_autosave_interval_seconds: null,
   load_remote_images: false,
   close_to_tray: true,
   close_to_tray_hint_shown: false,

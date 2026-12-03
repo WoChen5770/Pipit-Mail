@@ -1,3 +1,5 @@
+import type { Draft, MailAddress } from "./types";
+
 export interface DraftScope {
   account_id?: string;
   folder_id?: string;
@@ -18,6 +20,26 @@ export interface DraftItem {
   remote: boolean;
   sync_error: string | null;
   conflict_kind: "update" | "delete" | null;
+  recipient_summary: string;
+  snippet: string | null;
+  attachment_count: number | null;
+  preview_version: string;
+  logical_id: string;
+}
+
+export interface DraftPreview {
+  item: DraftItem;
+  sender: MailAddress;
+  to: MailAddress[];
+  cc: MailAddress[];
+  bcc: MailAddress[];
+  recipient_input: NonNullable<Draft["recipient_input"]>;
+  html: string;
+  stylesheet: string;
+  assets: { id: string; filename: string; mime_type: string; size: number; inline: boolean; missing: boolean }[];
+  remote_images_blocked: boolean;
+  remote_images_allowed: boolean;
+  cached: boolean;
 }
 
 export interface DraftPage {

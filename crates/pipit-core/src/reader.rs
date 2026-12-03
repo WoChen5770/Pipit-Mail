@@ -347,7 +347,7 @@ fn data_image(url: &Url) -> Option<String> {
         .then(|| format!("data:{metadata},{encoded}"))
 }
 
-fn sanitize_with_styles(
+pub(crate) fn sanitize_with_styles(
     html: &str,
     allow_remote: bool,
     parts: HashMap<String, usize>,

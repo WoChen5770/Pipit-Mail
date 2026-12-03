@@ -1,4 +1,5 @@
 use super::*;
+use crate::compose::encode;
 use crate::{mailbox, workflow_tests::Fixture};
 
 fn draft_folder(fixture: &Fixture, account: &str, folder: &str, primary: bool) {
@@ -43,6 +44,155 @@ fn cached_eml(fixture: &Fixture, account: &str, id: &str, raw: &[u8]) {
         .store_eml(account, id, "2026-01", raw)
         .unwrap();
     fixture.sync.blobs.link_eml(id, &blob).unwrap();
+}
+
+#[tokio::test]
+async fn preview_is_read_only_for_local_and_cached_remote_drafts() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    draft_folder(&fixture, &owner, "primary", true);
+    let local = local_id(
+        &fixture,
+        &owner,
+        "Local",
+        "<p>Saved</p><script>bad()</script><img src=\"https://example.test/pixel\">",
+        15,
+    );
+    let image = fixture
+        .sync
+        .import_compose_asset(&local, &owner, "logo.png", "image/png", true, b"image")
+        .unwrap();
+    fixture.database.with_connection(|db| {
+        db.execute("UPDATE drafts SET attachments_json=?2,signature_html='<p>signature</p>',html=html || ?3 WHERE id=?1", params![local, encode(&[&image.id])?, format!("<img src=\"pipit-cid://localhost/compose/{}\">", image.id)])?;
+        Ok(())
+    }).unwrap();
+    let before = fixture
+        .database
+        .with_connection(|db| local_draft(db, &local, None, None))
+        .unwrap();
+    let preview = fixture
+        .sync
+        .get_draft_preview(
+            &local,
+            &owner,
+            Some("primary"),
+            false,
+            false,
+            "pipit-cid://localhost",
+        )
+        .await
+        .unwrap();
+    assert!(preview.html.contains("Saved"));
+    assert!(preview.html.contains("signature"));
+    assert!(!preview.html.contains("bad()"));
+    assert!(!preview.html.contains("example.test/pixel"));
+    assert!(preview
+        .html
+        .contains(&format!("{COMPOSE_CID_ORIGIN}/{}", image.id)));
+    assert!(preview.remote_images_blocked);
+    assert_eq!(preview.assets.len(), 1);
+    assert_eq!(preview.item.attachment_count, Some(1));
+    assert_eq!(
+        fixture
+            .database
+            .with_connection(|db| local_draft(db, &local, None, None))
+            .unwrap(),
+        before
+    );
+
+    let remote = fixture.message(&owner, "primary", "Remote", false);
+    let raw = b"From: Sender <sender@example.test>\r\nTo: recipient@example.test\r\nBcc: blind@example.test\r\nSubject: Remote\r\nContent-Type: text/html\r\n\r\n<p>Cached remote body</p><script>bad()</script>";
+    cached_eml(&fixture, &owner, &remote, raw);
+    let remote_preview = fixture
+        .sync
+        .get_draft_preview(
+            &remote,
+            &owner,
+            Some("primary"),
+            true,
+            false,
+            "pipit-cid://localhost",
+        )
+        .await
+        .unwrap();
+    assert!(remote_preview.cached);
+    assert!(remote_preview.html.contains("Cached remote body"));
+    assert_eq!(remote_preview.bcc[0].address, "blind@example.test");
+    assert!(!remote_preview.html.contains("bad()"));
+    fixture
+        .database
+        .with_connection(|db| {
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM drafts", [], |row| row
+                    .get::<_, i64>(0))?,
+                1
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM draft_edit_sessions", [], |row| row
+                    .get::<_, i64>(0))?,
+                0
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM draft_mirrors", [], |row| row
+                    .get::<_, i64>(0))?,
+                0
+            );
+            assert!(!db.query_row(
+                "SELECT is_read FROM messages WHERE id=?1",
+                [&remote],
+                |row| row.get::<_, bool>(0)
+            )?);
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM pending_ops", [], |row| row
+                    .get::<_, i64>(0))?,
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(fixture.sync.compose_assets(&remote).unwrap().is_empty());
+    assert!(fixture
+        .sync
+        .get_draft_preview(
+            &remote,
+            &owner,
+            Some("wrong-folder"),
+            true,
+            false,
+            "pipit-cid://localhost"
+        )
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn uncached_preview_failure_leaves_no_editor_or_imported_resources() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    draft_folder(&fixture, &owner, "primary", true);
+    let remote = fixture.message(&owner, "primary", "Uncached", false);
+    let item = fixture
+        .sync
+        .list_draft_items(&DraftListRequest::default())
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(item.snippet, None);
+    assert_eq!(item.attachment_count, None);
+    assert!(fixture
+        .sync
+        .get_draft_preview(
+            &remote,
+            &owner,
+            Some("primary"),
+            true,
+            false,
+            "pipit-cid://localhost"
+        )
+        .await
+        .is_err());
+    assert!(fixture.sync.drafts(None).unwrap().is_empty());
+    assert!(fixture.sync.compose_assets(&remote).unwrap().is_empty());
 }
 
 #[test]

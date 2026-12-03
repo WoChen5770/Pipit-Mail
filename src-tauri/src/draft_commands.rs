@@ -1,12 +1,45 @@
 use crate::AppState;
 use pipit_core::{
     compose::{
-        drafts_view::{DraftListPage, DraftListRequest, DraftMailbox},
-        Draft,
+        drafts_view::{DraftListPage, DraftListRequest, DraftMailbox, DraftPreview},
+        DraftEditor,
     },
     error::IpcError,
 };
 use tauri::State;
+
+#[tauri::command]
+pub async fn get_draft_preview(
+    state: State<'_, AppState>,
+    id: String,
+    account_id: String,
+    folder_id: Option<String>,
+    remote: bool,
+    load_images: bool,
+) -> Result<DraftPreview, IpcError> {
+    let load_images = load_images
+        || state
+            .preferences
+            .lock()
+            .map_err(|_| pipit_core::CoreError::Internal("设置锁不可用".into()))?
+            .load_remote_images;
+    let origin = if cfg!(target_os = "windows") {
+        "http://pipit-cid.localhost"
+    } else {
+        "pipit-cid://localhost"
+    };
+    Ok(state
+        .mail
+        .get_draft_preview(
+            &id,
+            &account_id,
+            folder_id.as_deref(),
+            remote,
+            load_images,
+            origin,
+        )
+        .await?)
+}
 
 #[tauri::command]
 pub fn list_draft_items(
@@ -23,11 +56,12 @@ pub async fn open_draft_item(
     account_id: String,
     folder_id: Option<String>,
     remote: bool,
-) -> Result<Draft, IpcError> {
-    Ok(state
+) -> Result<DraftEditor, IpcError> {
+    let draft = state
         .mail
         .open_draft_item(&id, &account_id, folder_id.as_deref(), remote)
-        .await?)
+        .await?;
+    Ok(state.mail.draft_editor(draft)?)
 }
 
 #[tauri::command]

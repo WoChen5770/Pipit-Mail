@@ -67,6 +67,7 @@ impl DataPaths {
     }
 
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
+        preferences.validate_draft_interval()?;
         let data = toml::to_string_pretty(preferences)
             .map_err(|_| CoreError::Internal("无法保存应用设置".into()))?;
         let temp = self
@@ -120,6 +121,9 @@ pub struct Preferences {
     pub group_matching_messages: bool,
     pub full_sync_interval_minutes: u32,
     pub fallback_poll_interval_seconds: u32,
+    pub draft_autosave_enabled: bool,
+    #[serde(default, deserialize_with = "deserialize_draft_interval")]
+    pub draft_autosave_interval_seconds: Option<u32>,
     pub load_remote_images: bool,
     pub close_to_tray: bool,
     pub close_to_tray_hint_shown: bool,
@@ -131,6 +135,16 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    pub fn validate_draft_interval(&self) -> Result<()> {
+        if self
+            .draft_autosave_interval_seconds
+            .is_some_and(|seconds| !matches!(seconds, 30 | 60 | 120 | 300))
+        {
+            return Err(CoreError::InvalidInput("请选择有效的草稿定时间隔".into()));
+        }
+        Ok(())
+    }
+
     pub fn gmail_oauth_client_id(&self) -> &str {
         Self::oauth_client_id_or_default(&self.gmail_client_id, DEFAULT_GMAIL_CLIENT_ID)
     }
@@ -163,6 +177,8 @@ impl Default for Preferences {
             group_matching_messages: false,
             full_sync_interval_minutes: 5,
             fallback_poll_interval_seconds: 45,
+            draft_autosave_enabled: false,
+            draft_autosave_interval_seconds: None,
             load_remote_images: false,
             close_to_tray: true,
             close_to_tray_hint_shown: false,
@@ -175,9 +191,59 @@ impl Default for Preferences {
     }
 }
 
+fn deserialize_draft_interval<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<u32>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|seconds| u32::try_from(seconds).ok())
+        .filter(|seconds| matches!(seconds, 30 | 60 | 120 | 300)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_autosave_requires_explicit_preferences() {
+        let preferences: Preferences = toml::from_str("").unwrap();
+        assert!(!preferences.draft_autosave_enabled);
+        assert_eq!(preferences.draft_autosave_interval_seconds, None);
+        for interval in ["0", "-1", "1.5", "29", "\"30\""] {
+            let preferences: Preferences = toml::from_str(&format!(
+                "draft_autosave_enabled = true\ndraft_autosave_interval_seconds = {interval}"
+            ))
+            .unwrap();
+            assert!(preferences.draft_autosave_enabled);
+            assert_eq!(preferences.draft_autosave_interval_seconds, None);
+        }
+    }
+
+    #[test]
+    fn draft_autosave_settings_persist_and_reject_unsupported_intervals() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = DataPaths::initialize(temp.path()).unwrap();
+        let mut preferences = paths.preferences().unwrap();
+        for seconds in [30, 60, 120, 300] {
+            preferences.draft_autosave_enabled = true;
+            preferences.draft_autosave_interval_seconds = Some(seconds);
+            paths.save_preferences(&preferences).unwrap();
+            assert_eq!(paths.preferences().unwrap(), preferences);
+        }
+        preferences.draft_autosave_enabled = false;
+        paths.save_preferences(&preferences).unwrap();
+        assert_eq!(
+            paths.preferences().unwrap().draft_autosave_interval_seconds,
+            Some(300)
+        );
+        preferences.draft_autosave_interval_seconds = Some(0);
+        assert!(paths.save_preferences(&preferences).is_err());
+        assert_eq!(
+            paths.preferences().unwrap().draft_autosave_interval_seconds,
+            Some(300)
+        );
+    }
 
     #[test]
     fn oauth_uses_builtin_ids_when_config_is_blank() {

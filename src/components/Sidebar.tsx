@@ -10,8 +10,8 @@ import { Button } from "./ui/button";
 
 const views: { id: Exclude<View, "correspondence">; icon: LucideIcon }[] = [
   { id: "inbox", icon: Inbox }, { id: "starred", icon: Star }, { id: "drafts", icon: FileText },
-  { id: "sent", icon: Send }, { id: "outbox", icon: UploadCloud }, { id: "attachments", icon: Paperclip },
-  { id: "contacts", icon: UsersRound },
+  { id: "sent", icon: Send }, { id: "outbox", icon: UploadCloud }, { id: "contacts", icon: UsersRound },
+  { id: "attachments", icon: Paperclip },
 ];
 
 const syncLabels: Record<string, string> = {
@@ -193,9 +193,11 @@ export function Sidebar({ width, onCompose }: { width: number; onCompose: () => 
     : online ? `${online} 个账户已连接` : active ? "等待同步" : accounts.length ? "同步已暂停" : "未连接邮箱";
   return <aside className="sidebar" style={{ width }}>
     <header className="app-brand" data-tauri-drag-region>
-      <span className="brand-icon"><img src="/pipit.svg" alt="" /></span>
-      <span className="brand-name">Pipit Mail</span>
-      <span className="brand-ver">Local-First</span>
+      <div className="brand-heading">
+        <span className="brand-icon"><img src="/pipit.svg" alt="" /></span>
+        <span className="brand-name">Pipit Mail</span>
+      </div>
+      <p className="brand-tagline">Follow the words upon the journey.</p>
     </header>
     <button type="button" className="compose-button" onClick={onCompose}>
       <PenSquare size={15} />

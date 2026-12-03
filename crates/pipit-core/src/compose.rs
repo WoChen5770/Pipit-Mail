@@ -1,5 +1,6 @@
 mod delivery;
 pub mod drafts_view;
+mod edit_sessions;
 #[cfg(test)]
 mod snapshot_tests;
 mod submission;
@@ -17,6 +18,7 @@ use std::{io::Read, sync::MutexGuard};
 use uuid::Uuid;
 
 pub(crate) use delivery::{deliver_in_background, sync_drafts_in_background};
+pub use edit_sessions::{DraftEditSession, DraftEditor};
 
 const SELECT_DRAFT: &str = "SELECT id,account_id,subject,to_json,cc_json,bcc_json,html,
     attachments_json,in_reply_to,references_json,signature_id,signature_html,compose_kind,updated_at,
@@ -291,6 +293,7 @@ impl MailSync {
         self.database.with_connection(|db| {
             db.execute("DELETE FROM compose_assets WHERE id=?1 AND compose_id=?2
                 AND NOT EXISTS (SELECT 1 FROM outbox WHERE id=?2)
+                AND NOT EXISTS (SELECT 1 FROM draft_edit_assets WHERE asset_id=?1)
                 AND NOT EXISTS (SELECT 1 FROM drafts d, json_each(d.attachments_json) a WHERE d.id=?2 AND a.value=?1)",
                 params![id, owner])?;
             Ok(())
@@ -307,6 +310,7 @@ impl MailSync {
                 "UPDATE drafts SET editing=0 WHERE id=?1 AND editing=1 RETURNING account_id",
                 [id], |row| row.get::<_, String>(0),
             ).optional()?;
+                edit_sessions::release_session(&transaction, id)?;
                 remove_staged_assets(&transaction, Some(id))?;
                 transaction.commit()?;
                 Ok(account)
@@ -370,7 +374,7 @@ impl MailSync {
                     CoreError::InvalidInput("邮件正在发送、已提交给 SMTP，或已不存在".into())
                 })?;
             persist_draft(&transaction, &draft, false)?;
-            transaction.execute("UPDATE drafts SET editing=1 WHERE id=?1", [id])?;
+            edit_sessions::begin_session_in(&transaction, &draft, "outbox")?;
             transaction.commit()?;
             Ok(draft)
         })?;
@@ -667,7 +671,9 @@ fn persist_draft(db: &Connection, draft: &Draft, immediate: bool) -> Result<bool
         "SELECT EXISTS(
         SELECT 1 FROM json_each(?2) a
         WHERE NOT EXISTS (SELECT 1 FROM compose_assets WHERE compose_id=?1 AND id=a.value)
-          AND a.value NOT IN (SELECT value FROM json_each(?3)))",
+          AND a.value NOT IN (SELECT value FROM json_each(?3))
+          AND NOT EXISTS (SELECT 1 FROM draft_edit_assets s JOIN draft_edit_sessions e USING(session_id)
+              WHERE e.draft_id=?1 AND s.asset_id=a.value))",
         params![draft.id, next_assets, prior_assets],
         |row| row.get(0),
     )?;
@@ -677,11 +683,13 @@ fn persist_draft(db: &Connection, draft: &Draft, immediate: bool) -> Result<bool
     db.execute(
         "DELETE FROM compose_assets WHERE compose_id=?1
         AND id IN (SELECT value FROM json_each(?2))
-        AND id NOT IN (SELECT value FROM json_each(?3))",
+        AND id NOT IN (SELECT value FROM json_each(?3))
+        AND NOT EXISTS (SELECT 1 FROM draft_edit_assets WHERE asset_id=compose_assets.id)",
         params![draft.id, prior_assets, next_assets],
     )?;
     db.execute(
-        "UPDATE compose_assets SET account_id=?2 WHERE compose_id=?1 AND account_id<>?2",
+        "UPDATE compose_assets SET account_id=?2 WHERE compose_id=?1 AND account_id<>?2
+         AND NOT EXISTS (SELECT 1 FROM draft_edit_assets WHERE asset_id=compose_assets.id)",
         params![draft.id, draft.account_id],
     )?;
     let recipient_input = if draft.recipient_input == DraftRecipientInput::default() {
@@ -725,6 +733,14 @@ pub fn recover_draft_editing(database: &Database) -> Result<()> {
     database.with_connection(|db| {
         let transaction = db.transaction()?;
         transaction.execute("UPDATE drafts SET editing=0 WHERE editing=1", [])?;
+        transaction.execute(
+            "UPDATE compose_assets SET account_id=(SELECT account_id FROM drafts WHERE id=compose_assets.compose_id)
+             WHERE EXISTS (SELECT 1 FROM draft_edit_sessions WHERE draft_id=compose_assets.compose_id)
+               AND EXISTS (SELECT 1 FROM drafts d,json_each(d.attachments_json) a
+                   WHERE d.id=compose_assets.compose_id AND a.value=compose_assets.id)",
+            [],
+        )?;
+        transaction.execute("DELETE FROM draft_edit_sessions", [])?;
         remove_staged_assets(&transaction, None)?;
         transaction.commit()?;
         Ok(())
@@ -736,6 +752,7 @@ fn remove_staged_assets(db: &Connection, id: Option<&str>) -> Result<()> {
         "DELETE FROM compose_assets
         WHERE (?1 IS NULL OR compose_id=?1)
           AND NOT EXISTS (SELECT 1 FROM outbox WHERE id=compose_assets.compose_id)
+          AND NOT EXISTS (SELECT 1 FROM draft_edit_assets WHERE asset_id=compose_assets.id)
           AND NOT EXISTS (
             SELECT 1 FROM drafts d, json_each(d.attachments_json) a
             WHERE d.id=compose_assets.compose_id AND a.value=compose_assets.id
@@ -747,6 +764,7 @@ fn remove_staged_assets(db: &Connection, id: Option<&str>) -> Result<()> {
 
 fn remove_draft(db: &Connection, id: &str) -> Result<()> {
     retire_remote_draft(db, id)?;
+    edit_sessions::release_session(db, id)?;
     db.execute("DELETE FROM drafts WHERE id=?1", [id])?;
     Ok(())
 }
@@ -863,6 +881,7 @@ pub(crate) fn recover_outbox_for(database: &Database, account_id: Option<&str>) 
             [account_id],
         )?;
         db.execute("DELETE FROM compose_assets WHERE created_at<unixepoch()-86400
+            AND NOT EXISTS(SELECT 1 FROM draft_edit_sessions WHERE draft_id=compose_id)
             AND NOT EXISTS(SELECT 1 FROM drafts WHERE id=compose_id) AND NOT EXISTS(SELECT 1 FROM outbox WHERE id=compose_id)", [])?;
         Ok(())
     })

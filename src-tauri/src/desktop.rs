@@ -30,11 +30,12 @@ const EXIT_READY: u8 = 2;
 const PREPARE_QUIT: &str = "pipit:prepare-quit";
 const QUIT_FAILED: &str = "pipit:quit-failed";
 
-type QuitReply = Result<(), String>;
+type QuitReply = Result<bool, String>;
 
 struct PendingQuit {
     id: u64,
     reply: oneshot::Sender<QuitReply>,
+    operation: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Default)]
@@ -44,11 +45,28 @@ pub(crate) struct QuitPreparation {
 }
 
 impl QuitPreparation {
-    fn begin(&self) -> Result<(u64, oneshot::Receiver<QuitReply>), CoreError> {
+    fn begin(
+        &self,
+    ) -> Result<(u64, oneshot::Receiver<()>, oneshot::Receiver<QuitReply>), CoreError> {
         let id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let (reply, response) = oneshot::channel();
-        *self.pending.lock().map_err(|_| quit_state_error())? = Some(PendingQuit { id, reply });
-        Ok((id, response))
+        let (operation, started) = oneshot::channel();
+        *self.pending.lock().map_err(|_| quit_state_error())? = Some(PendingQuit {
+            id,
+            reply,
+            operation: Some(operation),
+        });
+        Ok((id, started, response))
+    }
+
+    fn start_operation(&self, id: u64) -> Result<(), CoreError> {
+        let mut pending = self.pending.lock().map_err(|_| quit_state_error())?;
+        if let Some(active) = pending.as_mut().filter(|active| active.id == id) {
+            if let Some(operation) = active.operation.take() {
+                let _ = operation.send(());
+            }
+        }
+        Ok(())
     }
 
     fn take(&self, id: u64) -> Result<Option<PendingQuit>, CoreError> {
@@ -66,30 +84,46 @@ fn quit_state_error() -> CoreError {
 }
 
 #[tauri::command]
+pub fn begin_quit_operation(
+    state: tauri::State<'_, AppState>,
+    request_id: u64,
+) -> Result<(), IpcError> {
+    Ok(state.quit_preparation.start_operation(request_id)?)
+}
+
+#[tauri::command]
 pub fn complete_quit_preparation(
     state: tauri::State<'_, AppState>,
     request_id: u64,
     error: Option<String>,
+    cancelled: Option<bool>,
 ) -> Result<(), IpcError> {
     if let Some(pending) = state.quit_preparation.take(request_id)? {
-        let _ = pending.reply.send(error.map_or(Ok(()), Err));
+        let _ = pending
+            .reply
+            .send(error.map_or(Ok(!cancelled.unwrap_or(false)), Err));
     }
     Ok(())
 }
 
 async fn prepare_quit(app: &AppHandle, preparation: &QuitPreparation) -> QuitReply {
     let Some(window) = app.get_webview_window("main") else {
-        return Ok(());
+        return Ok(true);
     };
     #[derive(Clone, serde::Serialize)]
     struct Request {
         request_id: u64,
     }
-    let (request_id, reply) = preparation.begin().map_err(|error| error.to_string())?;
+    focus(app);
+    let (request_id, started, mut reply) =
+        preparation.begin().map_err(|error| error.to_string())?;
     let outcome = match window.emit(PREPARE_QUIT, Request { request_id }) {
-        Ok(()) => match tokio::time::timeout(Duration::from_secs(12), reply).await {
-            Ok(Ok(result)) => result,
-            _ => Err("写信窗口未确认保存。请检查草稿后重试退出。".into()),
+        Ok(()) => tokio::select! {
+            result = &mut reply => result.unwrap_or_else(|_| Err("写信窗口未确认关闭，请重试退出。".into())),
+            _ = started => match tokio::time::timeout(Duration::from_secs(12), &mut reply).await {
+                Ok(Ok(result)) => result,
+                _ => Err("写信窗口未确认本机保存或撤销。请检查草稿后重试退出。".into()),
+            },
         },
         Err(_) => Err("无法请求写信窗口保存草稿，请重试退出。".into()),
     };
@@ -406,16 +440,22 @@ fn quit_app(app: &AppHandle) {
         )
         .is_err()
     {
+        focus(app);
         return;
     }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = handle.state::<AppState>();
-        if let Err(message) = prepare_quit(&handle, &state.quit_preparation).await {
-            state.exit.store(EXIT_RUNNING, Ordering::Release);
-            focus(&handle);
-            let _ = handle.emit_to("main", QUIT_FAILED, message);
-            return;
+        match prepare_quit(&handle, &state.quit_preparation).await {
+            Ok(true) => {}
+            result => {
+                state.exit.store(EXIT_RUNNING, Ordering::Release);
+                focus(&handle);
+                if let Err(message) = result {
+                    let _ = handle.emit_to("main", QUIT_FAILED, message);
+                }
+                return;
+            }
         }
         state.mail.shutdown().await;
         let _ = state.search.shutdown().await;
@@ -453,20 +493,25 @@ mod tests {
     #[test]
     fn quit_preparation_ignores_late_replies_from_a_previous_attempt() {
         let preparation = QuitPreparation::default();
-        let (first, mut expired) = preparation.begin().unwrap();
+        let (first, _, mut expired) = preparation.begin().unwrap();
         drop(preparation.take(first).unwrap().unwrap());
         assert!(expired.try_recv().is_err());
 
-        let (second, mut current) = preparation.begin().unwrap();
+        let (second, mut started, mut current) = preparation.begin().unwrap();
         assert_ne!(first, second);
         assert!(preparation.take(first).unwrap().is_none());
+        assert!(started.try_recv().is_err());
+        preparation.start_operation(first).unwrap();
+        assert!(started.try_recv().is_err());
+        preparation.start_operation(second).unwrap();
+        assert_eq!(started.try_recv().unwrap(), ());
         preparation
             .take(second)
             .unwrap()
             .unwrap()
             .reply
-            .send(Ok(()))
+            .send(Ok(true))
             .unwrap();
-        assert_eq!(current.try_recv().unwrap(), Ok(()));
+        assert_eq!(current.try_recv().unwrap(), Ok(true));
     }
 }

@@ -1,6 +1,9 @@
 use crate::{mail_commands::safe_filename, AppState};
 use pipit_core::{
-    compose::{ComposeAsset, ComposeFile, Draft, Outgoing, MAX_COMPOSE_ATTACHMENT_BYTES},
+    compose::{
+        ComposeAsset, ComposeFile, Draft, DraftEditSession, DraftEditor, Outgoing,
+        MAX_COMPOSE_ATTACHMENT_BYTES,
+    },
     error::IpcError,
     signatures::{self, AccountSignature},
     CoreError,
@@ -52,8 +55,11 @@ pub async fn save_draft(
     state: State<'_, AppState>,
     draft: Draft,
     immediate: bool,
+    session_id: String,
 ) -> Result<(), IpcError> {
-    state.mail.save_open_draft(&draft, immediate)?;
+    state
+        .mail
+        .save_session_draft(&draft, &session_id, immediate)?;
     if immediate {
         state.mail.wake(Some(&draft.account_id)).await;
     }
@@ -66,8 +72,38 @@ pub fn delete_draft(state: State<'_, AppState>, id: String) -> Result<(), IpcErr
 }
 
 #[tauri::command]
-pub fn finish_draft_edit(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
-    Ok(state.mail.finish_draft_edit(&id)?)
+pub fn begin_draft_edit(
+    state: State<'_, AppState>,
+    draft: Draft,
+) -> Result<DraftEditSession, IpcError> {
+    Ok(state.mail.begin_draft_edit(&draft)?)
+}
+
+#[tauri::command]
+pub fn finish_draft_edit(
+    state: State<'_, AppState>,
+    id: String,
+    session_id: String,
+) -> Result<(), IpcError> {
+    Ok(state.mail.finish_draft_edit_session(&id, &session_id)?)
+}
+
+#[tauri::command]
+pub fn accept_draft_edit(
+    state: State<'_, AppState>,
+    draft: Draft,
+    session_id: String,
+) -> Result<(), IpcError> {
+    Ok(state.mail.accept_draft_edit(&draft, &session_id)?)
+}
+
+#[tauri::command]
+pub fn discard_draft_edit(
+    state: State<'_, AppState>,
+    id: String,
+    session_id: String,
+) -> Result<(), IpcError> {
+    Ok(state.mail.discard_draft_edit(&id, &session_id)?)
 }
 
 #[tauri::command]
@@ -146,10 +182,14 @@ pub fn remove_compose_asset(
 }
 
 #[tauri::command]
-pub async fn queue_send(state: State<'_, AppState>, draft: Draft) -> Result<(), IpcError> {
+pub async fn queue_send(
+    state: State<'_, AppState>,
+    draft: Draft,
+    session_id: String,
+) -> Result<(), IpcError> {
     let mail = state.mail.clone();
     Ok(
-        tauri::async_runtime::spawn_blocking(move || mail.queue_send(&draft))
+        tauri::async_runtime::spawn_blocking(move || mail.queue_session_send(&draft, &session_id))
             .await
             .map_err(|_| CoreError::Internal("无法将邮件加入发件箱，请重试".into()))??,
     )
@@ -166,6 +206,6 @@ pub fn retry_outbox(state: State<'_, AppState>, id: String) -> Result<(), IpcErr
 }
 
 #[tauri::command]
-pub fn edit_outbox(state: State<'_, AppState>, id: String) -> Result<Draft, IpcError> {
-    Ok(state.mail.edit_outgoing(&id)?)
+pub fn edit_outbox(state: State<'_, AppState>, id: String) -> Result<DraftEditor, IpcError> {
+    Ok(state.mail.draft_editor(state.mail.edit_outgoing(&id)?)?)
 }

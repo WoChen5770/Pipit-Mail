@@ -12,7 +12,7 @@ import { WindowsTitleBar } from "./components/WindowsTitleBar";
 import { useAppLifecycle, useAppStore } from "./lib/app-state";
 import { draftItemKey, draftItemTarget, type DraftItem } from "./lib/drafts";
 import { command, native, onCoreEvent } from "./lib/ipc";
-import type { Draft } from "./lib/types";
+import type { DraftEditor } from "./lib/types";
 import { useWorkspace } from "./store";
 
 type Pane = "sidebar_width" | "list_width";
@@ -128,10 +128,11 @@ export function App() {
     if (draftScope?.account_id && !accounts.some(({ id }) => id === draftScope.account_id)) setView("drafts");
   }, [accounts, draftScope, setView]);
   const uiStyle = preferences.ui_style;
-  const utilityView = view === "outbox" || view === "attachments" || view === "contacts" || view === "drafts";
-  const sidebarMax = utilityView ? 340 : Math.max(MIN_SIDEBAR, Math.min(340, windowWidth - MIN_LIST - MIN_READER - 2));
+  const layoutGaps = uiStyle === "floating_island" ? 40 : 2;
+  const utilityView = view === "outbox" || view === "attachments" || view === "contacts";
+  const sidebarMax = utilityView ? 340 : Math.max(MIN_SIDEBAR, Math.min(340, windowWidth - MIN_LIST - MIN_READER - layoutGaps));
   const sidebarWidth = Math.max(MIN_SIDEBAR, Math.min(sidebarMax, sidebar ?? preferences.sidebar_width));
-  const listMax = Math.max(MIN_LIST, Math.min(600, windowWidth - sidebarWidth - MIN_READER - 2));
+  const listMax = Math.max(MIN_LIST, Math.min(600, windowWidth - sidebarWidth - MIN_READER - layoutGaps));
   const listWidth = Math.max(MIN_LIST, Math.min(listMax, list ?? preferences.list_width));
   const saveWidth = (pane: Pane, width: number) => {
     const settings = useAppStore.getState().preferences;
@@ -146,7 +147,7 @@ export function App() {
     if (accounts.length) showComposer(request);
     else setAccountForm("new");
   };
-  const editing = (draft: Draft) => showComposer({ draft });
+  const editing = (editor: DraftEditor) => showComposer(editor);
   const openDraft = async (item: DraftItem, isCurrent: () => boolean) => {
     const key = draftItemKey(item);
     const pending = pendingDraftOpens.current;
@@ -155,11 +156,13 @@ export function App() {
     pending.add(key);
     setOpeningDrafts(new Set(pending));
     try {
-      const draft = await command("open_draft_item", draftItemTarget(item));
-      if (isCurrent() && version === composeVersion.current && !document.querySelector('[role="dialog"]')) editing(draft);
-      else {
+      const editor = await command("open_draft_item", draftItemTarget(item));
+      if (isCurrent() && version === composeVersion.current && !document.querySelector('[role="dialog"]')) {
+        editing(editor);
+        return editor.draft.id;
+      } else {
         // Opening a server item can return a newly imported draft ID.
-        await command("finish_draft_edit", { id: draft.id }).catch((error: Error) => setError(error.message));
+        await command("finish_draft_edit", { id: editor.draft.id, sessionId: editor.session.session_id }).catch((error: Error) => setError(error.message));
       }
     } finally {
       pending.delete(key);
@@ -193,7 +196,8 @@ export function App() {
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
     {view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
       <Contacts searchInput={searchInput} onCompose={(recipient) => compose({ kind: "new", recipient })} /> : view === "drafts" ?
-      draftScope && <Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} /> :
+      draftScope && <Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} width={listWidth}
+        divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} /> :
       <MailboxPanes view={view} width={listWidth} searchInput={searchInput} uiStyle={uiStyle} onReply={(kind, message) => compose({ kind, message })}
         divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} />}
     <Settings />

@@ -1,7 +1,7 @@
 use super::{
-    ensure_draft_not_queued, insert_compose_asset, persist_draft, read_draft, remove_draft,
-    safe_message_id, ComposeAsset, ComposeKind, Draft, DraftRecipientInput, DraftSender,
-    SELECT_DRAFT,
+    edit_sessions::begin_session_in, ensure_draft_not_queued, insert_compose_asset, persist_draft,
+    read_draft, remove_draft, safe_message_id, ComposeAsset, ComposeKind, Draft,
+    DraftRecipientInput, DraftSender, SELECT_DRAFT,
 };
 use crate::{
     aliases::address_key,
@@ -14,7 +14,11 @@ use crate::{
 use mail_parser::{decoders::html::html_to_text, Address, MessageParser, MimeHeaders, PartType};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+mod preview;
+pub use preview::{DraftPreview, DraftPreviewAsset};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct DraftListRequest {
@@ -35,6 +39,11 @@ pub struct DraftItem {
     pub remote: bool,
     pub sync_error: Option<String>,
     pub conflict_kind: Option<String>,
+    pub recipient_summary: String,
+    pub snippet: Option<String>,
+    pub attachment_count: Option<u64>,
+    pub preview_version: String,
+    pub logical_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -110,7 +119,8 @@ pub(crate) fn draft_mailboxes_in(
 }
 
 const ITEM_FIELDS: &str =
-    "id,account_id,folder_id,subject,updated_at,remote,sync_error,conflict_kind";
+    "id,account_id,folder_id,subject,updated_at,remote,sync_error,conflict_kind,
+     to_json,cc_json,bcc_json,body,attachment_count,body_known,version";
 
 fn scoped_items() -> String {
     format!(
@@ -118,6 +128,10 @@ fn scoped_items() -> String {
         remote_items AS (
             SELECT m.id,m.account_id,f.id AS folder_id,m.subject,m.date AS updated_at,
                 m.to_json,m.cc_json,m.bcc_json,m.body_text,
+                CASE WHEN m.eml_path IS NOT NULL THEN (SELECT count(*) FROM attachments a WHERE a.message_id=m.id) END AS attachment_count,
+                (m.eml_path IS NOT NULL OR m.body_text<>'') AS body_known,
+                json_array(m.subject,m.sender_name,m.sender_address,m.to_json,m.cc_json,m.bcc_json,
+                    m.body_text,m.eml_path,mf.uidvalidity,mf.uid) AS version,
                 row_number() OVER (PARTITION BY m.id ORDER BY f.id IS NOT b.folder_id,f.id) AS placement
             {REMOTE_DRAFT_PLACEMENTS}
                 AND {NOT_MIRRORED_DRAFT}
@@ -126,26 +140,68 @@ fn scoped_items() -> String {
                 AND (?2 IS NOT NULL OR ?1 IS NULL OR f.id=b.folder_id)
         ), items AS (
             SELECT d.id,d.account_id,b.folder_id,d.subject,d.updated_at,0 AS remote,d.sync_error,
-                d.conflict_kind,d.to_json,d.cc_json,d.bcc_json,d.html || d.signature_html AS body
+                d.conflict_kind,d.to_json,d.cc_json,d.bcc_json,d.html || d.signature_html AS body,
+                json_array_length(d.attachments_json) AS attachment_count,1 AS body_known,
+                json_array(d.subject,d.sender_json,d.to_json,d.cc_json,d.bcc_json,d.html,d.signature_html,
+                    d.attachments_json,d.recipient_input_json,d.revision,d.updated_at) AS version
             FROM drafts d JOIN primary_mailboxes b USING(account_id)
             WHERE (?1 IS NULL OR d.account_id=?1) AND (?2 IS NULL OR b.folder_id=?2)
             UNION ALL
-            SELECT id,account_id,folder_id,subject,updated_at,1,NULL,NULL,to_json,cc_json,bcc_json,body_text
+            SELECT id,account_id,folder_id,subject,updated_at,1,NULL,NULL,to_json,cc_json,bcc_json,body_text,
+                attachment_count,body_known,version
             FROM remote_items WHERE placement=1
         )"
     )
 }
 
 fn item_from_row(row: &Row<'_>) -> rusqlite::Result<DraftItem> {
+    let remote: bool = row.get(5)?;
+    let recipients = (8..=10)
+        .map(|index| row.get::<_, String>(index))
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .flat_map(|json| decode_addresses(json))
+        .collect::<Vec<_>>();
+    let summary = recipients.first().map_or_else(String::new, |first| {
+        let first = if first.name.is_empty() {
+            &first.address
+        } else {
+            &first.name
+        };
+        if recipients.len() > 1 {
+            format!("{first} 等 {} 人", recipients.len())
+        } else {
+            first.clone()
+        }
+    });
+    let body: String = row.get(11)?;
+    let snippet = row.get::<_, bool>(13)?.then(|| {
+        let text = if remote { body } else { html_to_text(&body) };
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(220)
+            .collect()
+    });
+    let version: String = row.get(14)?;
     Ok(DraftItem {
         id: row.get(0)?,
         account_id: row.get(1)?,
         folder_id: row.get(2)?,
         subject: row.get(3)?,
         updated_at: row.get(4)?,
-        remote: row.get(5)?,
+        remote,
         sync_error: row.get(6)?,
         conflict_kind: row.get(7)?,
+        recipient_summary: summary,
+        snippet,
+        attachment_count: row.get(12)?,
+        preview_version: Sha256::digest(version.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+        logical_id: row.get(0)?,
     })
 }
 
@@ -208,7 +264,7 @@ fn list_items(db: &Connection, request: &DraftListRequest) -> Result<DraftListPa
         });
     }
     let mut statement = db.prepare_cached(&format!(
-        "{scope} SELECT {ITEM_FIELDS},to_json,cc_json,bcc_json,body
+        "{scope} SELECT {ITEM_FIELDS}
          FROM items ORDER BY updated_at DESC,id"
     ))?;
     let mut rows = statement.query(params![account, folder])?;
@@ -380,8 +436,9 @@ impl MailSync {
             return self.database.with_connection(|db| {
                 let tx = db.transaction()?;
                 let local = local_draft(&tx, id, Some(account_id), folder_id)?;
+                ensure_closed(&local)?;
                 ensure_draft_not_queued(&tx, id)?;
-                tx.execute("UPDATE drafts SET editing=1 WHERE id=?1", [id])?;
+                begin_session_in(&tx, &local.draft, "local")?;
                 tx.commit()?;
                 Ok(local.draft)
             });
@@ -400,6 +457,7 @@ impl MailSync {
                     return Err(draft_changed());
                 }
                 let draft = store_remote_draft(&tx, &source, &prepared, None)?;
+                begin_session_in(&tx, &draft, "remote")?;
                 tx.commit()?;
                 Ok(draft)
             })?

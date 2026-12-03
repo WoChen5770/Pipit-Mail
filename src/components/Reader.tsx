@@ -15,7 +15,7 @@ import { SenderContactAction } from "./SenderContact";
 
 export type ReplyMode = "reply" | "reply_all" | "forward";
 
-function documentHtml(html: string, stylesheet: string, uiStyle: import("../lib/types").UiStyle, lightCanvas: boolean, allowRemote: boolean) {
+export function documentHtml(html: string, stylesheet: string, uiStyle: import("../lib/types").UiStyle, lightCanvas: boolean, allowRemote: boolean) {
   const dark = uiStyle === "obsidian_precision" && !lightCanvas;
   const palette = dark ? ["#161a23", "#c1cad9", "#6c9cff", "#7e889d", "rgba(255,255,255,0.1)"] : {
     warm_editorial: ["#fffdf9", "#3b322b", "#b85332", "#807368", "#ede6dc"],

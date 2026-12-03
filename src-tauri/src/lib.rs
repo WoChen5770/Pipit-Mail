@@ -178,7 +178,10 @@ pub fn run() {
                 .find(|window| window.label == "main")
                 .ok_or("Missing main window configuration")?;
             let opener_app = app.handle().clone();
-            let main_window = WebviewWindowBuilder::from_config(app, main)?;
+            let main_window = WebviewWindowBuilder::from_config(app, main)?
+                .initialization_script_for_all_frames(
+                "window.addEventListener('contextmenu', event => event.preventDefault(), true);",
+            );
             #[cfg(target_os = "windows")]
             let main_window = main_window
                 .decorations(false)
@@ -191,6 +194,20 @@ pub fn run() {
                     NewWindowResponse::Deny
                 })
                 .build()?;
+            #[cfg(target_os = "windows")]
+            _main_window.with_webview(|webview| {
+                // SAFETY: Tauri runs this callback on the UI thread that owns the controller.
+                let result = unsafe {
+                    webview
+                        .controller()
+                        .CoreWebView2()
+                        .and_then(|webview| webview.Settings())
+                        .and_then(|settings| settings.SetAreDefaultContextMenusEnabled(false))
+                };
+                if let Err(error) = result {
+                    eprintln!("Could not disable browser context menus: {error}");
+                }
+            })?;
             #[cfg(target_os = "windows")]
             if let Err(error) = windows_titlebar::attach(&_main_window) {
                 eprintln!("Could not enable the Windows snap layout button: {error}");
@@ -263,6 +280,9 @@ pub fn run() {
             compose_commands::save_account_signature,
             compose_commands::list_drafts,
             compose_commands::save_draft,
+            compose_commands::begin_draft_edit,
+            compose_commands::accept_draft_edit,
+            compose_commands::discard_draft_edit,
             compose_commands::delete_draft,
             compose_commands::finish_draft_edit,
             compose_commands::list_compose_assets,
@@ -273,8 +293,10 @@ pub fn run() {
             compose_commands::retry_outbox,
             compose_commands::edit_outbox,
             desktop::complete_quit_preparation,
+            desktop::begin_quit_operation,
             draft_commands::list_draft_items,
             draft_commands::open_draft_item,
+            draft_commands::get_draft_preview,
             draft_commands::delete_draft_item,
             draft_commands::resolve_draft_conflict,
             draft_commands::get_draft_mailboxes,

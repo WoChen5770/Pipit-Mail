@@ -1,4 +1,5 @@
 use super::{
+    edit_sessions::{ensure_session, release_session},
     encode, ensure_draft_not_queued, insert_compose_asset, outgoing_message_id, remove_draft,
     rewrite_compose_asset_urls, validate_draft, validate_sender, ComposeAsset, Draft,
 };
@@ -23,6 +24,14 @@ struct IndividualCopy {
 
 impl MailSync {
     pub fn queue_send(&self, draft: &Draft) -> Result<()> {
+        self.queue_send_with_session(draft, None)
+    }
+
+    pub fn queue_session_send(&self, draft: &Draft, token: &str) -> Result<()> {
+        self.queue_send_with_session(draft, Some(token))
+    }
+
+    fn queue_send_with_session(&self, draft: &Draft, token: Option<&str>) -> Result<()> {
         validate_draft(draft)?;
         if draft.recipient_input.is_pending() {
             return Err(CoreError::InvalidInput("请先确认收件人地址".into()));
@@ -33,6 +42,9 @@ impl MailSync {
             return Err(CoreError::InvalidInput("请先启用发件账户".into()));
         }
         let already_submitted = self.database.with_connection(|db| {
+            if let Some(token) = token {
+                ensure_session(db, &draft.id, token)?;
+            }
             if submitted_individually(db, &draft.id)? {
                 return Ok(true);
             }
@@ -53,8 +65,12 @@ impl MailSync {
             self.database.with_connection(|db| {
                 let transaction = db.transaction()?;
                 ensure_draft_not_queued(&transaction, &draft.id)?;
+                if let Some(token) = token {
+                    ensure_session(&transaction, &draft.id, token)?;
+                }
                 validate_sender(&transaction, &account, draft)?;
                 insert_outgoing(&transaction, draft, &eml)?;
+                release_session(&transaction, &draft.id)?;
                 transaction.execute(
                     "DELETE FROM compose_assets WHERE compose_id=?1
                         AND id NOT IN (SELECT value FROM json_each(?2))",

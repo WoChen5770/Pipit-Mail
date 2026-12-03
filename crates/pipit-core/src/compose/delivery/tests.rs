@@ -832,3 +832,48 @@ fn replacement_keeps_the_new_mirror_and_a_late_commit_cannot_restore_a_discarded
         })
         .unwrap();
 }
+
+#[test]
+fn restoring_a_session_retires_its_uncertain_write_and_keeps_revision_history() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    insert_draft_mailbox(&fixture, &owner);
+    let id = Uuid::new_v4().to_string();
+    fixture
+        .database
+        .with_connection(|db| {
+            db.execute(
+                "INSERT INTO drafts(id,account_id,subject,updated_at) VALUES (?1,?2,'original',13)",
+                params![id, owner],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let original = fixture.sync.drafts(None).unwrap().remove(0);
+    let session = fixture.sync.begin_draft_edit(&original).unwrap();
+    let mut current = original.clone();
+    current.subject = "autosaved".into();
+    fixture
+        .sync
+        .save_session_draft(&current, &session.session_id, true)
+        .unwrap();
+    let write = fixture
+        .database
+        .with_connection(|db| Ok(reserve_write(db, &id, &owner, "drafts", 2)?.unwrap()))
+        .unwrap();
+    fixture
+        .sync
+        .discard_draft_edit(&id, &session.session_id)
+        .unwrap();
+    assert_eq!(fixture.sync.drafts(None).unwrap()[0], original);
+    fixture.database.with_connection(|db| {
+        assert!(!commit_mirror(db, &write, 11, &[MirrorMatch { uid: 25, provider_id: None }])?);
+        let state: (i64, Option<i64>) = db.query_row("SELECT revision,remote_uid FROM drafts WHERE id=?1", [&id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        assert_eq!(state, (3, None));
+        let retired: bool = db.query_row("SELECT retired AND uidvalidity=11 AND uid=25 FROM draft_mirrors WHERE message_id=?1", [&write.message_id], |row| row.get(0))?;
+        assert!(retired);
+        let next = reserve_write(db, &id, &owner, "drafts", 3)?.unwrap();
+        assert_ne!(next.message_id, write.message_id);
+        Ok(())
+    }).unwrap();
+}

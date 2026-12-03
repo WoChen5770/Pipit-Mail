@@ -4,7 +4,7 @@ import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
 import { Bold, Italic, List, Link as LinkIcon } from "lucide-react";
 import { Button } from "./ui/button";
-import { useEffect, useImperativeHandle, useLayoutEffect, type ReactNode, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
 import { signatureAttribute } from "../lib/compose-signature";
 
 const ComposeDocument = Node.create({
@@ -28,10 +28,11 @@ export interface EditorHandle {
 }
 
 export function Editor({ value, onChange, placeholder = "邮件正文", handle, compose = false, disabled = false, toolbarActions }: {
-  value: string; onChange: (html: string, signatureChanged: boolean) => void;
+  value: string; onChange: (html: string, signatureChanged: boolean, userEdit: boolean) => void;
   placeholder?: string; handle?: Ref<EditorHandle>; compose?: boolean; disabled?: boolean;
   toolbarActions?: ReactNode;
 }) {
+  const initialized = useRef(false);
   const editor = useEditor({
     // Suspense can delay mounting long enough for TipTap to destroy a render-time editor.
     immediatelyRender: false,
@@ -46,10 +47,12 @@ export function Editor({ value, onChange, placeholder = "邮件正文", handle, 
     ],
     content: value,
     editorProps: { attributes: { class: "prose-editor", role: "textbox", "aria-multiline": "true", "aria-label": placeholder } },
+    onCreate: ({ editor: current }) => { initialized.current = true; onChange(current.getHTML(), false, false); },
     onUpdate: ({ editor: current, transaction }) => {
+      if (!transaction.docChanged || transaction.before.eq(current.state.doc)) return;
       const before = transaction.before.children.find((node) => node.type.name === ComposeSignature.name);
       const after = current.state.doc.children.find((node) => node.type.name === ComposeSignature.name);
-      onChange(current.getHTML(), before ? !after?.eq(before) : Boolean(after));
+      onChange(current.getHTML(), initialized.current && (before ? !after?.eq(before) : Boolean(after)), initialized.current);
     },
   });
   useImperativeHandle(handle, () => ({
@@ -69,6 +72,7 @@ export function Editor({ value, onChange, placeholder = "邮件正文", handle, 
   useEffect(() => {
     if (editor && !editor.isDestroyed && !editor.view.composing && editor.getHTML() !== value) {
       editor.commands.setContent(value, { emitUpdate: false });
+      onChange(editor.getHTML(), false, false);
     }
   }, [editor, value]);
   return <div className={compose ? "editor-shell compose-editor" : "editor-shell"}>

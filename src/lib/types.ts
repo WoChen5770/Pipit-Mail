@@ -7,6 +7,8 @@ export interface Preferences {
   group_matching_messages: boolean;
   full_sync_interval_minutes: number;
   fallback_poll_interval_seconds: number;
+  draft_autosave_enabled: boolean;
+  draft_autosave_interval_seconds: number | null;
   load_remote_images: boolean;
   close_to_tray: boolean;
   close_to_tray_hint_shown: boolean;
@@ -149,6 +151,8 @@ export interface Draft {
   recipient_input?: { to: string; cc: string; bcc: string };
 }
 export interface ComposeAsset { id: string; filename: string; mime_type: string; size: number; inline: boolean }
+export interface DraftEditSession { session_id: string; draft_id: string; original: Draft | null }
+export interface DraftEditor { draft: Draft; session: DraftEditSession }
 export interface Outgoing { id: string; account_id: string; draft: Draft; state: string; last_error: string | null; smtp_accepted: boolean }
 export type AttachmentCategory = "all" | "documents" | "images" | "archives" | "other";
 export type AttachmentSort = "newest" | "oldest" | "name" | "size";

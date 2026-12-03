@@ -1,7 +1,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { command, native } from "./ipc";
 
-type FlushComposer = (signal: AbortSignal) => Promise<void>;
+type FlushComposer = (signal: AbortSignal, beginOperation: () => Promise<void>) => Promise<boolean>;
 let flushComposer: FlushComposer | undefined;
 
 export function registerComposeQuitPreparation(flush: FlushComposer) {
@@ -42,10 +42,18 @@ export function listenForComposeQuit(onError: (error: string) => void) {
     const controller = new AbortController();
     preparing = controller;
     let error: string | undefined;
-    try { await flushComposer?.(controller.signal); }
+    let cancelled = false;
+    const beginOperation = () => command("begin_quit_operation", { requestId });
+    try {
+      if (flushComposer) cancelled = !await flushComposer(controller.signal, beginOperation);
+      else await beginOperation();
+    }
     catch (failure) { error = message(failure); }
     if (controller.signal.aborted) return;
-    try { await command("complete_quit_preparation", error === undefined ? { requestId } : { requestId, error }); }
+    try {
+      await command("complete_quit_preparation", { requestId, cancelled, ...(error === undefined ? {} : { error }) });
+      if (cancelled || error !== undefined) release();
+    }
     catch (failure) { if (!controller.signal.aborted) onError(message(failure)); }
   }));
   return () => {
