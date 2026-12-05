@@ -37,6 +37,14 @@ fn key(value: &str) -> CredentialUpdate {
         key: Secret::new(value.into()),
     }
 }
+
+fn azure_draft(endpoint: &str, credential: CredentialUpdate) -> TranslationProviderDraft {
+    TranslationProviderDraft::Azure {
+        endpoint: endpoint.into(),
+        region: " EastAsia ".into(),
+        credential,
+    }
+}
 fn selection(translation_enabled: bool, summarization_enabled: bool) -> FeatureSelection {
     FeatureSelection {
         translation_enabled,
@@ -115,6 +123,135 @@ fn defaults_are_disabled_and_do_not_write_a_file() {
     assert!(!temp.path().join(SETTINGS_FILE).exists());
     let reopened = EmailAi::open(temp.path().join(SETTINGS_FILE), secrets).unwrap();
     assert!(!reopened.settings().unwrap().translation_enabled);
+}
+
+#[test]
+fn builtin_translation_switches_and_reopens_without_model_or_key() {
+    let (temp, secrets, ai) = fixture();
+    ai.select_translation_service(TranslationService::Microsoft)
+        .unwrap();
+    let microsoft = ai.select_features(selection(true, false)).unwrap();
+    let first = ai
+        .settings
+        .prepare_action(EmailAiAction::Translate, &microsoft.translation_version)
+        .unwrap();
+    assert!(microsoft.providers.is_empty() && microsoft.translation_enabled);
+    assert_eq!(first.endpoint.host_str(), Some("edge.microsoft.com"));
+    assert!(first.key.is_none());
+
+    let yandex = ai
+        .select_translation_service(TranslationService::Yandex)
+        .unwrap();
+    assert!(yandex.translation_enabled);
+    assert_ne!(yandex.translation_version, microsoft.translation_version);
+    assert_eq!(
+        yandex.summarization_version,
+        microsoft.summarization_version
+    );
+    assert!(ai
+        .settings
+        .prepare_action(EmailAiAction::Translate, &microsoft.translation_version)
+        .is_err());
+    let reopened = EmailAi::open(temp.path().join(SETTINGS_FILE), secrets).unwrap();
+    let second = reopened
+        .settings
+        .prepare_action(EmailAiAction::Translate, &yandex.translation_version)
+        .unwrap();
+    assert_eq!(second.endpoint.host_str(), Some("translate.yandex.net"));
+    assert_eq!(second.provider_id, "yandex");
+    assert!(second.key.is_none());
+}
+
+#[test]
+fn dedicated_translation_credentials_and_versions_are_independent() {
+    let (temp, secrets, ai) = fixture();
+    let azure_endpoint = "https://resource.cognitiveservices.azure.com";
+    ai.select_translation_service(TranslationService::Azure)
+        .unwrap();
+    assert!(ai.select_features(selection(true, false)).is_err());
+    let azure = ai
+        .save_translation_provider(azure_draft(azure_endpoint, key("test-azure-key")))
+        .unwrap();
+    assert_eq!(
+        azure.azure_translation.endpoint,
+        format!("{azure_endpoint}/translator/text/v3.0/translate")
+    );
+    assert_eq!(azure.azure_translation.region, "eastasia");
+    assert!(azure.azure_translation.has_api_key);
+    assert!(!azure.translation_enabled);
+    assert!(ai
+        .save_translation_provider(azure_draft(
+            "https://api.translator.azure.cn",
+            CredentialUpdate::Keep
+        ))
+        .is_err());
+    let translate_only = ai.select_features(selection(true, false)).unwrap();
+    assert!(translate_only.providers.is_empty() && translate_only.translation_enabled);
+    assert!(ai.select_features(selection(true, true)).is_err());
+    ai.save_provider(draft(
+        None,
+        "https://chat.example.test",
+        CredentialUpdate::Remove,
+    ))
+    .unwrap();
+    let both = ai.select_features(selection(true, true)).unwrap();
+    let deep = ai
+        .save_translation_provider(TranslationProviderDraft::DeepL {
+            credential: key("test-deepl-key:fx"),
+        })
+        .unwrap();
+    assert_eq!(deep.deepl_translation.endpoint, config::DEEPL_FREE_ENDPOINT);
+    assert_versions_unchanged(&both, &deep);
+    let switched = ai
+        .select_translation_service(TranslationService::DeepL)
+        .unwrap();
+    assert!(switched.translation_enabled && switched.summarization_enabled);
+    assert_ne!(switched.translation_version, deep.translation_version);
+    assert_eq!(switched.summarization_version, deep.summarization_version);
+    assert!(ai
+        .settings
+        .prepare_action(EmailAiAction::Translate, &deep.translation_version)
+        .is_err());
+    let path = temp.path().join(SETTINGS_FILE);
+    let contents = fs::read_to_string(&path).unwrap();
+    let public = serde_json::to_string(&switched).unwrap();
+    for secret in ["test-azure-key", "test-deepl-key"] {
+        assert!(!contents.contains(secret) && !public.contains(secret));
+    }
+    let reopened = EmailAi::open(path, secrets).unwrap();
+    let route = reopened
+        .settings
+        .prepare_action(EmailAiAction::Translate, &switched.translation_version)
+        .unwrap();
+    assert_eq!(route.service, TranslationService::DeepL);
+    assert_eq!(route.key.unwrap().expose(), "test-deepl-key:fx");
+
+    let replaced = reopened
+        .save_translation_provider(TranslationProviderDraft::DeepL {
+            credential: key("test-pro-key"),
+        })
+        .unwrap();
+    assert_eq!(
+        replaced.deepl_translation.endpoint,
+        config::DEEPL_PRO_ENDPOINT
+    );
+    assert_ne!(replaced.translation_version, switched.translation_version);
+    assert_eq!(
+        replaced.summarization_version,
+        switched.summarization_version
+    );
+    let removed = reopened
+        .save_translation_provider(TranslationProviderDraft::DeepL {
+            credential: CredentialUpdate::Remove,
+        })
+        .unwrap();
+    assert!(removed.azure_translation.has_api_key && removed.summarization_enabled);
+    assert!(!removed.deepl_translation.has_api_key && !removed.translation_enabled);
+    assert_eq!(removed.cleanup_pending, 0);
+    assert_eq!(
+        removed.summarization_version,
+        switched.summarization_version
+    );
 }
 
 #[test]
@@ -957,6 +1094,12 @@ async fn read_mock_request(socket: &mut TcpStream) -> CapturedRequest {
         bytes.extend_from_slice(&buffer[..count]);
     }
     let headers = String::from_utf8(bytes[..header_end].to_vec()).unwrap();
+    let raw = &bytes[header_end..header_end + length];
+    let body = if headers.contains("application/x-www-form-urlencoded") {
+        serde_json::to_value(url::form_urlencoded::parse(raw).collect::<Vec<_>>()).unwrap()
+    } else {
+        serde_json::from_slice(raw).unwrap()
+    };
     CapturedRequest {
         path: headers
             .lines()
@@ -967,7 +1110,7 @@ async fn read_mock_request(socket: &mut TcpStream) -> CapturedRequest {
             .unwrap()
             .to_owned(),
         headers,
-        body: serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap(),
+        body,
     }
 }
 
@@ -1001,6 +1144,292 @@ async fn mock_service(
         let _ = socket.write_all(response.as_bytes()).await;
     });
     (format!("http://{address}/custom/v1"), receiver, server)
+}
+
+#[tokio::test]
+async fn microsoft_builtin_posts_ordered_plain_fragments_without_credentials() {
+    let (_temp, _, ai) = fixture();
+    ai.select_translation_service(TranslationService::Microsoft)
+        .unwrap();
+    let mut features = selection(true, false);
+    features.target_language = TargetLanguage::TraditionalChinese;
+    let settings = ai.select_features(features).unwrap();
+    let mut route = ai
+        .settings
+        .prepare_action(EmailAiAction::Translate, &settings.translation_version)
+        .unwrap();
+    let (endpoint, request, server) = mock_service(
+        "200 OK",
+        serde_json::json!([
+            {"translations": [{"text": "週一開會"}]},
+            {"translations": [{"text": "請回覆這封郵件"}]},
+        ])
+        .to_string(),
+        "",
+        ready(()),
+        true,
+    )
+    .await;
+    route.endpoint = url::Url::parse(&endpoint).unwrap();
+    let pieces = ["会議は月曜日です。", "Please reply to this email."];
+    assert_eq!(
+        ai.client.translate_batch(&route, &pieces).await.unwrap(),
+        ["週一開會", "請回覆這封郵件"]
+    );
+    let request = request.await.unwrap();
+    assert_eq!(
+        request.path,
+        "/custom/v1?isEnterpriseClient=false&to=zh-Hant&textType=plain"
+    );
+    assert_eq!(request.body, serde_json::json!(pieces));
+    assert_eq!(
+        request.header("User-Agent"),
+        Some(concat!("PipitMail/", env!("CARGO_PKG_VERSION")))
+    );
+    assert!(request.header("Authorization").is_none());
+    assert!(request.header("Ocp-Apim-Subscription-Key").is_none());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn yandex_groups_languages_and_restores_input_order_in_traditional_chinese() {
+    const ENGLISH: &str = "Please confirm the shipping address before Friday. Reply to this message with the delivery details.";
+    const JAPANESE: &str = "次の会議は月曜日に始まります。";
+    let (_temp, _, ai) = fixture();
+    ai.select_translation_service(TranslationService::Yandex)
+        .unwrap();
+    let mut features = selection(true, false);
+    features.target_language = TargetLanguage::TraditionalChinese;
+    let settings = ai.select_features(features).unwrap();
+    let mut route = ai
+        .settings
+        .prepare_action(EmailAiAction::Translate, &settings.translation_version)
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    route.endpoint = url::Url::parse(&format!(
+        "http://{}/translate",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_mock_request(&mut socket).await;
+            assert!(request.path.contains("&lang=zh&format=plain"));
+            assert_eq!(
+                request.header("User-Agent"),
+                Some(concat!("PipitMail/", env!("CARGO_PKG_VERSION")))
+            );
+            assert!(request.header("Authorization").is_none());
+            let translations = if request.body == serde_json::json!([["text", JAPANESE]]) {
+                vec!["会议将于星期一开始。"]
+            } else {
+                assert_eq!(
+                    request.body,
+                    serde_json::json!([["text", ENGLISH], ["text", ENGLISH]])
+                );
+                vec!["请确认发货安排。", "请确认第二项发货安排。"]
+            };
+            let body = serde_json::json!({"code": 200, "text": translations}).to_string();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let translations = ai
+        .client
+        .translate_batch(&route, &[ENGLISH, JAPANESE, ENGLISH])
+        .await
+        .unwrap();
+    assert_eq!(
+        translations,
+        [
+            "請確認發貨安排。",
+            "會議將於星期一開始。",
+            "請確認第二項發貨安排。"
+        ]
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires access to the two public browser translation services"]
+async fn live_builtin_mail_translation() {
+    let raw = concat!(
+        "Subject: Project update\r\nContent-Type: text/html; charset=utf-8\r\n\r\n",
+        "<p>Please confirm the shipping address before Friday.</p>",
+        "<p>次の会議は月曜日に始まります。</p>",
+    );
+    let (_mail_temp, mail, id) = cached_mail(raw.as_bytes());
+    for service in [TranslationService::Microsoft, TranslationService::Yandex] {
+        let (_temp, _, ai) = fixture();
+        ai.select_translation_service(service).unwrap();
+        let settings = ai.select_features(selection(true, false)).unwrap();
+        let result = ai
+            .generate(
+                &mail,
+                &id,
+                EmailAiAction::Translate,
+                &settings.translation_version,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", service.label()));
+        assert_eq!(result.provider_id, service.id());
+        let EmailAiOutput::Translation {
+            translated_subject,
+            body_edits,
+        } = result.output
+        else {
+            panic!("expected translation");
+        };
+        assert!(translated_subject.is_some_and(|text| text != "Project update"));
+        assert_eq!(body_edits.len(), 2);
+        assert!(body_edits.iter().all(|edit| edit.text != edit.source));
+    }
+}
+
+#[tokio::test]
+async fn azure_translates_cached_mail_fragments_without_a_chat_model() {
+    let (_temp, _, ai) = fixture();
+    let (_mail_temp, mail, id) = cached_mail(b"Subject: Original subject\r\nFrom: excluded@example.test\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p><a href='https://private.example/path'>Open details</a></p>");
+    let (endpoint, request, server) = mock_service(
+        "200 OK",
+        serde_json::json!([
+            {"translations": [{"text": "譯文主旨"}]},
+            {"translations": [{"text": "<b>開啟詳情</b>"}]},
+        ])
+        .to_string(),
+        "",
+        ready(()),
+        true,
+    )
+    .await;
+    ai.save_translation_provider(azure_draft(&endpoint, key("azure-test-key")))
+        .unwrap();
+    ai.select_translation_service(TranslationService::Azure)
+        .unwrap();
+    let mut features = selection(true, false);
+    features.target_language = TargetLanguage::TraditionalChinese;
+    let active = ai.select_features(features).unwrap();
+    let mut updates = Vec::new();
+    let result = ai
+        .generate_with_progress(
+            &mail,
+            &id,
+            EmailAiAction::Translate,
+            &active.translation_version,
+            |update| {
+                updates.push(update);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.provider_id, "azure");
+    assert_eq!(result.model, "Azure Translator");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].translated_subject.as_deref(), Some("譯文主旨"));
+    assert_eq!(updates[0].body_edits[0].source, "Open details");
+    assert_eq!(updates[0].body_edits[0].text, "<b>開啟詳情</b>");
+    let captured = request.await.unwrap();
+    assert_eq!(
+        captured.path,
+        "/custom/v1/translate?api-version=3.0&to=zh-Hant&textType=plain"
+    );
+    assert_eq!(
+        captured.header("Ocp-Apim-Subscription-Key"),
+        Some("azure-test-key")
+    );
+    assert_eq!(
+        captured.header("Ocp-Apim-Subscription-Region"),
+        Some("eastasia")
+    );
+    assert_eq!(
+        captured.body,
+        serde_json::json!([{"Text": "Original subject"}, {"Text": "Open details"}])
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn translation_connection_test_uses_a_sample_and_preserves_saved_state() {
+    let (_temp, _, ai) = fixture();
+    let (endpoint, request, server) = mock_service(
+        "200 OK",
+        serde_json::json!([{"translations": [{"text": "连接测试"}]}]).to_string(),
+        "",
+        ready(()),
+        true,
+    )
+    .await;
+    let before = ai.settings().unwrap();
+    let test = ai
+        .test_translation_connection(azure_draft(&endpoint, key("draft-key")))
+        .await
+        .unwrap();
+    assert_eq!(test.model, "Azure Translator");
+    let captured = request.await.unwrap();
+    assert_eq!(
+        captured.body,
+        serde_json::json!([{"Text": "This is a translation connection test."}])
+    );
+    assert_eq!(
+        captured.header("Ocp-Apim-Subscription-Key"),
+        Some("draft-key")
+    );
+    assert_eq!(
+        serde_json::to_value(ai.settings().unwrap()).unwrap(),
+        serde_json::to_value(before).unwrap()
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn deepl_uses_native_batch_format_and_rejects_missing_fragments() {
+    let (_temp, _, ai) = fixture();
+    let mut route = ai
+        .settings
+        .prepare_translation_draft(&TranslationProviderDraft::DeepL {
+            credential: key("deepl-test-key:fx"),
+        })
+        .unwrap();
+    assert_eq!(route.endpoint.as_str(), config::DEEPL_FREE_ENDPOINT);
+    let pieces = ["Reference 123", "Please reply by Friday."];
+    let replies = [
+        serde_json::json!({"translations": [{"text": "编号123"}, {"text": "请在星期五之前回复。"}]}),
+        serde_json::json!({"translations": [{"text": "编号123"}]}),
+    ];
+    for (index, reply) in replies.into_iter().enumerate() {
+        let (endpoint, request, server) =
+            mock_service("200 OK", reply.to_string(), "", ready(()), true).await;
+        // Keep the request format and credentials while routing transport to the local fixture.
+        route.endpoint = url::Url::parse(&endpoint).unwrap();
+        route.endpoint.set_path("/v2/translate");
+        let received = ai.client.translate_batch(&route, &pieces).await;
+        if index == 0 {
+            assert_eq!(received.unwrap(), ["编号123", "请在星期五之前回复。"]);
+        } else {
+            assert!(matches!(received, Err(CoreError::Network(_))));
+        }
+        let captured = request.await.unwrap();
+        assert_eq!(captured.path, "/v2/translate");
+        assert_eq!(
+            captured.header("Authorization"),
+            Some("DeepL-Auth-Key deepl-test-key:fx")
+        );
+        assert_eq!(
+            captured.body,
+            serde_json::json!({"text": pieces, "target_lang": "ZH-HANS"})
+        );
+        server.await.unwrap();
+    }
 }
 
 #[tokio::test]

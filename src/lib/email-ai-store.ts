@@ -4,6 +4,9 @@ import type { EmailAiSettings } from "./types";
 
 const defaults: EmailAiSettings = {
   providers: [], translation_enabled: false, summarization_enabled: false, target_language: "zh_cn",
+  translation_service: "ai_model",
+  azure_translation: { name: "Azure Translator", endpoint: "https://api.cognitive.microsofttranslator.com/translate", region: "", has_api_key: false },
+  deepl_translation: { name: "DeepL", endpoint: "https://api.deepl.com/v2/translate", region: "", has_api_key: false },
   translation_version: "initial", summarization_version: "initial", cleanup_pending: 0,
 };
 let refreshGeneration = 0;

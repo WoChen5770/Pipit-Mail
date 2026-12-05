@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { DraftItemTarget, DraftListRequest, DraftMailbox, DraftPage, DraftPreview } from "./drafts";
 import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals } from "./types";
 import type { AccountSignature, AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, DraftEditSession, DraftEditor, Outgoing, Rule, RuleResult } from "./types";
-import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationUpdate } from "./types";
+import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationProviderDraft, EmailTranslationService, EmailTranslationUpdate } from "./types";
 import type { Contact, ContactDirectoryPage, ContactDirectoryQuery, ContactHistory, ContactPage, ContactQuery, CorrespondenceScope, MessageContact } from "./types";
 import type { AccountAlias, RecipientMatches } from "./types";
 
@@ -17,6 +17,9 @@ interface Commands {
   delete_email_ai_provider: { args: { id: string }; result: EmailAiSettings };
   select_email_ai_model: { args: { selection: EmailAiModelSelection | null }; result: EmailAiSettings };
   select_email_ai_features: { args: { selection: EmailAiFeatures }; result: EmailAiSettings };
+  select_email_translation_service: { args: { service: EmailTranslationService }; result: EmailAiSettings };
+  save_email_translation_provider: { args: { draft: EmailTranslationProviderDraft }; result: EmailAiSettings };
+  test_email_translation_connection: { args: { draft: EmailTranslationProviderDraft }; result: EmailAiConnectionTest };
   retry_email_ai_cleanup: { args: undefined; result: EmailAiSettings };
   test_email_ai_connection: { args: { draft: EmailAiProviderDraft; model: string }; result: EmailAiConnectionTest };
   run_email_ai: { args: { messageId: string; action: EmailAiAction; configurationVersion: string; onBatch?: Channel<EmailTranslationUpdate> }; result: EmailAiResult };

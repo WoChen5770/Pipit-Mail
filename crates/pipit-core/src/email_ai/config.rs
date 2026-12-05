@@ -10,6 +10,53 @@ pub enum EmailAiAction {
     Summarize,
 }
 
+pub(super) const AZURE_DEFAULT_ENDPOINT: &str =
+    "https://api.cognitive.microsofttranslator.com/translate";
+pub(super) const DEEPL_FREE_ENDPOINT: &str = "https://api-free.deepl.com/v2/translate";
+pub(super) const DEEPL_PRO_ENDPOINT: &str = "https://api.deepl.com/v2/translate";
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslationService {
+    #[default]
+    AiModel,
+    Microsoft,
+    Yandex,
+    Azure,
+    #[serde(rename = "deepl")]
+    DeepL,
+}
+
+impl TranslationService {
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::AiModel => "ai_model",
+            Self::Microsoft => "microsoft",
+            Self::Yandex => "yandex",
+            Self::Azure => "azure",
+            Self::DeepL => "deepl",
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::AiModel => "模型",
+            Self::Microsoft => "微软翻译",
+            Self::Yandex => "Yandex",
+            Self::Azure => "Azure Translator",
+            Self::DeepL => "DeepL",
+        }
+    }
+
+    pub(super) fn builtin_endpoint(self) -> Option<&'static str> {
+        match self {
+            Self::Microsoft => Some("https://edge.microsoft.com/translate/translatetext"),
+            Self::Yandex => Some("https://translate.yandex.net/api/v1/tr.json/translate"),
+            Self::AiModel | Self::Azure | Self::DeepL => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub enum TargetLanguage {
     #[default]
@@ -64,12 +111,23 @@ pub struct ProviderConfig {
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailAiSettings {
     pub providers: Vec<ProviderConfig>,
+    pub translation_service: TranslationService,
+    pub azure_translation: TranslationProviderConfig,
+    pub deepl_translation: TranslationProviderConfig,
     pub translation_enabled: bool,
     pub summarization_enabled: bool,
     pub target_language: TargetLanguage,
     pub translation_version: String,
     pub summarization_version: String,
     pub cleanup_pending: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TranslationProviderConfig {
+    pub name: &'static str,
+    pub endpoint: String,
+    pub region: String,
+    pub has_api_key: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -88,6 +146,80 @@ pub enum CredentialUpdate {
         key: Secret,
     },
     Remove,
+}
+
+impl CredentialUpdate {
+    fn validate(&self) -> Result<()> {
+        if let Self::Replace { key } = self {
+            // Keep keys within both native stores' size limits; never echo invalid input.
+            if key.expose().is_empty()
+                || key.expose().len() > 1024
+                || !key.expose().bytes().all(|byte| (33..=126).contains(&byte))
+            {
+                return Err(CoreError::InvalidInput(
+                    "API Key 须为 1–1024 字节的可见英文字符，请勿包含空格或换行".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "service", rename_all = "snake_case")]
+pub enum TranslationProviderDraft {
+    Azure {
+        endpoint: String,
+        region: String,
+        credential: CredentialUpdate,
+    },
+    #[serde(rename = "deepl")]
+    DeepL { credential: CredentialUpdate },
+}
+
+pub(super) struct TranslationConnection<'a> {
+    pub service: TranslationService,
+    pub endpoint: Url,
+    pub region: String,
+    pub credential: &'a CredentialUpdate,
+}
+
+impl TranslationProviderDraft {
+    pub(super) fn connection(&self) -> Result<TranslationConnection<'_>> {
+        let (service, endpoint, region, credential) = match self {
+            Self::Azure {
+                endpoint,
+                region,
+                credential,
+            } => (
+                TranslationService::Azure,
+                azure_endpoint(endpoint)?,
+                azure_region(region)?,
+                credential,
+            ),
+            Self::DeepL { credential } => {
+                let endpoint = match credential {
+                    CredentialUpdate::Replace { key } if key.expose().ends_with(":fx") => {
+                        DEEPL_FREE_ENDPOINT
+                    }
+                    _ => DEEPL_PRO_ENDPOINT,
+                };
+                (
+                    TranslationService::DeepL,
+                    Url::parse(endpoint).expect("valid DeepL endpoint"),
+                    String::new(),
+                    credential,
+                )
+            }
+        };
+        credential.validate()?;
+        Ok(TranslationConnection {
+            service,
+            endpoint,
+            region,
+            credential,
+        })
+    }
 }
 
 fn deserialize_secret<'de, D: Deserializer<'de>>(
@@ -119,17 +251,7 @@ impl ProviderDraft {
         if let Some(id) = &self.id {
             validate_id(id)?;
         }
-        if let CredentialUpdate::Replace { key } = &self.credential {
-            // Keep keys within both native stores' size limits; never echo invalid input.
-            if key.expose().is_empty()
-                || key.expose().len() > 1024
-                || !key.expose().bytes().all(|byte| (33..=126).contains(&byte))
-            {
-                return Err(CoreError::InvalidInput(
-                    "API Key 须为 1–1024 字节的可见英文字符，请勿包含空格或换行".into(),
-                ));
-            }
-        }
+        self.credential.validate()?;
         validate_provider(&self.name, &self.endpoint, &self.models)
     }
 }
@@ -163,6 +285,54 @@ pub(super) fn validate_provider(
 }
 
 pub fn normalize_endpoint(value: &str) -> Result<Url> {
+    let mut url = parse_service_endpoint(value)?;
+    let path = url.path().trim_end_matches('/');
+    let path = if path.ends_with("/chat/completions") {
+        path.to_owned()
+    } else {
+        format!("{path}/chat/completions")
+    };
+    url.set_path(&path);
+    Ok(url)
+}
+
+pub(super) fn azure_endpoint(value: &str) -> Result<Url> {
+    let mut url = parse_service_endpoint(if value.trim().is_empty() {
+        AZURE_DEFAULT_ENDPOINT
+    } else {
+        value
+    })?;
+    let path = url.path().trim_end_matches('/');
+    let resource_host = url.host_str().is_some_and(|host| {
+        host.ends_with(".cognitiveservices.azure.com")
+            || host.ends_with(".cognitiveservices.azure.cn")
+    });
+    let path = if path.ends_with("/translate") {
+        path.to_owned()
+    } else if path.is_empty() && resource_host {
+        "/translator/text/v3.0/translate".into()
+    } else {
+        format!("{path}/translate")
+    };
+    url.set_path(&path);
+    Ok(url)
+}
+
+pub(super) fn azure_region(value: &str) -> Result<String> {
+    let value = value.trim();
+    if value.len() > 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(CoreError::InvalidInput(
+            "请输入有效的 Azure 资源区域".into(),
+        ));
+    }
+    Ok(value.to_ascii_lowercase())
+}
+
+fn parse_service_endpoint(value: &str) -> Result<Url> {
     let value = value.trim();
     let invalid = || {
         CoreError::InvalidInput("接口地址无效，请输入 HTTPS 地址或本机环回 HTTP 地址，且不要包含账号、密码、查询参数或片段".into())
@@ -179,7 +349,7 @@ pub fn normalize_endpoint(value: &str) -> Result<Url> {
     {
         return Err(invalid());
     }
-    let mut url = Url::parse(value).map_err(|_| invalid())?;
+    let url = Url::parse(value).map_err(|_| invalid())?;
     if url.host().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -190,13 +360,6 @@ pub fn normalize_endpoint(value: &str) -> Result<Url> {
     {
         return Err(invalid());
     }
-    let path = url.path().trim_end_matches('/');
-    let path = if path.ends_with("/chat/completions") {
-        path.to_owned()
-    } else {
-        format!("{path}/chat/completions")
-    };
-    url.set_path(&path);
     Ok(url)
 }
 

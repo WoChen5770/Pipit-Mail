@@ -42,9 +42,10 @@ function normalizedEndpoint(input: string): string | null {
   }
 }
 
-export function EmailAiProviderEditor({ provider, currentModel, onSaved, onClose }: {
+export function EmailAiProviderEditor({ provider, currentModel, usesModelForTranslation, onSaved, onClose }: {
   provider: EmailAiProvider | null;
   currentModel: { provider: EmailAiProvider; model: string } | null;
+  usesModelForTranslation: boolean;
   onSaved: (settings: EmailAiSettings) => void;
   onClose: () => void;
 }) {
@@ -249,9 +250,10 @@ export function EmailAiProviderEditor({ provider, currentModel, onSaved, onClose
                 {feedback(field)}{feedback(`test-${row.rowId}`)}
               </div>;
             })}
-            {selectedRow && <p className="settings-help">保存后，翻译和总结将共用所选模型。</p>}
+            {selectedRow && <p className="settings-help">{usesModelForTranslation
+              ? "保存后，翻译和总结将共用所选模型。" : "保存后，邮件总结将使用所选模型。"}</p>}
             {!selectedRow && currentModel && <p className="settings-help" role="status">{savedHere
-              ? "保存后将取消当前模型，并关闭邮件翻译和总结。"
+              ? (usesModelForTranslation ? "保存后将取消当前模型，并关闭邮件翻译和总结。" : "保存后将取消当前模型并关闭邮件总结。")
               : `保存后仍使用「${currentModel.provider.name}」的「${currentModel.model}」。`}</p>}
             {draft.models.length > 0 && <p className="settings-help">测试只发送固定示例。所有模型都可以单独测试。</p>}
           </div>

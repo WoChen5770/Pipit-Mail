@@ -38,6 +38,8 @@ ammonia = "4.2"
 cssparser = "0.38"
 html5ever = "0.40"
 dom_query = { version = "0.28", default-features = false }
+whatlang = "0.18"
+zhconv = { version = "0.4.2", default-features = false, features = ["compress", "opencc-hans", "opencc-hant"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

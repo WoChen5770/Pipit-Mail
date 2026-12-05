@@ -2,16 +2,19 @@ import { useEffect, useId, useRef, useState } from "react";
 import { KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
 import { command } from "../lib/ipc";
 import { useEmailAiStore } from "../lib/email-ai-store";
-import { selectedEmailAiModel } from "../lib/email-ai-context";
-import type { EmailAiFeatures, EmailAiModelSelection, EmailAiProvider, TargetLanguage } from "../lib/types";
+import { builtinTranslationProvider, dedicatedTranslationProvider, selectedEmailAiModel } from "../lib/email-ai-context";
+import type { EmailAiFeatures, EmailAiModelSelection, EmailAiProvider, EmailTranslationProviderDraft, EmailTranslationService, TargetLanguage } from "../lib/types";
 import { EmailAiProviderEditor, providerDraft, testProviderModel } from "./EmailAiProviderEditor";
+import { EmailTranslationProviderEditor } from "./EmailTranslationProviderEditor";
 import { Button } from "./ui/button";
 import { Select } from "./ui/select";
 
-const features = [
-  { key: "translation_enabled", label: "邮件翻译" },
-  { key: "summarization_enabled", label: "邮件总结" },
-] as const;
+const pages = {
+  models: { title: "模型配置", description: "管理模型服务商。所选模型用于邮件总结，也可用于邮件翻译。" },
+  translation: { title: "邮件翻译", description: "在阅读器中点击翻译时，会将当前邮件的主题和可读正文发送给所选翻译服务。" },
+  summary: { title: "邮件总结", description: "在阅读器中点击总结时，会将当前邮件的主题和可读正文发送给所选模型。" },
+};
+export type EmailAiSettingsPage = keyof typeof pages;
 
 const languageOptions: { value: TargetLanguage; label: string }[] = [
   { value: "zh_cn", label: "简体中文" }, { value: "zh_tw", label: "繁体中文" }, { value: "en", label: "英语" },
@@ -19,37 +22,56 @@ const languageOptions: { value: TargetLanguage; label: string }[] = [
   { value: "de", label: "德语" }, { value: "es", label: "西班牙语" },
 ];
 
-export function EmailAiSettings() {
+const translationOptions = [
+  { value: "ai_model", label: "当前模型" },
+  { value: "microsoft", label: "微软翻译" },
+  { value: "yandex", label: "Yandex" },
+  { value: "azure", label: "Azure Translator" },
+  { value: "deepl", label: "DeepL" },
+];
+
+export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
   const { settings, loaded, error: loadError, accept, refresh } = useEmailAiStore();
   const [editing, setEditing] = useState<EmailAiProvider | "new" | null>(null);
+  const [editingTranslation, setEditingTranslation] = useState<EmailTranslationProviderDraft["service"] | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [pendingModel, setPendingModel] = useState<EmailAiModelSelection | null>(null);
   const [notice, setNotice] = useState<{ area: string; text: string; error?: boolean } | null>(null);
-  const [shutdownMessage, setShutdownMessage] = useState("");
+  const [automaticallyDisabled, setAutomaticallyDisabled] = useState({
+    translation_enabled: false, summarization_enabled: false,
+  });
   const previousSettings = useRef(settings);
   const operation = useRef<string | null>(null);
   const queuedModel = useRef<EmailAiModelSelection | null>(null);
   const editorOpener = useRef<HTMLButtonElement | null>(null);
+  const translationOpener = useRef<HTMLButtonElement | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const selectionSummary = useRef<HTMLParagraphElement>(null);
   const hintId = useId();
   const { providers } = settings;
   const currentModel = selectedEmailAiModel(providers);
   const hasSelection = currentModel !== null;
+  const translationService = settings.translation_service ?? "ai_model";
+  const builtinProvider = builtinTranslationProvider(translationService);
+  const dedicatedProvider = dedicatedTranslationProvider(settings);
+  const hasTranslation = translationService === "ai_model" ? hasSelection : Boolean(builtinProvider || dedicatedProvider?.has_api_key);
+  const { title, description } = pages[page];
+  const feature = page === "translation" ? "translation_enabled" : "summarization_enabled";
+  const canEnable = page === "translation" ? hasTranslation : hasSelection;
   const ready = loaded && !loadError;
   const disabled = Boolean(busy) || !ready;
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
     const previous = previousSettings.current;
     previousSettings.current = settings;
-    if (hasSelection) {
-      setShutdownMessage("");
-    } else if (selectedEmailAiModel(previous.providers)) {
-      const stopped = features.filter(({ key }) => previous[key] && !settings[key]).map(({ label }) => label);
-      setShutdownMessage(stopped.length ? `${stopped.join("和")}已自动关闭。` : "");
-    }
-  }, [hasSelection, settings]);
+    setAutomaticallyDisabled((current) => {
+      const translation = !hasTranslation && (current.translation_enabled || (previous.translation_enabled && !settings.translation_enabled));
+      const summary = !hasSelection && (current.summarization_enabled || (previous.summarization_enabled && !settings.summarization_enabled));
+      return translation === current.translation_enabled && summary === current.summarization_enabled
+        ? current : { translation_enabled: translation, summarization_enabled: summary };
+    });
+  }, [hasSelection, hasTranslation, settings]);
 
   const run = async (area: string, kind: string, work: () => Promise<void | string>) => {
     if (operation.current) return;
@@ -71,7 +93,7 @@ export function EmailAiSettings() {
     <p className="email-ai-notice" role={notice.error ? "alert" : "status"}>{notice.text}</p>
   );
   const selectFeatures = (patch: Partial<EmailAiFeatures>) => {
-    void run("features", "features", async () => {
+    void run(page, "features", async () => {
       const { translation_enabled, summarization_enabled, target_language } = useEmailAiStore.getState().settings;
       const selection = { translation_enabled, summarization_enabled, target_language, ...patch };
       accept(await command("select_email_ai_features", { selection }));
@@ -109,6 +131,10 @@ export function EmailAiSettings() {
     setEditing(null);
     requestAnimationFrame(() => (editorOpener.current?.isConnected ? editorOpener.current : addButton.current)?.focus());
   };
+  const closeTranslationEditor = () => {
+    setEditingTranslation(null);
+    requestAnimationFrame(() => translationOpener.current?.focus());
+  };
   const removeProvider = (provider: EmailAiProvider) => {
     void run(provider.id, "delete", async () => {
       accept(await command("delete_email_ai_provider", { id: provider.id }));
@@ -132,38 +158,61 @@ export function EmailAiSettings() {
   return <section className="settings-section email-ai-settings">
     <header className="settings-section-heading">
       <div>
-        <h2>AI 模型</h2>
-        <p>只有在邮件中点击翻译或总结时，才会将这封邮件的主题和纯文本正文发送给选中的服务商。</p>
+        <h2>{title}</h2>
+        <p id={page === "models" ? `${hintId}-selection-help` : undefined}>{description}</p>
       </div>
+      {page === "models" && <Button type="button" ref={addButton} size="sm" disabled={disabled} onClick={(event) => openEditor("new", event.currentTarget)}>
+        <Plus aria-hidden="true" />添加服务商
+      </Button>}
     </header>
-    {!loaded && <p role="status" className="settings-help">正在读取 AI 设置…</p>}
+    {!loaded && <p role="status" className="settings-help">正在读取设置…</p>}
     {loadError && <div className="settings-card settings-card-padded">
       <p role="alert" className="email-ai-notice">{loadError}</p>
       <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => void refresh()}>重新读取设置</Button>
     </div>}
 
-    <section className="settings-card email-ai-features" aria-label="翻译和总结设置">
-      {features.map(({ key, label }) => <label className="settings-toggle" key={key}>
-        <strong>{label}</strong>
-        <input type="checkbox" role="switch" checked={hasSelection && settings[key]} disabled={disabled || !hasSelection}
-          aria-describedby={ready && !hasSelection ? hintId : undefined} onChange={(event) => selectFeatures({ [key]: event.target.checked })} />
-      </label>)}
+    {page !== "models" && <section className="settings-card email-ai-features" aria-label={title}>
+      <label className="settings-toggle">
+        <strong>启用{title}</strong>
+        <input type="checkbox" role="switch" checked={canEnable && settings[feature]} disabled={disabled || !canEnable}
+          aria-describedby={ready && !canEnable ? hintId : undefined}
+          onChange={(event) => selectFeatures({ [feature]: event.target.checked })} />
+      </label>
+      {page === "translation" ? <div className="settings-field-row">
+        <span><strong>翻译服务</strong>{dedicatedProvider && <small>{dedicatedProvider.has_api_key ? "已保存 API Key" : "待配置 API Key"}</small>}</span>
+        <div className="email-ai-actions">
+          <Select className="settings-select" ariaLabel="翻译服务" align="end" value={translationService}
+            options={translationOptions} disabled={disabled} onValueChange={(value) => {
+              void run("translation", "translation-service", async () => {
+                accept(await command("select_email_translation_service", { service: value as EmailTranslationService }));
+              });
+            }} />
+          {(translationService === "azure" || translationService === "deepl") && dedicatedProvider && <Button type="button" size="sm" variant="outline"
+            aria-label={"配置 " + dedicatedProvider.name} disabled={disabled} onClick={(event) => {
+              translationOpener.current = event.currentTarget;
+              setNotice(null);
+              setEditingTranslation(translationService);
+            }}>配置</Button>}
+        </div>
+      </div> : <div className="settings-field-row">
+        <strong>当前模型</strong>
+        <span>{currentModel ? <>{currentModel.provider.name} · <code>{currentModel.model}</code></> : "未选择"}</span>
+      </div>}
       <div className="settings-field-row">
-        <span><strong>目标语言</strong><small>翻译和总结都使用此语言。</small></span>
+        <span><strong>目标语言</strong><small>{page === "translation" ? "与邮件总结共用此语言。" : "与邮件翻译共用此语言。"}</small></span>
         <Select className="settings-select" ariaLabel="目标语言" align="end" value={settings.target_language}
           options={languageOptions} disabled={disabled} onValueChange={(value) => selectFeatures({ target_language: value as TargetLanguage })} />
       </div>
-      {ready && !hasSelection &&
+      {ready && !canEnable &&
         <p id={hintId} className="settings-help email-ai-feature-hint" role="status">
-          {shutdownMessage && <strong>{shutdownMessage}</strong>}
-          {!providers.length ? "请先添加服务商，再选择一个模型，即可开启邮件翻译或总结。"
-            : providers.every((provider) => provider.models.length === 0) ? "请在服务商的「编辑」中添加模型并选中一个模型。"
-            : "请在「模型配置」中选择一个模型，再开启邮件翻译或总结。"}
+          {automaticallyDisabled[feature] && <strong>{title}已自动关闭。 </strong>}
+          {page === "translation" && dedicatedProvider
+            ? "请先为翻译服务保存 API Key。" : "请先在「模型配置」中选择一个模型。"}
         </p>}
-      {feedback("features")}
-    </section>
+      {feedback(page)}
+    </section>}
 
-    {settings.cleanup_pending > 0 && <div className="settings-card settings-card-padded">
+    {page !== "summary" && settings.cleanup_pending > 0 && <div className="settings-card settings-card-padded">
       <div className="email-ai-section-bar">
         <h3><KeyRound size={16} aria-hidden="true" />待清理的密钥</h3>
         <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={retryCleanup}>
@@ -173,18 +222,9 @@ export function EmailAiSettings() {
       <p className="settings-help">有 {settings.cleanup_pending} 项已停用的旧密钥。请允许访问系统凭据库后重试清理。</p>
       {feedback("cleanup")}
     </div>}
-    {settings.cleanup_pending === 0 && feedback("cleanup")}
+    {page !== "summary" && settings.cleanup_pending === 0 && feedback("cleanup")}
 
-    <section className="email-ai-providers" aria-label="模型配置">
-      <header>
-        <div className="email-ai-section-bar">
-          <h3>模型配置</h3>
-          <Button type="button" ref={addButton} size="sm" disabled={disabled} onClick={(event) => openEditor("new", event.currentTarget)}>
-            <Plus aria-hidden="true" />添加服务商
-          </Button>
-        </div>
-        <p className="settings-help" id={`${hintId}-selection-help`}>翻译和总结共用一个模型。切换模型会保留开关状态，取消选择会关闭两项功能。</p>
-      </header>
+    {page === "models" && <section className="email-ai-providers" aria-label="模型服务商">
       {ready && <div className="settings-card email-ai-current-model">
         <p role="status" ref={selectionSummary} tabIndex={-1} aria-atomic="true"><strong>当前模型</strong>
           <span>{currentModel ? <>{currentModel.provider.name} · <code>{currentModel.model}</code></> : "未选择"}</span>
@@ -197,7 +237,7 @@ export function EmailAiSettings() {
       {ready && !providers.length && <div className="settings-card settings-card-padded">
         <p className="settings-help">尚未添加服务商。可接入兼容 Chat Completions 的远程服务或本机服务。</p>
       </div>}
-      {providers.length > 0 && <div className="email-ai-model-choices" role="radiogroup" aria-label="翻译和总结使用的模型"
+      {providers.length > 0 && <div className="email-ai-model-choices" role="radiogroup" aria-label="邮件使用的 AI 模型"
         aria-describedby={`${hintId}-selection-help`} aria-busy={busy === "choose"}>
         {providers.map((provider) => (
           <article key={provider.id} className="settings-card email-ai-provider" aria-label={provider.name}>
@@ -239,7 +279,8 @@ export function EmailAiSettings() {
             </ul> : <p className="settings-help email-ai-provider-note">尚未添加模型，可在「编辑」中添加模型 ID。</p>}
             {deleting === provider.id && <div className="email-ai-delete" role="group" aria-label="确认删除服务商">
               <p>确定删除服务商「{provider.name}」及其模型配置？</p>
-              {currentModel?.provider.id === provider.id && <p>删除后将取消当前模型，并关闭邮件翻译和总结。</p>}
+              {currentModel?.provider.id === provider.id && <p>{translationService !== "ai_model"
+                ? "删除后将取消当前模型并关闭邮件总结。" : "删除后将取消当前模型并关闭邮件翻译和总结。"}</p>}
               <div className="email-ai-actions">
                 <Button type="button" size="sm" variant="outline" autoFocus disabled={Boolean(busy)} onClick={() => {
                   setDeleting(null);
@@ -254,11 +295,19 @@ export function EmailAiSettings() {
           </article>
         ))}
       </div>}
-    </section>
-    {editing && <EmailAiProviderEditor provider={editing === "new" ? null : editing} currentModel={currentModel} onClose={closeEditor} onSaved={(result) => {
+    </section>}
+    {page === "models" && editing && <EmailAiProviderEditor provider={editing === "new" ? null : editing} currentModel={currentModel}
+      usesModelForTranslation={translationService === "ai_model"} onClose={closeEditor} onSaved={(result) => {
       accept(result);
       closeEditor();
       setNotice({ area: "providers", text: "服务商配置已保存。" });
     }} />}
+    {page === "translation" && editingTranslation && <EmailTranslationProviderEditor service={editingTranslation}
+      provider={editingTranslation === "azure" ? settings.azure_translation : settings.deepl_translation}
+      onClose={closeTranslationEditor} onSaved={(result) => {
+        accept(result);
+        closeTranslationEditor();
+        setNotice({ area: "translation", text: "翻译服务配置已保存。" });
+      }} />}
   </section>;
 }

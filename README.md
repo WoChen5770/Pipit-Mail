@@ -12,7 +12,7 @@
 - **Multiple accounts.** Bring Gmail, Outlook, QQ Mail, and other IMAP/SMTP accounts into one inbox. Manage folders and find attachments across accounts.
 - **Offline search.** Search synced mail locally, including Chinese text, and export original messages as standard `.eml` files.
 - **Desktop workflows.** Compose rich-text mail, save drafts and signatures, automate inbox actions with rules, and get native notifications.
-- **Optional translation and summaries.** Connect an OpenAI-compatible model and run it on individual messages from the reader.
+- **Optional translation and summaries.** Translate open messages with Microsoft, Yandex, Azure Translator, DeepL, or an OpenAI-compatible model. Use an OpenAI-compatible model to summarize.
 
 ## Install
 
@@ -45,9 +45,9 @@ Pipit Mail supplies default OAuth Client IDs. To use your own, open **高级设�
 
 ## Data & privacy
 
-Synced mail and the search index live on your device. Passwords, OAuth tokens, and model API keys are stored in macOS Keychain or Windows Credential Manager. The reader blocks remote images by default.
+Synced mail and the search index live on your device. Passwords, OAuth tokens, and API keys are stored in macOS Keychain or Windows Credential Manager. The reader blocks remote images by default.
 
-Translation and summaries start disabled. In **Settings → AI 模型**, add an OpenAI-compatible endpoint, select a model, and enable the actions you want. An action sends the selected message's subject and readable body to that endpoint. Attachments and separate address fields are excluded.
+Translation and summaries start disabled. In **Settings → 邮件翻译**, choose a translation service and enable translation. Configure Azure Translator or DeepL on that page using your own API Key. **测试连接** sends a fixed sample. Select an OpenAI-compatible model in **模型配置** to use it for translation or enable summaries in **邮件总结**. Invoking an action sends the open message's subject and readable body to the selected service. Attachments and separate address fields are excluded.
 
 ## Development
 

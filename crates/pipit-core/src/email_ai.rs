@@ -8,7 +8,8 @@ use crate::{secrets::SecretStore, sync::MailSync, CoreError, Result};
 use client::{ChatClient, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT};
 pub use config::{
     normalize_endpoint, CredentialUpdate, EmailAiAction, EmailAiSettings, FeatureSelection,
-    ProviderConfig, ProviderDraft, ProviderModel, TargetLanguage,
+    ProviderConfig, ProviderDraft, ProviderModel, TargetLanguage, TranslationProviderConfig,
+    TranslationProviderDraft, TranslationService,
 };
 use serde::Serialize;
 use std::{
@@ -98,6 +99,18 @@ impl EmailAi {
     pub fn select_features(&self, selection: FeatureSelection) -> Result<EmailAiSettings> {
         self.settings.select(selection)
     }
+    pub fn select_translation_service(
+        &self,
+        service: TranslationService,
+    ) -> Result<EmailAiSettings> {
+        self.settings.select_translation_service(service)
+    }
+    pub fn save_translation_provider(
+        &self,
+        draft: TranslationProviderDraft,
+    ) -> Result<EmailAiSettings> {
+        self.settings.save_translation(draft)
+    }
     pub fn retry_cleanup(&self) -> Result<EmailAiSettings> {
         self.settings.retry_cleanup()
     }
@@ -122,6 +135,23 @@ impl EmailAi {
         Ok(ConnectionTest {
             model: model.model,
             endpoint_host: model.endpoint.authority().into(),
+        })
+    }
+
+    pub async fn test_translation_connection(
+        &self,
+        draft: TranslationProviderDraft,
+    ) -> Result<ConnectionTest> {
+        let route = self.settings.prepare_translation_draft(&draft)?;
+        let sample = if route.language == TargetLanguage::English {
+            "这是一段固定的翻译连接测试。"
+        } else {
+            "This is a translation connection test."
+        };
+        self.client.translate_batch(&route, &[sample]).await?;
+        Ok(ConnectionTest {
+            model: route.model,
+            endpoint_host: route.endpoint.authority().into(),
         })
     }
 

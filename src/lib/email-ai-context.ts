@@ -1,4 +1,4 @@
-import type { EmailAiAction, EmailAiProvider, EmailAiResult, EmailAiSettings } from "./types";
+import type { EmailAiAction, EmailAiProvider, EmailAiResult, EmailAiSettings, EmailTranslationService } from "./types";
 
 const emailAiActions = ["translate", "summarize"] as const;
 export interface EmailAiRoute {
@@ -26,13 +26,32 @@ export function selectedEmailAiModel(providers: EmailAiProvider[]) {
   return selected;
 }
 
+export function dedicatedTranslationProvider(settings: EmailAiSettings) {
+  if (settings.translation_service === "azure") return settings.azure_translation;
+  if (settings.translation_service === "deepl") return settings.deepl_translation;
+  return null;
+}
+
+const builtinTranslationProviders = {
+  microsoft: { name: "微软翻译", endpoint: "https://edge.microsoft.com" },
+  yandex: { name: "Yandex", endpoint: "https://translate.yandex.net" },
+};
+
+export function builtinTranslationProvider(service: EmailTranslationService) {
+  return service === "microsoft" || service === "yandex" ? builtinTranslationProviders[service] : null;
+}
+
 export function emailAiRoutes(settings: EmailAiSettings): EmailAiRoutes {
   const selected = selectedEmailAiModel(settings.providers);
-  if (!selected) return { translate: null, summarize: null };
-  const route = { provider_id: selected.provider.id, model: selected.model, endpoint: selected.provider.endpoint };
+  const model = selected && { provider_id: selected.provider.id, model: selected.model, endpoint: selected.provider.endpoint };
+  const service = settings.translation_service ?? "ai_model";
+  const configured = dedicatedTranslationProvider(settings);
+  const provider = builtinTranslationProvider(service) ?? (configured?.has_api_key ? configured : null);
+  const translation = service === "ai_model" ? model
+    : provider ? { provider_id: service, model: provider.name, endpoint: provider.endpoint } : null;
   return {
-    translate: settings.translation_enabled ? { ...route, version: settings.translation_version } : null,
-    summarize: settings.summarization_enabled ? { ...route, version: settings.summarization_version } : null,
+    translate: settings.translation_enabled && translation ? { ...translation, version: settings.translation_version } : null,
+    summarize: settings.summarization_enabled && model ? { ...model, version: settings.summarization_version } : null,
   };
 }
 

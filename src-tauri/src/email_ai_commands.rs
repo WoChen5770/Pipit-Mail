@@ -2,7 +2,7 @@ use crate::AppState;
 use pipit_core::{
     email_ai::{
         ConnectionTest, EmailAi, EmailAiAction, EmailAiResult, EmailAiSettings, FeatureSelection,
-        ProviderDraft, TranslationUpdate,
+        ProviderDraft, TranslationProviderDraft, TranslationService, TranslationUpdate,
     },
     error::IpcError,
     events::{CoreEvent, EVENT_NAME},
@@ -76,6 +76,33 @@ pub async fn select_email_ai_features(
 ) -> Result<EmailAiSettings, IpcError> {
     update_settings(app, state, move |ai| ai.select_features(selection)).await
 }
+
+#[tauri::command]
+pub async fn select_email_translation_service(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service: TranslationService,
+) -> Result<EmailAiSettings, IpcError> {
+    update_settings(app, state, move |ai| ai.select_translation_service(service)).await
+}
+
+#[tauri::command]
+pub async fn save_email_translation_provider(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    draft: TranslationProviderDraft,
+) -> Result<EmailAiSettings, IpcError> {
+    update_settings(app, state, move |ai| ai.save_translation_provider(draft)).await
+}
+
+#[tauri::command]
+pub async fn test_email_translation_connection(
+    state: State<'_, AppState>,
+    draft: TranslationProviderDraft,
+) -> Result<ConnectionTest, IpcError> {
+    Ok(state.email_ai()?.test_translation_connection(draft).await?)
+}
+
 #[tauri::command]
 pub async fn retry_email_ai_cleanup(
     app: AppHandle,

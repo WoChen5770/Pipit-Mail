@@ -1,19 +1,26 @@
-use super::{config::is_loopback, store::PreparedModel};
+use super::{
+    config::{is_loopback, TargetLanguage, TranslationService},
+    store::PreparedRoute,
+};
 use crate::{CoreError, Result};
+use futures_util::{stream, StreamExt};
 use reqwest::{
-    header::{HeaderValue, AUTHORIZATION},
+    header::{HeaderValue, AUTHORIZATION, USER_AGENT},
     redirect::Policy,
-    Client, StatusCode,
+    Client, RequestBuilder, StatusCode,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use url::Url;
 use zeroize::Zeroizing;
 
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 pub(super) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const PIPIT_USER_AGENT: &str = concat!("PipitMail/", env!("CARGO_PKG_VERSION"));
 
 pub(super) struct ChatClient {
     remote: Client,
@@ -45,6 +52,34 @@ struct Choice {
 #[derive(Deserialize)]
 struct CompletionMessage {
     content: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AzureText<'a> {
+    #[serde(rename = "Text")]
+    text: &'a str,
+}
+
+#[derive(Serialize)]
+struct DeepLRequest<'a> {
+    text: &'a [&'a str],
+    target_lang: &'static str,
+}
+
+#[derive(Deserialize)]
+struct TranslationResponse {
+    translations: Vec<TranslatedText>,
+}
+
+#[derive(Deserialize)]
+struct TranslatedText {
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct YandexResponse {
+    code: u16,
+    text: Vec<String>,
 }
 
 impl ChatClient {
@@ -80,15 +115,10 @@ impl ChatClient {
 
     pub async fn complete(
         &self,
-        model: &PreparedModel,
+        model: &PreparedRoute,
         instruction: &str,
         input: &(impl Serialize + ?Sized),
     ) -> Result<String> {
-        let client = if is_loopback(&model.endpoint) {
-            &self.loopback
-        } else {
-            &self.remote
-        };
         let content = serde_json::to_string(input)
             .map_err(|_| CoreError::Internal("无法准备邮件文本".into()))?;
         let body = ChatRequest {
@@ -105,44 +135,273 @@ impl ChatClient {
                 },
             ],
         };
-        let mut request = client.post(model.endpoint.clone()).json(&body);
+        let mut request = self.post(&model.endpoint).json(&body);
         if let Some(key) = &model.key {
             let value = Zeroizing::new(format!("Bearer {}", key.expose()));
-            let mut header = HeaderValue::from_str(&value).map_err(|_| {
-                CoreError::Authentication("模型 API Key 格式无效，请重新保存密钥".into())
-            })?;
-            header.set_sensitive(true);
-            request = request.header(AUTHORIZATION, header);
+            request = request.header(AUTHORIZATION, credential_header(&value, model.service)?);
         }
+        let bytes = self.send(request, model.service).await?;
+        let completion: Completion =
+            serde_json::from_slice(&bytes).map_err(|_| invalid_response())?;
+        let first = completion
+            .choices
+            .into_iter()
+            .next()
+            .ok_or_else(invalid_response)?;
+        let choice: Choice = serde_json::from_value(first).map_err(|_| invalid_response())?;
+        if choice.finish_reason.as_deref() == Some("length") {
+            return Err(CoreError::Network(
+                "模型结果被长度限制截断，请调整模型设置后重试".into(),
+            ));
+        }
+        if choice
+            .finish_reason
+            .as_deref()
+            .is_some_and(|reason| reason != "stop")
+        {
+            return Err(CoreError::Network(
+                "模型未返回完整的文本结果，请检查模型设置后重试".into(),
+            ));
+        }
+        choice
+            .message
+            .content
+            .map(|content| content.trim().to_owned())
+            .filter(|content| !content.is_empty())
+            .ok_or_else(invalid_response)
+    }
+
+    pub async fn translate_batch(
+        &self,
+        route: &PreparedRoute,
+        pieces: &[&str],
+    ) -> Result<Vec<String>> {
+        let service = route.service;
+        let translations = match service {
+            TranslationService::Microsoft => {
+                let mut endpoint = route.endpoint.clone();
+                endpoint.query_pairs_mut().extend_pairs([
+                    ("isEnterpriseClient", "false"),
+                    ("to", microsoft_target_language(route.language)),
+                    ("textType", "plain"),
+                ]);
+                // The browser service requires the caller to identify its client.
+                let request = self
+                    .post(&endpoint)
+                    .header(USER_AGENT, PIPIT_USER_AGENT)
+                    .json(pieces);
+                let bytes = self.send(request, service).await?;
+                microsoft_translations(&bytes, service)?
+            }
+            TranslationService::Yandex => self.translate_yandex(route, pieces).await?,
+            TranslationService::Azure => {
+                let body: Vec<_> = pieces.iter().map(|text| AzureText { text }).collect();
+                let mut endpoint = route.endpoint.clone();
+                endpoint.query_pairs_mut().extend_pairs([
+                    ("api-version", "3.0"),
+                    ("to", microsoft_target_language(route.language)),
+                    ("textType", "plain"),
+                ]);
+                let mut request = self
+                    .post(&endpoint)
+                    .header(
+                        "Ocp-Apim-Subscription-Key",
+                        credential_header(translation_key(route)?, service)?,
+                    )
+                    .json(&body);
+                if !route.region.is_empty() {
+                    request = request.header("Ocp-Apim-Subscription-Region", &route.region);
+                }
+                let bytes = self.send(request, service).await?;
+                microsoft_translations(&bytes, service)?
+            }
+            TranslationService::DeepL => {
+                let target = match route.language {
+                    TargetLanguage::SimplifiedChinese => "ZH-HANS",
+                    TargetLanguage::TraditionalChinese => "ZH-HANT",
+                    TargetLanguage::English => "EN-US",
+                    TargetLanguage::Japanese => "JA",
+                    TargetLanguage::Korean => "KO",
+                    TargetLanguage::French => "FR",
+                    TargetLanguage::German => "DE",
+                    TargetLanguage::Spanish => "ES",
+                };
+                let authorization =
+                    Zeroizing::new(format!("DeepL-Auth-Key {}", translation_key(route)?));
+                let request = self
+                    .post(&route.endpoint)
+                    .header(AUTHORIZATION, credential_header(&authorization, service)?)
+                    .json(&DeepLRequest {
+                        text: pieces,
+                        target_lang: target,
+                    });
+                let bytes = self.send(request, service).await?;
+                let response: TranslationResponse =
+                    serde_json::from_slice(&bytes).map_err(|_| incomplete_translation(service))?;
+                response
+                    .translations
+                    .into_iter()
+                    .map(|result| result.text)
+                    .collect()
+            }
+            TranslationService::AiModel => unreachable!("dedicated translator request"),
+        };
+        if translations.len() != pieces.len()
+            || translations.iter().any(|text| text.trim().is_empty())
+        {
+            return Err(incomplete_translation(service));
+        }
+        Ok(translations)
+    }
+
+    async fn translate_yandex(
+        &self,
+        route: &PreparedRoute,
+        pieces: &[&str],
+    ) -> Result<Vec<String>> {
+        use zhconv::Variant;
+
+        let variant = match route.language {
+            TargetLanguage::SimplifiedChinese => Some(Variant::ZhHans),
+            TargetLanguage::TraditionalChinese => Some(Variant::ZhHant),
+            _ => None,
+        };
+        let target = if variant.is_some() {
+            "zh"
+        } else {
+            microsoft_target_language(route.language)
+        };
+        // Yandex detects one source language per request. Local estimates only
+        // partition the batch, leaving the provider to detect each group's source.
+        let mut groups: HashMap<_, Vec<_>> = HashMap::new();
+        for (index, &piece) in pieces.iter().enumerate() {
+            groups
+                .entry(whatlang::detect_lang(piece))
+                .or_default()
+                .push((index, piece.to_owned()));
+        }
+        let mut requests = stream::iter(groups.into_values())
+            .map(|group| async move {
+                let translations = self.translate_yandex_group(route, target, &group).await?;
+                Ok::<_, CoreError>(group.into_iter().map(|(index, _)| index).zip(translations))
+            })
+            .buffer_unordered(2);
+        let mut ordered = vec![String::new(); pieces.len()];
+        while let Some(result) = requests.next().await {
+            for (index, text) in result? {
+                ordered[index] = match variant {
+                    Some(variant) => zhconv::zhconv(&text, variant),
+                    None => text,
+                };
+            }
+        }
+        Ok(ordered)
+    }
+
+    async fn translate_yandex_group(
+        &self,
+        route: &PreparedRoute,
+        target: &str,
+        group: &[(usize, String)],
+    ) -> Result<Vec<String>> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| CoreError::Internal("系统时间无效，请调整后重试".into()))?;
+        let id = format!(
+            "{:x}{:05x}-0-0",
+            now.as_millis(),
+            rand::random_range(0..0x10_0000u32)
+        );
+        let mut endpoint = route.endpoint.clone();
+        endpoint.query_pairs_mut().extend_pairs([
+            ("translateMode", "auto"),
+            ("id", &id),
+            ("srv", "android"),
+            ("lang", target),
+            ("format", "plain"),
+        ]);
+        let form: Vec<_> = group
+            .iter()
+            .map(|(_, text)| ("text", text.as_str()))
+            .collect();
+        let request = self
+            .post(&endpoint)
+            .header(USER_AGENT, PIPIT_USER_AGENT)
+            .form(&form);
+        let bytes = self.send(request, route.service).await?;
+        let response: YandexResponse =
+            serde_json::from_slice(&bytes).map_err(|_| incomplete_translation(route.service))?;
+        if response.code != 200 || response.text.len() != group.len() {
+            return Err(incomplete_translation(route.service));
+        }
+        Ok(response.text)
+    }
+
+    fn post(&self, endpoint: &Url) -> RequestBuilder {
+        let client = if is_loopback(endpoint) {
+            &self.loopback
+        } else {
+            &self.remote
+        };
+        client.post(endpoint.clone())
+    }
+
+    async fn send(&self, request: RequestBuilder, service: TranslationService) -> Result<Vec<u8>> {
+        let label = service.label();
         tokio::time::timeout(self.timeout, async {
-            let mut response = request.send().await.map_err(network_error)?;
+            let mut response = request
+                .send()
+                .await
+                .map_err(|error| network_error(error, service))?;
             match response.status() {
                 status if status.is_redirection() => {
-                    return Err(CoreError::Network(
-                        "模型接口返回了重定向，请填写最终接口地址后重试".into(),
+                    return Err(CoreError::Network(format!(
+                        "{label}接口返回了重定向，请填写最终接口地址后重试"
+                    )))
+                }
+                StatusCode::FORBIDDEN if service == TranslationService::Azure => {
+                    return Err(CoreError::Authentication(
+                        "Azure Translator 拒绝请求，请检查 API Key、资源区域和剩余额度".into(),
                     ))
+                }
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+                    if service.builtin_endpoint().is_some() =>
+                {
+                    return Err(CoreError::Network(format!(
+                        "{label}拒绝了请求，请稍后重试或在设置中切换翻译服务"
+                    )))
                 }
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    return Err(CoreError::Authentication(
-                        "模型服务拒绝了凭据，请检查 API Key 和使用权限".into(),
-                    ))
+                    return Err(CoreError::Authentication(format!(
+                        "{label}服务拒绝了凭据，请检查 API Key 和使用权限"
+                    )))
                 }
                 StatusCode::TOO_MANY_REQUESTS => {
-                    return Err(CoreError::Network(
-                        "模型服务请求过于频繁或额度不足，请稍后重试".into(),
+                    return Err(CoreError::Network(format!(
+                        "{label}服务请求过于频繁或额度不足，请稍后重试"
+                    )))
+                }
+                status if service == TranslationService::DeepL && status.as_u16() == 456 => {
+                    return Err(CoreError::InvalidInput(
+                        "DeepL 翻译额度已用完，请检查账户用量".into(),
                     ))
                 }
                 StatusCode::BAD_REQUEST
                 | StatusCode::NOT_FOUND
                 | StatusCode::UNPROCESSABLE_ENTITY => {
-                    return Err(CoreError::InvalidInput(
-                        "模型 ID、接口地址或请求内容不被服务支持，请检查模型设置".into(),
-                    ))
+                    let message = if service == TranslationService::AiModel {
+                        "模型 ID、接口地址或请求内容不被服务支持，请检查模型设置".into()
+                    } else if service.builtin_endpoint().is_some() {
+                        format!("{label}不支持此请求，请检查目标语言或切换翻译服务")
+                    } else {
+                        format!("{label}不支持此请求，请检查接口地址、地区和目标语言")
+                    };
+                    return Err(CoreError::InvalidInput(message));
                 }
                 status if !status.is_success() => {
-                    return Err(CoreError::Network(
-                        "模型服务暂时无法完成请求，请稍后重试".into(),
-                    ))
+                    return Err(CoreError::Network(format!(
+                        "{label}服务暂时无法完成请求，请稍后重试"
+                    )))
                 }
                 _ => {}
             }
@@ -150,61 +409,94 @@ impl ChatClient {
                 .content_length()
                 .is_some_and(|length| length > self.response_limit as u64)
             {
-                return Err(oversized_error());
+                return Err(oversized_error(service));
             }
             let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|error| network_error(error, service))?
+            {
                 if chunk.len() > self.response_limit.saturating_sub(bytes.len()) {
-                    return Err(oversized_error());
+                    return Err(oversized_error(service));
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            let completion: Completion =
-                serde_json::from_slice(&bytes).map_err(|_| invalid_response())?;
-            let first = completion
-                .choices
-                .into_iter()
-                .next()
-                .ok_or_else(invalid_response)?;
-            let choice: Choice = serde_json::from_value(first).map_err(|_| invalid_response())?;
-            if choice.finish_reason.as_deref() == Some("length") {
-                return Err(CoreError::Network(
-                    "模型结果被长度限制截断，请调整模型设置后重试".into(),
-                ));
-            }
-            if choice
-                .finish_reason
-                .as_deref()
-                .is_some_and(|reason| reason != "stop")
-            {
-                return Err(CoreError::Network(
-                    "模型未返回完整的文本结果，请检查模型设置后重试".into(),
-                ));
-            }
-            choice
-                .message
-                .content
-                .map(|content| content.trim().to_owned())
-                .filter(|content| !content.is_empty())
-                .ok_or_else(invalid_response)
+            Ok(bytes)
         })
         .await
-        .map_err(|_| timeout_error())?
+        .map_err(|_| timeout_error(service))?
     }
 }
 
-fn network_error(error: reqwest::Error) -> CoreError {
-    if error.is_timeout() {
-        timeout_error()
-    } else {
-        CoreError::Network("无法连接模型服务，请检查接口地址、网络和服务状态后重试".into())
+fn microsoft_target_language(language: TargetLanguage) -> &'static str {
+    match language {
+        TargetLanguage::SimplifiedChinese => "zh-Hans",
+        TargetLanguage::TraditionalChinese => "zh-Hant",
+        TargetLanguage::English => "en",
+        TargetLanguage::Japanese => "ja",
+        TargetLanguage::Korean => "ko",
+        TargetLanguage::French => "fr",
+        TargetLanguage::German => "de",
+        TargetLanguage::Spanish => "es",
     }
 }
-fn timeout_error() -> CoreError {
-    CoreError::Network("模型请求超时，请稍后重试".into())
+
+fn microsoft_translations(bytes: &[u8], service: TranslationService) -> Result<Vec<String>> {
+    let rows: Vec<TranslationResponse> =
+        serde_json::from_slice(bytes).map_err(|_| incomplete_translation(service))?;
+    rows.into_iter()
+        .map(|row| {
+            let [result]: [TranslatedText; 1] = row
+                .translations
+                .try_into()
+                .map_err(|_| incomplete_translation(service))?;
+            Ok(result.text)
+        })
+        .collect()
 }
-fn oversized_error() -> CoreError {
-    CoreError::Network("模型响应超出 1 MiB 限制，请调整模型设置后重试".into())
+
+fn translation_key(route: &PreparedRoute) -> Result<&str> {
+    route
+        .key
+        .as_ref()
+        .map(|secret| secret.expose())
+        .ok_or_else(|| CoreError::Authentication("请先保存所选翻译服务的 API Key".into()))
+}
+
+fn incomplete_translation(service: TranslationService) -> CoreError {
+    CoreError::Network(format!("{} 未返回完整的分段译文，请重试", service.label()))
+}
+
+fn credential_header(value: &str, service: TranslationService) -> Result<HeaderValue> {
+    let mut header = HeaderValue::from_str(value).map_err(|_| {
+        CoreError::Authentication(format!(
+            "{} API Key 格式无效，请重新保存密钥",
+            service.label()
+        ))
+    })?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+fn network_error(error: reqwest::Error, service: TranslationService) -> CoreError {
+    if error.is_timeout() {
+        timeout_error(service)
+    } else {
+        CoreError::Network(format!(
+            "无法连接{}服务，请检查接口地址、网络和服务状态后重试",
+            service.label()
+        ))
+    }
+}
+fn timeout_error(service: TranslationService) -> CoreError {
+    CoreError::Network(format!("{}请求超时，请稍后重试", service.label()))
+}
+fn oversized_error(service: TranslationService) -> CoreError {
+    CoreError::Network(format!(
+        "{}响应超出 1 MiB 限制，请检查服务设置后重试",
+        service.label()
+    ))
 }
 fn invalid_response() -> CoreError {
     CoreError::Network("模型服务未返回可用的 Chat Completions 文本，请检查接口和模型设置".into())

@@ -27,9 +27,22 @@ export interface EmailAiModel { model: string; enabled: boolean }
 export interface EmailAiProvider { id: string; name: string; endpoint: string; models: EmailAiModel[]; has_api_key: boolean }
 export interface EmailAiModelSelection { id: string; model: string }
 export interface EmailAiFeatures { translation_enabled: boolean; summarization_enabled: boolean; target_language: TargetLanguage }
-export interface EmailAiSettings extends EmailAiFeatures { providers: EmailAiProvider[]; translation_version: string; summarization_version: string; cleanup_pending: number }
+export type EmailTranslationService = "ai_model" | "microsoft" | "yandex" | "azure" | "deepl";
+export interface EmailTranslationProvider { name: string; endpoint: string; region: string; has_api_key: boolean }
+export interface EmailAiSettings extends EmailAiFeatures {
+  providers: EmailAiProvider[];
+  translation_service: EmailTranslationService;
+  azure_translation: EmailTranslationProvider;
+  deepl_translation: EmailTranslationProvider;
+  translation_version: string;
+  summarization_version: string;
+  cleanup_pending: number;
+}
 export type ModelCredentialUpdate = { mode: "keep" } | { mode: "replace"; key: string } | { mode: "remove" };
 export interface EmailAiProviderDraft extends Omit<EmailAiProvider, "id" | "has_api_key"> { id: string | null; credential: ModelCredentialUpdate }
+export type EmailTranslationProviderDraft =
+  | { service: "azure"; endpoint: string; region: string; credential: ModelCredentialUpdate }
+  | { service: "deepl"; credential: ModelCredentialUpdate };
 export interface EmailAiConnectionTest { model: string; endpoint_host: string }
 export interface EmailBodyTextEdit { index: number; source: string; text: string }
 export interface EmailTranslationUpdate { translated_subject: string | null; body_edits: EmailBodyTextEdit[] }

@@ -37,10 +37,23 @@ impl StoredProvider {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct StoredTranslationProvider {
+    endpoint: String,
+    region: String,
+    credential_ref: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredSettings {
     format_version: u32,
     providers: Vec<StoredProvider>,
+    #[serde(default)]
+    translation_service: TranslationService,
+    #[serde(default)]
+    azure_translation: Option<StoredTranslationProvider>,
+    #[serde(default)]
+    deepl_translation: Option<StoredTranslationProvider>,
     translation_enabled: bool,
     summarization_enabled: bool,
     target_language: TargetLanguage,
@@ -54,6 +67,9 @@ impl Default for StoredSettings {
         Self {
             format_version: FORMAT_VERSION,
             providers: vec![],
+            translation_service: TranslationService::AiModel,
+            azure_translation: None,
+            deepl_translation: None,
             translation_enabled: false,
             summarization_enabled: false,
             target_language: TargetLanguage::default(),
@@ -75,12 +91,58 @@ impl StoredSettings {
     fn public(&self) -> EmailAiSettings {
         EmailAiSettings {
             providers: self.providers.iter().map(StoredProvider::public).collect(),
+            translation_service: self.translation_service,
+            azure_translation: self
+                .public_translation(TranslationService::Azure, AZURE_DEFAULT_ENDPOINT),
+            deepl_translation: self
+                .public_translation(TranslationService::DeepL, DEEPL_PRO_ENDPOINT),
             translation_enabled: self.translation_enabled,
             summarization_enabled: self.summarization_enabled,
             target_language: self.target_language,
             translation_version: self.translation_version.clone(),
             summarization_version: self.summarization_version.clone(),
             cleanup_pending: self.pending_cleanup.len(),
+        }
+    }
+
+    fn public_translation(
+        &self,
+        service: TranslationService,
+        endpoint: &str,
+    ) -> TranslationProviderConfig {
+        let provider = self.translation_provider(service);
+        TranslationProviderConfig {
+            name: service.label(),
+            endpoint: provider
+                .map_or(endpoint, |provider| &provider.endpoint)
+                .into(),
+            region: provider
+                .map(|provider| provider.region.clone())
+                .unwrap_or_default(),
+            has_api_key: provider.is_some_and(|provider| provider.credential_ref.is_some()),
+        }
+    }
+
+    fn translation_provider(
+        &self,
+        service: TranslationService,
+    ) -> Option<&StoredTranslationProvider> {
+        match service {
+            TranslationService::AiModel
+            | TranslationService::Microsoft
+            | TranslationService::Yandex => None,
+            TranslationService::Azure => self.azure_translation.as_ref(),
+            TranslationService::DeepL => self.deepl_translation.as_ref(),
+        }
+    }
+
+    fn translation_available(&self) -> bool {
+        match self.translation_service {
+            TranslationService::AiModel => self.active_model().is_some(),
+            TranslationService::Microsoft | TranslationService::Yandex => true,
+            service => self
+                .translation_provider(service)
+                .is_some_and(|provider| provider.credential_ref.is_some()),
         }
     }
 
@@ -118,14 +180,24 @@ impl StoredSettings {
     fn update_features(&mut self, previous: &Self) {
         let destination = self.destination();
         let model_changed = destination != previous.destination();
-        if destination.is_none() {
+        let model_available = destination.is_some();
+        let translation_changed = self.translation_service != previous.translation_service
+            || match self.translation_service {
+                TranslationService::AiModel => model_changed,
+                service => {
+                    self.translation_provider(service) != previous.translation_provider(service)
+                }
+            };
+        if !self.translation_available() {
             self.translation_enabled = false;
+        }
+        if !model_available {
             self.summarization_enabled = false;
         }
         let language_changed = self.target_language != previous.target_language;
         if self.translation_enabled != previous.translation_enabled
             || language_changed
-            || (self.translation_enabled && model_changed)
+            || (self.translation_enabled && translation_changed)
         {
             self.translation_version = uuid::Uuid::new_v4().to_string();
         }
@@ -138,17 +210,25 @@ impl StoredSettings {
     }
 
     fn check_action(&self, action: EmailAiAction, version: &str) -> Result<()> {
-        let (enabled, current_version) = match action {
-            EmailAiAction::Translate => (self.translation_enabled, &self.translation_version),
-            EmailAiAction::Summarize => (self.summarization_enabled, &self.summarization_version),
+        let (enabled, current_version, page) = match action {
+            EmailAiAction::Translate => (
+                self.translation_enabled,
+                &self.translation_version,
+                "邮件翻译",
+            ),
+            EmailAiAction::Summarize => (
+                self.summarization_enabled,
+                &self.summarization_version,
+                "邮件总结",
+            ),
         };
         if current_version != version {
             return Err(stale_error());
         }
         if !enabled {
-            return Err(CoreError::InvalidInput(
-                "此邮件功能已关闭，请在「AI 模型」中启用".into(),
-            ));
+            return Err(CoreError::InvalidInput(format!(
+                "此邮件功能已关闭，请在「{page}」中启用"
+            )));
         }
         Ok(())
     }
@@ -157,7 +237,8 @@ impl StoredSettings {
         if self.format_version != FORMAT_VERSION {
             return Err(storage_error());
         }
-        if (self.translation_enabled || self.summarization_enabled) && self.active_model().is_none()
+        if (self.translation_enabled && !self.translation_available())
+            || (self.summarization_enabled && self.active_model().is_none())
         {
             return Err(storage_error());
         }
@@ -188,6 +269,33 @@ impl StoredSettings {
                 }
             }
         }
+        if let Some(azure) = &self.azure_translation {
+            if azure_endpoint(&azure.endpoint)?.as_str() != azure.endpoint
+                || azure_region(&azure.region)? != azure.region
+            {
+                return Err(storage_error());
+            }
+        }
+        if let Some(deepl) = &self.deepl_translation {
+            if !matches!(
+                deepl.endpoint.as_str(),
+                DEEPL_FREE_ENDPOINT | DEEPL_PRO_ENDPOINT
+            ) || !deepl.region.is_empty()
+            {
+                return Err(storage_error());
+            }
+        }
+        for id in self
+            .azure_translation
+            .iter()
+            .chain(&self.deepl_translation)
+            .filter_map(|provider| provider.credential_ref.as_ref())
+        {
+            validate_id(id)?;
+            if !credentials.insert(id) {
+                return Err(storage_error());
+            }
+        }
         for id in &self.pending_cleanup {
             validate_id(id)?;
         }
@@ -195,13 +303,36 @@ impl StoredSettings {
     }
 }
 
-pub(super) struct PreparedModel {
+pub(super) struct PreparedRoute {
+    pub service: TranslationService,
+    pub region: String,
     pub provider_id: String,
     pub provider_name: String,
     pub model: String,
     pub endpoint: Url,
     pub key: Option<Secret>,
     pub language: TargetLanguage,
+}
+
+impl PreparedRoute {
+    fn translation(
+        service: TranslationService,
+        region: String,
+        endpoint: Url,
+        key: Option<Secret>,
+        language: TargetLanguage,
+    ) -> Self {
+        Self {
+            service,
+            region,
+            provider_id: service.id().into(),
+            provider_name: service.label().into(),
+            model: service.label().into(),
+            endpoint,
+            key,
+            language,
+        }
+    }
 }
 
 pub(super) struct SettingsStore {
@@ -267,21 +398,32 @@ impl SettingsStore {
     }
 
     fn read_key(&self, provider: &StoredProvider) -> Result<Option<Secret>> {
-        let Some(id) = &provider.credential_ref else {
+        self.read_credential(
+            provider.credential_ref.as_deref(),
+            "模型 API Key 已不可用，请在「模型配置」中重新保存密钥",
+        )
+    }
+
+    fn read_credential(&self, id: Option<&str>, missing: &'static str) -> Result<Option<Secret>> {
+        let Some(id) = id else {
             return Ok(None);
         };
         self.secrets
             .get(id, SecretKind::ModelApiKey)
             .map_err(|_| credential_error())?
             .map(Some)
-            .ok_or_else(|| {
-                CoreError::Authentication(
-                    "模型 API Key 已不可用，请在「AI 模型」中重新保存密钥".into(),
-                )
-            })
+            .ok_or_else(|| CoreError::Authentication(missing.into()))
     }
 
-    pub fn prepare_draft(&self, draft: &ProviderDraft, model: &str) -> Result<PreparedModel> {
+    fn read_translation_key(&self, provider: &StoredTranslationProvider) -> Result<Secret> {
+        self.read_credential(
+            provider.credential_ref.as_deref(),
+            "翻译 API Key 已不可用，请在「翻译服务」中重新保存密钥",
+        )?
+        .ok_or_else(no_translation_key)
+    }
+
+    pub fn prepare_draft(&self, draft: &ProviderDraft, model: &str) -> Result<PreparedRoute> {
         let endpoint = draft.validate()?;
         let model = model.trim();
         if !draft.models.iter().any(|entry| entry.model.trim() == model) {
@@ -297,7 +439,9 @@ impl SettingsStore {
             .transpose()?;
         self.secrets.retry_access();
         let key = self.effective_key(previous, draft, &endpoint)?;
-        Ok(PreparedModel {
+        Ok(PreparedRoute {
+            service: TranslationService::AiModel,
+            region: String::new(),
             provider_id: draft.id.clone().unwrap_or_default(),
             provider_name: draft.name.trim().into(),
             model: model.into(),
@@ -305,6 +449,67 @@ impl SettingsStore {
             key,
             language: current.target_language,
         })
+    }
+
+    pub fn prepare_translation_draft(
+        &self,
+        draft: &TranslationProviderDraft,
+    ) -> Result<PreparedRoute> {
+        let current = self.lock()?;
+        self.secrets.retry_access();
+        self.prepare_translation(&current, draft.connection()?)
+    }
+
+    fn prepare_translation(
+        &self,
+        current: &StoredSettings,
+        connection: TranslationConnection<'_>,
+    ) -> Result<PreparedRoute> {
+        let TranslationConnection {
+            service,
+            mut endpoint,
+            region,
+            credential,
+        } = connection;
+        let key = match credential {
+            CredentialUpdate::Remove => None,
+            CredentialUpdate::Replace { key } => Some(key.clone()),
+            CredentialUpdate::Keep => {
+                let provider = current
+                    .translation_provider(service)
+                    .ok_or_else(no_translation_key)?;
+                if service == TranslationService::Azure && provider.endpoint != endpoint.as_str() {
+                    return Err(CoreError::InvalidInput(
+                        "Azure 终结点已改变，请重新输入 API Key".into(),
+                    ));
+                }
+                endpoint = Url::parse(&provider.endpoint).map_err(|_| storage_error())?;
+                Some(self.read_translation_key(provider)?)
+            }
+        };
+        Ok(PreparedRoute::translation(
+            service,
+            region,
+            endpoint,
+            key,
+            current.target_language,
+        ))
+    }
+
+    fn stage_credential(&self, current: &mut StoredSettings, key: &Secret) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut staged = current.clone();
+        staged.pending_cleanup.push(id.clone());
+        self.commit(current, staged)?;
+        if self
+            .secrets
+            .set(&id, SecretKind::ModelApiKey, key.expose())
+            .is_err()
+        {
+            self.cleanup(current);
+            return Err(credential_error());
+        }
+        Ok(id)
     }
 
     pub fn save(&self, draft: ProviderDraft) -> Result<EmailAiSettings> {
@@ -321,19 +526,7 @@ impl SettingsStore {
             self.effective_key(previous.as_ref(), &draft, &endpoint)?;
         }
         let new_ref = if let CredentialUpdate::Replace { key } = &draft.credential {
-            let id = uuid::Uuid::new_v4().to_string();
-            let mut staged = current.clone();
-            staged.pending_cleanup.push(id.clone());
-            self.commit(&mut current, staged)?;
-            if self
-                .secrets
-                .set(&id, SecretKind::ModelApiKey, key.expose())
-                .is_err()
-            {
-                self.cleanup(&mut current);
-                return Err(credential_error());
-            }
-            Some(id)
+            Some(self.stage_credential(&mut current, key)?)
         } else if matches!(draft.credential, CredentialUpdate::Keep) {
             previous
                 .as_ref()
@@ -385,6 +578,46 @@ impl SettingsStore {
         Ok(current.public())
     }
 
+    pub fn save_translation(&self, draft: TranslationProviderDraft) -> Result<EmailAiSettings> {
+        let connection = draft.connection()?;
+        let credential = connection.credential;
+        let mut current = self.lock()?;
+        self.secrets.retry_access();
+        let route = self.prepare_translation(&current, connection)?;
+        let old_ref = current
+            .translation_provider(route.service)
+            .and_then(|provider| provider.credential_ref.clone());
+        let credential_ref = match credential {
+            CredentialUpdate::Keep => old_ref.clone(),
+            CredentialUpdate::Replace { key } => Some(self.stage_credential(&mut current, key)?),
+            CredentialUpdate::Remove => None,
+        };
+        let mut next = current.clone();
+        next.pending_cleanup
+            .retain(|id| Some(id) != credential_ref.as_ref());
+        if let Some(old) = old_ref.filter(|old| Some(old) != credential_ref.as_ref()) {
+            next.pending_cleanup.push(old);
+        }
+        let provider = Some(StoredTranslationProvider {
+            endpoint: route.endpoint.to_string(),
+            region: route.region,
+            credential_ref,
+        });
+        match route.service {
+            TranslationService::Azure => next.azure_translation = provider,
+            TranslationService::DeepL => next.deepl_translation = provider,
+            TranslationService::AiModel
+            | TranslationService::Microsoft
+            | TranslationService::Yandex => {
+                unreachable!("translation connection is a dedicated service")
+            }
+        }
+        let result = self.commit(&mut current, next);
+        self.cleanup(&mut current);
+        result?;
+        Ok(current.public())
+    }
+
     pub fn delete(&self, id: &str) -> Result<EmailAiSettings> {
         validate_id(id)?;
         let mut current = self.lock()?;
@@ -423,15 +656,30 @@ impl SettingsStore {
 
     pub fn select(&self, selection: FeatureSelection) -> Result<EmailAiSettings> {
         let mut current = self.lock()?;
-        if (selection.translation_enabled || selection.summarization_enabled)
-            && current.active_model().is_none()
-        {
+        if selection.summarization_enabled && current.active_model().is_none() {
             return Err(no_models());
+        }
+        if selection.translation_enabled && !current.translation_available() {
+            return Err(match current.translation_service {
+                TranslationService::AiModel => no_models(),
+                _ => no_translation_key(),
+            });
         }
         let mut next = current.clone();
         next.translation_enabled = selection.translation_enabled;
         next.summarization_enabled = selection.summarization_enabled;
         next.target_language = selection.target_language;
+        self.commit(&mut current, next)?;
+        Ok(current.public())
+    }
+
+    pub fn select_translation_service(
+        &self,
+        service: TranslationService,
+    ) -> Result<EmailAiSettings> {
+        let mut current = self.lock()?;
+        let mut next = current.clone();
+        next.translation_service = service;
         self.commit(&mut current, next)?;
         Ok(current.public())
     }
@@ -443,12 +691,39 @@ impl SettingsStore {
         Ok(current.public())
     }
 
-    pub fn prepare_action(&self, action: EmailAiAction, version: &str) -> Result<PreparedModel> {
+    pub fn prepare_action(&self, action: EmailAiAction, version: &str) -> Result<PreparedRoute> {
         let current = self.lock()?;
         current.check_action(action, version)?;
-        let (provider, model) = current.active_model().ok_or_else(no_models)?;
+        let service = match action {
+            EmailAiAction::Translate => current.translation_service,
+            EmailAiAction::Summarize => TranslationService::AiModel,
+        };
+        if let Some(endpoint) = service.builtin_endpoint() {
+            return Ok(PreparedRoute::translation(
+                service,
+                String::new(),
+                Url::parse(endpoint).expect("valid built-in translation endpoint"),
+                None,
+                current.target_language,
+            ));
+        }
         self.secrets.retry_access();
-        Ok(PreparedModel {
+        if service != TranslationService::AiModel {
+            let provider = current
+                .translation_provider(service)
+                .ok_or_else(no_translation_key)?;
+            return Ok(PreparedRoute::translation(
+                service,
+                provider.region.clone(),
+                Url::parse(&provider.endpoint).map_err(|_| storage_error())?,
+                Some(self.read_translation_key(provider)?),
+                current.target_language,
+            ));
+        }
+        let (provider, model) = current.active_model().ok_or_else(no_models)?;
+        Ok(PreparedRoute {
+            service: TranslationService::AiModel,
+            region: String::new(),
             provider_id: provider.id.clone(),
             provider_name: provider.name.clone(),
             model: model.into(),
@@ -477,6 +752,13 @@ impl SettingsStore {
             .providers
             .iter()
             .filter_map(|provider| provider.credential_ref.as_deref())
+            .chain(
+                current
+                    .azure_translation
+                    .iter()
+                    .chain(&current.deepl_translation)
+                    .filter_map(|provider| provider.credential_ref.as_deref()),
+            )
             .collect();
         next.pending_cleanup.retain(|id| {
             !active.contains(id.as_str())
@@ -522,7 +804,7 @@ fn write_atomic(path: &Path, settings: &StoredSettings) -> Result<()> {
 
 fn storage_error() -> CoreError {
     CoreError::Storage(
-        "无法读取或保存 AI 模型设置，请检查配置文件格式和应用数据目录的写入权限".into(),
+        "无法读取或保存邮件工具设置，请检查配置文件格式和应用数据目录的写入权限".into(),
     )
 }
 fn credential_error() -> CoreError {
@@ -533,6 +815,9 @@ fn provider_not_found() -> CoreError {
 }
 fn no_models() -> CoreError {
     CoreError::InvalidInput("请先在「模型配置」中选择要使用的模型".into())
+}
+fn no_translation_key() -> CoreError {
+    CoreError::InvalidInput("请先保存所选翻译服务的 API Key".into())
 }
 pub(super) fn stale_error() -> CoreError {
     CoreError::InvalidInput("AI 设置已改变，请使用当前设置重新操作".into())

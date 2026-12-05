@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BellRing, Bot, Check, Filter, LayoutGrid, Mail, Palette, PenLine, Shield, User } from "lucide-react";
+import { BellRing, Bot, Check, FileText, Filter, Languages, Mail, Palette, PenLine, User } from "lucide-react";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Select } from "./ui/select";
@@ -11,13 +11,17 @@ import type { Preferences, UiStyle } from "../lib/types";
 import { AccountSettingsList } from "./Accounts";
 import { Signatures } from "./Signatures";
 import { Rules } from "./Rules";
-import { EmailAiSettings } from "./EmailAiSettings";
+import { EmailAiSettings, type EmailAiSettingsPage } from "./EmailAiSettings";
 
-type Tab = "appearance" | "reading" | "compose" | "sync" | "accounts" | "signatures" | "rules" | "ai" | "advanced";
+type Tab = "appearance" | "reading" | "compose" | "sync" | "accounts" | "signatures" | "rules" | EmailAiSettingsPage;
 const groups: { label: string; tabs: { id: Tab; label: string; icon: typeof Palette }[] }[] = [
   { label: "界面与习惯", tabs: [{ id: "appearance", label: "外观与主题", icon: Palette }, { id: "reading", label: "阅读与列表", icon: Mail }, { id: "compose", label: "撰写与草稿", icon: PenLine }, { id: "sync", label: "同步与通知", icon: BellRing }] },
   { label: "邮箱与自动化", tabs: [{ id: "accounts", label: "邮箱账户", icon: User }, { id: "signatures", label: "邮件签名", icon: PenLine }, { id: "rules", label: "收信规则", icon: Filter }] },
-  { label: "高级", tabs: [{ id: "ai", label: "AI 模型", icon: Bot }, { id: "advanced", label: "OAuth 与高级", icon: Shield }] },
+  { label: "邮件工具", tabs: [
+    { id: "models", label: "模型配置", icon: Bot },
+    { id: "translation", label: "邮件翻译", icon: Languages },
+    { id: "summary", label: "邮件总结", icon: FileText },
+  ] },
 ];
 const themes: { value: UiStyle; name: string; description: string; default?: boolean }[] = [
   { value: "warm_editorial", name: "温润手账", description: "暖杏纸面 · 陶土红 · 衬线标题", default: true },
@@ -35,6 +39,7 @@ function Toggle({ label, description, checked, onChange }: { label: string; desc
 export function Settings() {
   const { settingsOpen, setSettingsOpen, preferences, updatePreferences } = useAppStore();
   const [tab, setTab] = useState<Tab>("appearance");
+  const emailPage = tab === "models" || tab === "translation" || tab === "summary" ? tab : null;
   const [testingNotification, setTestingNotification] = useState(false);
   const [notificationNotice, setNotificationNotice] = useState("");
   const testNotification = async () => {
@@ -67,7 +72,7 @@ export function Settings() {
         </div>
       </aside>
       <div className="settings-content" data-crossfade-surface="settings">
-        <div key={tab} className="settings-tab-panel">
+        <div key={emailPage ? "email-tools" : tab} className="settings-tab-panel">
         {tab === "appearance" && <section className="settings-section">
           <div className="settings-section-heading"><div><h2>外观与主题</h2><p>选择界面设计风格与侧栏展示细节，所有修改实时生效并自动保存。</p></div></div>
           <div className="settings-card settings-presets-card">
@@ -116,33 +121,7 @@ export function Settings() {
         </section>}
         {tab === "signatures" && <Signatures />}
         {tab === "rules" && <Rules />}
-        {tab === "ai" && <EmailAiSettings />}
-        {tab === "advanced" && <section className="settings-section">
-          <div className="settings-section-heading"><div><h2>OAuth 与高级</h2><p>管理邮箱授权使用的 Client ID。</p></div></div>
-          <div className="settings-card settings-card-padded">
-            <label className="field-label">
-              Gmail Client ID
-              <input
-                className="field-input"
-                value={preferences.gmail_client_id}
-                placeholder="留空使用 Pipit Mail 默认 Client ID"
-                onChange={(event) => update({ gmail_client_id: event.target.value.trim() })}
-                autoComplete="off"
-              />
-            </label>
-            <label className="field-label">
-              Outlook Client ID
-              <input
-                className="field-input"
-                value={preferences.outlook_client_id}
-                placeholder="留空使用 Pipit Mail 默认 Client ID"
-                onChange={(event) => update({ outlook_client_id: event.target.value.trim() })}
-                autoComplete="off"
-              />
-            </label>
-            <div className="settings-local-note"><LayoutGrid size={19} /><span>所有邮件与主题偏好均保存在本地。</span></div>
-          </div>
-        </section>}
+        {emailPage && <EmailAiSettings page={emailPage} />}
         </div>
       </div>
     </div>
