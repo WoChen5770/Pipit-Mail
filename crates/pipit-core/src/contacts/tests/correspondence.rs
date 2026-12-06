@@ -14,7 +14,7 @@ use std::sync::Arc;
 fn contact(db: &Connection, id: &str, email: &str, added: i64) {
     db.execute(
         "INSERT INTO contacts(id,email,email_key,display_name,name_key,created_at) VALUES (?1,?2,?3,?4,?4,?5)",
-        params![id, email, email.to_lowercase(), format!("联系人 {id}"), added],
+        params![email.to_lowercase(), email, email.to_lowercase(), format!("联系人 {id}"), added],
     )
     .unwrap();
 }
@@ -23,6 +23,8 @@ fn scope(id: &str, direction: Direction) -> MailScope {
     MailScope {
         contact_id: id.into(),
         direction,
+        unread_only: false,
+        retained_read_ids: Vec::new(),
     }
 }
 
@@ -55,48 +57,85 @@ fn unread_totals_and_bulk_read_use_the_cross_account_incoming_scope() {
         database,
         directory: _root,
     } = Fixture::new();
-    let (changed, untouched) = database.with_connection(|db| {
-        contact(db, "lin", "lin@example.test", 100);
-        let lin = address(" LIN@Example.test ", "林安");
-        let a_recipient = [vec![address("me@example.test", "")], vec![], vec![]];
-        let b_recipient = [vec![address("other@example.test", "")], vec![], vec![]];
-        let first = cache(db, "a", "inbox", lin.clone(), a_recipient.clone());
-        let copy = cache(db, "a", "all", lin.clone(), a_recipient);
-        let archive = cache(db, "b", "archive", lin.clone(), b_recipient);
-        let read = cache(db, "a", "inbox", lin.clone(), Default::default());
-        let sent = cache(db, "a", "sent", address("me@example.test", ""), Default::default());
-        let unrelated = cache(db, "a", "inbox", address("lin+other@example.test", ""), Default::default());
-        let trashed = cache(db, "b", "inbox", lin, Default::default());
-        for (id, owner) in [(&copy, "me@example.test"), (&archive, "other@example.test"), (&sent, "lin@example.test")] {
-            let mut evidence = recipient_evidence::Evidence::default();
-            evidence.visible(&[address(owner, "")]);
-            evidence.store(db, id)?;
-        }
-        db.execute("UPDATE messages SET date=20,message_id_header='incoming-copy' WHERE id IN (?1,?2)", params![first, copy])?;
-        db.execute("UPDATE messages SET is_read=1 WHERE id=?1", [&read])?;
-        for id in [&first, &copy, &archive, &read, &sent, &unrelated, &trashed] {
-            record(db, id)?;
-        }
-        db.execute("INSERT INTO folders(id,account_id,name,role) VALUES ('b-trash','b','trash','trash')", [])?;
-        db.execute("UPDATE message_folders SET folder_id='b-trash' WHERE message_id=?1", [&trashed])?;
-        membership(db, &trashed, "b-all");
-        Ok(([first, copy, archive], [sent, unrelated, trashed]))
-    }).unwrap();
-    let page = directory(&database, &DirectoryQuery::default()).unwrap();
+    let (changed, untouched) = database
+        .with_connection(|db| {
+            let lin = address(" LIN@Example.test ", "林安");
+            let a_recipient = [vec![address("me@example.test", "")], vec![], vec![]];
+            let b_recipient = [vec![address("other@example.test", "")], vec![], vec![]];
+            let first = cache(db, "a", "inbox", lin.clone(), a_recipient.clone());
+            let copy = cache(db, "a", "all", lin.clone(), a_recipient);
+            let archive = cache(db, "b", "archive", lin.clone(), b_recipient);
+            let read = cache(db, "a", "inbox", lin.clone(), Default::default());
+            let sent = cache(
+                db,
+                "a",
+                "sent",
+                address("me@example.test", ""),
+                Default::default(),
+            );
+            let unrelated = cache(
+                db,
+                "a",
+                "inbox",
+                address("lin+other@example.test", ""),
+                Default::default(),
+            );
+            let trashed = cache(db, "b", "inbox", lin, Default::default());
+            for (id, owner) in [
+                (&copy, "me@example.test"),
+                (&archive, "other@example.test"),
+                (&sent, "lin@example.test"),
+            ] {
+                let mut evidence = recipient_evidence::Evidence::default();
+                evidence.visible(&[address(owner, "")]);
+                evidence.store(db, id)?;
+            }
+            db.execute(
+                "UPDATE messages SET date=20,message_id_header='incoming-copy' WHERE id IN (?1,?2)",
+                params![first, copy],
+            )?;
+            db.execute("UPDATE messages SET is_read=1 WHERE id=?1", [&read])?;
+            for id in [&first, &copy, &archive, &read, &sent, &unrelated, &trashed] {
+                record(db, id)?;
+            }
+            db.execute(
+                "UPDATE message_folders SET folder_id='b-trash' WHERE message_id=?1",
+                [&trashed],
+            )?;
+            membership(db, &trashed, "b-all");
+            Ok(([first, copy, archive], [sent, unrelated, trashed]))
+        })
+        .unwrap();
+    let page = directory(
+        &database,
+        &DirectoryQuery {
+            query: "lin@example.test".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let lin = &page.contacts[0];
     assert_eq!(
         (lin.received_count, lin.unread_count, lin.sent_count),
         (3, 2, 1)
     );
     assert_eq!(
-        mark_received_read(&database, "lin")
+        mark_received_read(&database, "lin@example.test")
             .unwrap()
             .into_iter()
             .collect::<Vec<_>>(),
         ["a", "b"],
     );
-    assert!(mark_received_read(&database, "lin").unwrap().is_empty());
-    assert_eq!(history(&database, "lin").unwrap().contact.unread_count, 0);
+    assert!(mark_received_read(&database, "lin@example.test")
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        history(&database, "lin@example.test")
+            .unwrap()
+            .contact
+            .unread_count,
+        0
+    );
     database.with_connection(|db| {
         let state = |id: &str| db.query_row(
             "SELECT is_read,(SELECT COUNT(*) FROM pending_ops p WHERE p.message_id=m.id AND p.kind='read')
@@ -135,10 +174,6 @@ fn starring_a_contact_marks_existing_and_new_mail_and_respects_manual_stars() {
             }
             db.execute("UPDATE messages SET is_starred=1 WHERE id=?1", [&manual])?;
             db.execute(
-                "INSERT INTO folders(id,account_id,name,role) VALUES ('a-junk','a','junk','junk')",
-                [],
-            )?;
-            db.execute(
                 "UPDATE message_folders SET folder_id='a-junk' WHERE message_id=?1",
                 [&junk],
             )?;
@@ -159,7 +194,7 @@ fn starring_a_contact_marks_existing_and_new_mail_and_respects_manual_stars() {
             .is_starred
     );
     let indexed = backfill(&fixture.database, 100).unwrap();
-    assert!(indexed.completed());
+    assert!(indexed.advanced() && !indexed.has_more());
     assert_eq!(
         indexed
             .starred_accounts()
@@ -196,6 +231,8 @@ fn starring_a_contact_marks_existing_and_new_mail_and_respects_manual_stars() {
             .contact
             .is_starred
     );
+    contacts::cancel_save(&fixture.database, &lin.id).unwrap();
+    assert!(set_starred(&fixture.database, &lin.id, true).is_err());
     let after = fixture.receive("a", "lin@example.test", "");
     fixture.database.with_connection(|db| {
         assert!(record_with_contact_star(db, &after)?.is_none());
@@ -228,9 +265,6 @@ fn offline_history_preserves_direction_during_moves_and_excludes_special_mail() 
         contact(db, "lin", " Lin@example.test ".trim(), 100);
         contact(db, "other", "lin+other@example.test", 101);
         db.execute("INSERT INTO account_aliases(id,account_id,email,address_key) VALUES ('alias','b','Work@Example.test','work@example.test')", [])?;
-        for role in ["junk", "trash"] {
-            db.execute("INSERT INTO folders(id,account_id,name,role) VALUES (?1,'a',?2,?2)", params![format!("a-{role}"), role])?;
-        }
         let remote_history = cache(db, "a", "all", address(" LIN@example.TEST ", "林安"), Default::default());
         let mut delivery = recipient_evidence::Evidence::default();
         delivery.headers(b"Delivered-To: Me@example.test\r\n\r\n");
@@ -270,20 +304,23 @@ fn offline_history_preserves_direction_during_moves_and_excludes_special_mail() 
         Ok((latest, reply))
     }).unwrap();
 
-    assert!(history(&database, "lin").unwrap().preparing);
+    assert!(history(&database, "lin@example.test").unwrap().preparing);
     assert!(!backfill(&database, 2).unwrap().has_more());
-    assert_eq!(counts(&database, "lin"), (0, 0, None));
+    assert_eq!(counts(&database, "lin@example.test"), (0, 0, None));
     while !recipient_evidence::backfill(&database, &blobs, 3)
         .unwrap()
         .0
     {}
     assert!(backfill(&database, 2).unwrap().has_more());
     while backfill(&database, 2).unwrap().has_more() {}
-    assert!(!history(&database, "lin").unwrap().preparing);
-    assert_eq!(counts(&database, "lin"), (12, 1, Some(90)));
-    assert_eq!(counts(&database, "other"), (1, 0, Some(300)));
-    let received = scope("lin", Direction::Received);
-    let sent = scope("lin", Direction::Sent);
+    assert!(!history(&database, "lin@example.test").unwrap().preparing);
+    assert_eq!(counts(&database, "lin@example.test"), (12, 1, Some(90)));
+    assert_eq!(
+        counts(&database, "lin+other@example.test"),
+        (1, 0, Some(300))
+    );
+    let received = scope("lin@example.test", Direction::Received);
+    let sent = scope("lin@example.test", Direction::Sent);
     let outgoing = messages(&database, &sent, 0, 10).unwrap();
     assert_eq!(outgoing.len(), 1);
     assert_eq!(
@@ -327,7 +364,7 @@ fn offline_history_preserves_direction_during_moves_and_excludes_special_mail() 
                 })
                 .unwrap();
         }
-        assert_eq!(counts(&database, "lin"), (12, 1, Some(90)));
+        assert_eq!(counts(&database, "lin@example.test"), (12, 1, Some(90)));
         let rows = messages(&database, &received, 0, 20).unwrap();
         assert_eq!(rows.len(), 12);
         assert_eq!(
@@ -348,7 +385,7 @@ fn offline_history_preserves_direction_during_moves_and_excludes_special_mail() 
             Ok(())
         })
         .unwrap();
-    assert_eq!(counts(&database, "lin"), (11, 0, Some(60)));
+    assert_eq!(counts(&database, "lin@example.test"), (11, 0, Some(60)));
     assert!(messages(&database, &sent, 0, 20).unwrap().is_empty());
 }
 
@@ -407,14 +444,27 @@ fn confirmed_copies_are_counted_once_and_sorting_precedes_pagination() {
             Ok(ids.remove(1))
         })
         .unwrap();
-    assert_eq!(counts(db, "busy"), (0, 2, Some(80)));
-    let outgoing = messages(db, &scope("busy", Direction::Sent), 0, 20).unwrap();
+    assert_eq!(counts(db, "busy@example.test"), (0, 2, Some(80)));
+    let outgoing = messages(db, &scope("busy@example.test", Direction::Sent), 0, 20).unwrap();
     assert_eq!(outgoing.len(), 2);
     assert!(outgoing
         .iter()
         .any(|row| row.id == preferred && row.folder_id.as_deref() == Some("a-sent")));
     assert!(outgoing.iter().any(|row| row.account_id == "b"));
     for (sort, order, expected) in [
+        (SortField::Name, SortOrder::Asc, ["busy", "empty", "quiet"]),
+        (SortField::Name, SortOrder::Desc, ["quiet", "empty", "busy"]),
+        (
+            SortField::Received,
+            SortOrder::Desc,
+            ["quiet", "empty", "busy"],
+        ),
+        (
+            SortField::Unread,
+            SortOrder::Asc,
+            ["empty", "busy", "quiet"],
+        ),
+        (SortField::Sent, SortOrder::Desc, ["busy", "empty", "quiet"]),
         (
             SortField::Count,
             SortOrder::Desc,
@@ -444,15 +494,16 @@ fn confirmed_copies_are_counted_once_and_sorting_precedes_pagination() {
             order,
             limit: Some(1),
             offset: 0,
+            ..Default::default()
         };
         for (offset, id) in expected.into_iter().enumerate() {
             request.offset = offset;
             let page = directory(db, &request).unwrap();
             assert_eq!(page.total, 3);
-            assert_eq!(page.contacts[0].contact.id, id);
+            assert_eq!(page.contacts[0].contact.id, format!("{id}@example.test"));
         }
     }
-    contacts::rename(db, "busy", "改名").unwrap();
+    contacts::rename(db, "busy@example.test", "改名").unwrap();
     let page = directory(
         db,
         &DirectoryQuery {
@@ -470,7 +521,7 @@ async fn text_search_and_selection_share_the_directional_scope() {
     let root = tempfile::tempdir().unwrap();
     let paths = DataPaths::initialize(root.path()).unwrap();
     let database = Arc::new(Database::open(&paths.database).unwrap());
-    let incoming = database
+    let (incoming, already_read) = database
         .with_connection(|db| {
             account(db, "a", "me@example.test");
             contact(db, "lin", "lin@example.test", 10);
@@ -488,6 +539,14 @@ async fn text_search_and_selection_share_the_directional_scope() {
                 address("somebody@example.test", ""),
                 Default::default(),
             );
+            let already_read = cache(
+                db,
+                "a",
+                "archive",
+                address("lin@example.test", ""),
+                [vec![address("me@example.test", "")], vec![], vec![]],
+            );
+            db.execute("UPDATE messages SET is_read=1 WHERE id=?1", [&already_read])?;
             let outgoing = cache(
                 db,
                 "a",
@@ -498,23 +557,27 @@ async fn text_search_and_selection_share_the_directional_scope() {
             let mut recipients = recipient_evidence::Evidence::default();
             recipients.visible(&[address("lin@example.test", "")]);
             recipients.store(db, &outgoing)?;
-            for id in [&incoming, &unrelated, &outgoing] {
+            for id in [&incoming, &already_read, &unrelated, &outgoing] {
                 db.execute(
                     "UPDATE messages SET body_text='project invoice' WHERE id=?1",
                     [id],
                 )?;
                 record(db, id)?;
             }
-            Ok(incoming)
+            Ok((incoming, already_read))
         })
         .unwrap();
     let blobs = BlobStore::new(paths.clone(), database.clone());
     let index = SearchHandle::start(paths.search_index, database.clone(), blobs).unwrap();
     index.wait_until_ready().await.unwrap();
-    let scope = scope("lin", Direction::Received);
+    let mut unread = scope("lin@example.test", Direction::Received);
+    assert_eq!(messages(&database, &unread, 0, 10).unwrap().len(), 2);
+    unread.unread_only = true;
+    assert_eq!(messages(&database, &unread, 0, 1).unwrap()[0].id, incoming);
+    assert!(messages(&database, &unread, 1, 1).unwrap().is_empty());
     let request = SearchRequest {
         query: "invoice".into(),
-        correspondence: Some(scope.clone()),
+        correspondence: Some(unread.clone()),
         limit: 1,
         ..Default::default()
     };
@@ -522,22 +585,51 @@ async fn text_search_and_selection_share_the_directional_scope() {
     assert_eq!(page.total, 1);
     assert_eq!(page.hits[0].id, incoming);
 
-    let ids = index.matching_ids(request).await.unwrap();
+    let ids = index.matching_ids(request.clone()).await.unwrap();
     assert_eq!(ids, vec![incoming.clone()]);
-    let rows = search_summaries(&database, &scope, &ids).unwrap();
+    let rows = search_summaries(&database, &unread, &ids).unwrap();
     assert_eq!(rows[0].folder_id.as_deref(), Some("a-inbox"));
     assert_eq!(
-        selectable(&database, &scope, Some(&ids)).unwrap()[0].id,
+        selectable(&database, &unread, Some(&ids)).unwrap()[0].id,
         incoming
     );
-    assert_eq!(selectable(&database, &scope, None).unwrap().len(), 1);
+    assert_eq!(selectable(&database, &unread, None).unwrap().len(), 1);
+    assert!(
+        search_summaries(&database, &unread, &[already_read.clone()])
+            .unwrap()
+            .is_empty()
+    );
+    database
+        .with_connection(|db| {
+            db.execute("UPDATE messages SET is_read=1 WHERE id=?1", [&incoming])?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(index
+        .matching_ids(request.clone())
+        .await
+        .unwrap()
+        .is_empty());
+    unread.retained_read_ids.push(incoming.clone());
+    assert_eq!(messages(&database, &unread, 0, 10).unwrap()[0].id, incoming);
+    assert_eq!(
+        selectable(&database, &unread, None).unwrap()[0].id,
+        incoming
+    );
+    assert_eq!(
+        index
+            .matching_ids(SearchRequest {
+                correspondence: Some(unread.clone()),
+                ..request
+            })
+            .await
+            .unwrap(),
+        ids
+    );
     assert_eq!(
         index
             .query(SearchRequest {
-                correspondence: Some(MailScope {
-                    contact_id: "missing".into(),
-                    direction: Direction::Received,
-                }),
+                correspondence: Some(scope("missing@example.test", Direction::Received)),
                 ..Default::default()
             })
             .await
@@ -551,10 +643,10 @@ async fn text_search_and_selection_share_the_directional_scope() {
             Ok(())
         })
         .unwrap();
-    assert!(selectable(&database, &scope, Some(&ids))
+    assert!(selectable(&database, &unread, Some(&ids))
         .unwrap()
         .is_empty());
-    assert!(search_summaries(&database, &scope, &ids)
+    assert!(search_summaries(&database, &unread, &ids)
         .unwrap()
         .is_empty());
     index.shutdown().await.unwrap();

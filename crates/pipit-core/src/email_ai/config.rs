@@ -8,6 +8,7 @@ use url::{Host, Url};
 pub enum EmailAiAction {
     Translate,
     Summarize,
+    SuggestTodos,
 }
 
 pub(super) const AZURE_DEFAULT_ENDPOINT: &str =

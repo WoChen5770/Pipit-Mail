@@ -1,5 +1,10 @@
 #[cfg(target_os = "macos")]
 mod macos_notifications;
+mod todo_reminders;
+#[cfg(target_os = "windows")]
+mod windows_todo_notifications;
+
+pub(crate) use todo_reminders::{start as start_todo_reminders, TodoWake};
 
 use crate::AppState;
 use pipit_core::{
@@ -207,6 +212,13 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         if action.action_id() != "tap" && action.action_id() != "open" {
             return;
         }
+        if let Some(todo_id) = action.notification()
+            .and_then(|notification| notification.extra().get("todo_id"))
+            .and_then(|value| value.as_str())
+        {
+            open_todo_from_notification(&handle, todo_id.to_owned());
+            return;
+        }
         let message_id = action
             .notification()
             .and_then(|notification| notification.extra().get("message_id"))
@@ -224,6 +236,18 @@ fn open_from_notification(app: &AppHandle, message_id: Option<String>) {
         if let Some(message_id) = message_id {
             let _ = handle.emit(EVENT_NAME, CoreEvent::OpenMessage { message_id });
         }
+    });
+}
+
+fn open_todo_from_notification(app: &AppHandle, todo_id: String) {
+    let state = app.state::<AppState>();
+    if let Ok(mut pending) = state.todos.activation.lock() {
+        *pending = Some(todo_id.clone());
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        focus(&handle);
+        let _ = handle.emit_to("main", EVENT_NAME, CoreEvent::OpenTodo { todo_id });
     });
 }
 
@@ -457,6 +481,7 @@ fn quit_app(app: &AppHandle) {
                 return;
             }
         }
+        todo_reminders::stop(&state).await;
         state.mail.shutdown().await;
         let _ = state.search.shutdown().await;
         let _ = state.database.checkpoint();

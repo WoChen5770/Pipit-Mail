@@ -7,6 +7,7 @@ mod draft_commands;
 mod email_ai_commands;
 mod mail_commands;
 mod rule_commands;
+mod todo_commands;
 #[cfg(target_os = "windows")]
 mod windows_titlebar;
 
@@ -37,6 +38,7 @@ struct AppState {
     preferences: std::sync::Mutex<Preferences>,
     exit: std::sync::atomic::AtomicU8,
     quit_preparation: desktop::QuitPreparation,
+    todos: todo_commands::TodoRuntime,
 }
 
 impl AppState {
@@ -168,6 +170,7 @@ pub fn run() {
                 preferences: std::sync::Mutex::new(preferences),
                 exit: desktop::exit_state(),
                 quit_preparation: desktop::QuitPreparation::default(),
+                todos: todo_commands::TodoRuntime::default(),
             });
             attachment_commands::cleanup_opened(&app.state::<AppState>());
             let main = app
@@ -213,6 +216,7 @@ pub fn run() {
                 eprintln!("Could not enable the Windows snap layout button: {error}");
             }
             desktop::setup(app.handle())?;
+            desktop::start_todo_reminders(app.handle());
             tauri::async_runtime::spawn(async move {
                 let _ = mail.start().await;
             });
@@ -251,6 +255,13 @@ pub fn run() {
             account_commands::upload_account_avatar,
             account_commands::refresh_account_avatar,
             account_commands::reset_account_avatar,
+            todo_commands::take_todo_activation,
+            todo_commands::list_todos,
+            todo_commands::save_email_todos,
+            todo_commands::edit_todo,
+            todo_commands::set_todo_completed,
+            todo_commands::delete_todo,
+            todo_commands::get_todo_source,
             mail_commands::get_folders,
             mail_commands::change_folder,
             mail_commands::get_sidebar_totals,
@@ -265,7 +276,7 @@ pub fn run() {
             mail_commands::get_recipient_matches,
             mail_commands::trust_sender,
             mail_commands::export_message,
-            contact_commands::list_contacts,
+            contact_commands::suggest_contacts,
             contact_commands::list_contact_directory,
             contact_commands::get_contact_history,
             contact_commands::mark_contact_received_read,
@@ -276,7 +287,9 @@ pub fn run() {
             contact_commands::get_message_contact,
             contact_commands::save_message_contact,
             contact_commands::rename_contact,
-            contact_commands::remove_contact,
+            contact_commands::save_recognized_contact,
+            contact_commands::cancel_contact_save,
+            contact_commands::hide_recognized_contact,
             compose_commands::list_account_signatures,
             compose_commands::get_global_signature,
             compose_commands::save_global_signature,

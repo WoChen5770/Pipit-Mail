@@ -1,10 +1,11 @@
+import type { Todo, TodoFields, TodoSelection, TodoSource } from "./todos";
 import { invoke, isTauri, type Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { DraftItemTarget, DraftListRequest, DraftMailbox, DraftPage, DraftPreview } from "./drafts";
 import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals } from "./types";
 import type { AccountSignature, AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, DraftEditSession, DraftEditor, Outgoing, Rule, RuleResult } from "./types";
 import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationProviderDraft, EmailTranslationService, EmailTranslationUpdate } from "./types";
-import type { Contact, ContactDirectoryPage, ContactDirectoryQuery, ContactHistory, ContactPage, ContactQuery, CorrespondenceScope, MessageContact } from "./types";
+import type { Contact, ContactDirectoryPage, ContactDirectoryQuery, ContactHistory, ContactSuggestionQuery, ContactSuggestions, CorrespondenceScope, MessageContact } from "./types";
 import type { AccountAlias, RecipientMatches } from "./types";
 
 interface AccountDraft { id?: string; settings: AccountSettings; profile?: SetupProfileId }
@@ -22,7 +23,14 @@ interface Commands {
   test_email_translation_connection: { args: { draft: EmailTranslationProviderDraft }; result: EmailAiConnectionTest };
   retry_email_ai_cleanup: { args: undefined; result: EmailAiSettings };
   test_email_ai_connection: { args: { draft: EmailAiProviderDraft; model: string }; result: EmailAiConnectionTest };
-  run_email_ai: { args: { messageId: string; action: EmailAiAction; configurationVersion: string; onBatch?: Channel<EmailTranslationUpdate> }; result: EmailAiResult };
+  run_email_ai: { args: { messageId: string; action: EmailAiAction | "suggest_todos"; configurationVersion: string; onBatch?: Channel<EmailTranslationUpdate> }; result: EmailAiResult };
+  take_todo_activation: { args: undefined; result: string | null };
+  list_todos: { args: undefined; result: Todo[] };
+  save_email_todos: { args: { messageId: string; selection: TodoSelection[] }; result: void };
+  edit_todo: { args: { id: string; fields: TodoFields }; result: void };
+  set_todo_completed: { args: { id: string; completed: boolean }; result: void };
+  delete_todo: { args: { id: string }; result: void };
+  get_todo_source: { args: { id: string }; result: TodoSource | null };
   test_desktop_notification: { args: undefined; result: boolean };
   search_messages: { args: { request: SearchRequest }; result: SearchPage };
   rebuild_search: { args: undefined; result: void };
@@ -56,7 +64,7 @@ interface Commands {
   get_recipient_matches: { args: { id: string }; result: RecipientMatches };
   trust_sender: { args: { id: string }; result: void };
   export_message: { args: { id: string }; result: boolean };
-  list_contacts: { args: { request: ContactQuery }; result: ContactPage };
+  suggest_contacts: { args: { request: ContactSuggestionQuery }; result: ContactSuggestions };
   list_contact_directory: { args: { request: ContactDirectoryQuery }; result: ContactDirectoryPage };
   get_contact_history: { args: { contactId: string }; result: ContactHistory };
   mark_contact_received_read: { args: { contactId: string }; result: void };
@@ -67,7 +75,9 @@ interface Commands {
   get_message_contact: { args: { messageId: string }; result: MessageContact | null };
   save_message_contact: { args: { messageId: string; displayName: string }; result: Contact };
   rename_contact: { args: { id: string; displayName: string }; result: Contact };
-  remove_contact: { args: { id: string }; result: void };
+  save_recognized_contact: { args: { id: string; displayName: string }; result: Contact };
+  cancel_contact_save: { args: { id: string }; result: void };
+  hide_recognized_contact: { args: { id: string }; result: void };
   list_account_signatures: { args: undefined; result: AccountSignature[] };
   save_account_signature: { args: { accountId: string; html: string }; result: AccountSignature | null };
   get_global_signature: { args: undefined; result: string };

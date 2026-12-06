@@ -18,6 +18,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/013_draft_snapshots.sql"),
     include_str!("../migrations/014_draft_sync.sql"),
     include_str!("../migrations/015_draft_edit_sessions.sql"),
+    include_str!("../migrations/016_saved_and_mail_contacts.sql"),
+    include_str!("../migrations/017_email_todos.sql"),
 ];
 
 pub struct Database {
@@ -27,6 +29,7 @@ pub struct Database {
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let mut connection = Connection::open(path)?;
+        crate::contacts::register_functions(&connection)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
@@ -105,6 +108,110 @@ mod tests {
             .unwrap();
         drop(reopened);
         assert!(matches!(Database::open(path), Err(CoreError::Storage(_))));
+    }
+
+    #[test]
+    fn contact_upgrade_resumes_all_cached_envelopes_and_preserves_message_stars() {
+        use crate::contacts::{self, correspondence, ContactSource};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy-contacts.db");
+        let legacy = Connection::open(&path).unwrap();
+        legacy
+            .execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);")
+            .unwrap();
+        for (index, migration) in MIGRATIONS.iter().take(15).enumerate() {
+            legacy.execute_batch(migration).unwrap();
+            legacy
+                .execute("INSERT INTO schema_migrations VALUES (?1)", [index + 1])
+                .unwrap();
+        }
+        legacy.execute_batch(
+            "INSERT INTO accounts(id,display_name,email,username,provider,auth_type,
+                                  imap_host,imap_port,imap_tls,smtp_host,smtp_port,smtp_tls)
+             VALUES ('a','Owner','owner@example.test','owner','generic','password',
+                     'imap.example.test',993,'tls','smtp.example.test',465,'tls');
+             INSERT INTO folders(id,account_id,name,role) VALUES ('inbox','a','INBOX','inbox');
+             INSERT INTO contacts(id,email_key,email,display_name,is_starred) VALUES
+                 ('previous','peer@example.test','peer@example.test','Legacy name',1),
+                 ('orphan','missing@example.test','missing@example.test','Old manual',0);
+             INSERT INTO contact_removals(email_key) VALUES ('hidden@example.test');
+             INSERT INTO messages(id,account_id,sender_address,sender_name,date,is_starred) VALUES
+                 ('old','a','peer@example.test','Very old name',1,1),
+                 ('hidden','a','hidden@example.test','Hidden history',2,0),
+                 ('latest','a','peer@example.test','Mail name',2500,0);
+             INSERT INTO message_folders(message_id,folder_id,uidvalidity,uid) VALUES
+                 ('old','inbox',1,1),('hidden','inbox',1,2),('latest','inbox',1,3);
+             INSERT INTO message_correspondence(message_id,sender_key,direction,contact_star_applied)
+                VALUES ('old','peer@example.test','received',1);
+             INSERT INTO pending_ops(id,account_id,message_id,kind,payload_json)
+                VALUES ('existing-star','a','old','star','{}');",
+        ).unwrap();
+        drop(legacy);
+
+        let db = Database::open(&path).unwrap();
+        assert_eq!(
+            correspondence::directory(&db, &Default::default())
+                .unwrap()
+                .total,
+            0
+        );
+        assert_eq!(
+            contacts::get(&db, "peer@example.test").unwrap().source,
+            ContactSource::Mail
+        );
+        assert!(correspondence::backfill(&db, 1).unwrap().has_more());
+        drop(db);
+
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|db| {
+            let cursor = db.query_row(
+                "SELECT last_rowid FROM correspondence_backfill",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?;
+            assert_eq!(cursor, 1);
+            db.execute_batch(
+                "INSERT INTO messages(id,account_id,sender_address,sender_name,date) VALUES
+                    ('first-sync','a','new@example.test','New sender',3000),
+                    ('later','a','peer@example.test','',4000),
+                    ('still-hidden','a','hidden@example.test','Still hidden',5000);
+                 INSERT INTO message_folders(message_id,folder_id,uidvalidity,uid) VALUES
+                    ('first-sync','inbox',1,4),('later','inbox',1,5),('still-hidden','inbox',1,6);",
+            )?;
+            for id in ["first-sync", "later", "still-hidden"] {
+                assert!(correspondence::record_with_contact_star(db, id)?.is_none());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            contacts::get(&db, "new@example.test").unwrap().display_name,
+            "New sender"
+        );
+        while correspondence::backfill(&db, 1).unwrap().has_more() {}
+        let history = correspondence::history(&db, "peer@example.test").unwrap();
+        assert!(!history.preparing);
+        assert_eq!(history.contact.contact.display_name, "Mail name");
+        assert_eq!(history.contact.created_at, 1);
+        assert_eq!(history.contact.received_count, 3);
+        assert!(!history.contact.is_starred);
+        for email in ["hidden@example.test", "missing@example.test"] {
+            assert!(contacts::find(&db, email).unwrap().is_none());
+        }
+        db.with_connection(|db| {
+            let starred =
+                db.query_row("SELECT id FROM messages WHERE is_starred=1", [], |row| {
+                    row.get::<_, String>(0)
+                })?;
+            assert_eq!(starred, "old");
+            let mut statement = db.prepare("SELECT id FROM pending_ops WHERE kind='star'")?;
+            let ops = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(ops, ["existing-star"]);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

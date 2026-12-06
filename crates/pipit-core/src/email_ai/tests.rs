@@ -298,7 +298,7 @@ fn configurations_and_selections_survive_restart_and_never_expose_keys() {
 fn action_version(settings: &EmailAiSettings, action: EmailAiAction) -> &str {
     match action {
         EmailAiAction::Translate => &settings.translation_version,
-        EmailAiAction::Summarize => &settings.summarization_version,
+        EmailAiAction::Summarize | EmailAiAction::SuggestTodos => &settings.summarization_version,
     }
 }
 
@@ -1944,12 +1944,13 @@ async fn a_failed_mail_action_contacts_only_the_selected_provider() {
 #[tokio::test]
 async fn switching_providers_rejects_in_flight_results_and_allows_a_fresh_request() {
     let (_mail_temp, mail, id) = cached_mail(b"Subject: Subject\r\n\r\nBody");
-    for action in [EmailAiAction::Translate, EmailAiAction::Summarize] {
+    for action in [EmailAiAction::Translate, EmailAiAction::Summarize, EmailAiAction::SuggestTodos] {
         let (_temp, _, ai) = fixture();
         let ai = Arc::new(ai);
         let response = match action {
             EmailAiAction::Translate => completion(r#"["Translated subject", "Translated body"]"#),
             EmailAiAction::Summarize => completion("Summary"),
+            EmailAiAction::SuggestTodos => completion("[]"),
         };
         let (release, gate) = oneshot::channel();
         let (old_url, captured, old_server) = mock_service(
@@ -1997,7 +1998,7 @@ async fn switching_providers_rejects_in_flight_results_and_allows_a_fresh_reques
         // Keep the model string identical across providers so the ticket must track its destination.
         let switched = match action {
             EmailAiAction::Translate => ai.select_model(Some((&new_id, SAMPLE_MODEL))).unwrap(),
-            EmailAiAction::Summarize => ai
+            EmailAiAction::Summarize | EmailAiAction::SuggestTodos => ai
                 .save_provider(draft(
                     Some(new_id.clone()),
                     &new_url,

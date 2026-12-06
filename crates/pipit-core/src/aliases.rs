@@ -94,10 +94,15 @@ pub fn save(database: &Database, mut alias: AccountAlias) -> Result<AccountAlias
 
 pub fn delete(database: &Database, account_id: &str, id: &str) -> Result<()> {
     database.with_connection(|db| {
-        db.execute(
+        let transaction = db.transaction()?;
+        if transaction.execute(
             "DELETE FROM account_aliases WHERE id=?1 AND account_id=?2",
             [id, account_id],
-        )?;
+        )? > 0
+        {
+            crate::contacts::correspondence::schedule_backfill(&transaction)?;
+        }
+        transaction.commit()?;
         Ok(())
     })
 }

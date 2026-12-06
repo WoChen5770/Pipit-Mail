@@ -1,7 +1,7 @@
-use super::{effective_folder, matching_mail, CONTACT_ID};
+use super::{effective_folder, matching_address};
 use crate::{
     database::Database,
-    mailbox::update_unread,
+    mailbox::{normalize_address, update_unread},
     sync::{enqueue_mutation, Mutation},
     CoreError, Result,
 };
@@ -11,7 +11,10 @@ use std::collections::BTreeSet;
 pub fn mark_received_read(database: &Database, contact_id: &str) -> Result<BTreeSet<String>> {
     database.with_connection(|db| {
         let transaction = db.transaction()?;
-        contact_starred(&transaction, contact_id)?;
+        let key = normalize_address(contact_id)?;
+        if super::super::resolve(&transaction, &key)?.is_none() {
+            return Err(CoreError::NotFound("联系人已不存在".into()));
+        }
         let mut accounts = BTreeSet::new();
         for id in incoming_ids(&transaction, contact_id, true)? {
             accounts.extend(enqueue_mutation(
@@ -34,13 +37,14 @@ pub fn set_starred(
     contact_id: &str,
     starred: bool,
 ) -> Result<BTreeSet<String>> {
+    let key = normalize_address(contact_id)?;
     database.with_connection(|db| {
         let transaction = db.transaction()?;
         let mut accounts = BTreeSet::new();
-        if contact_starred(&transaction, contact_id)? != starred {
+        if contact_starred(&transaction, &key)? != starred {
             transaction.execute(
-                "UPDATE contacts SET is_starred=?2,updated_at=unixepoch() WHERE id=?1",
-                params![contact_id, starred],
+                "UPDATE contacts SET is_starred=?2,updated_at=unixepoch() WHERE email_key=?1",
+                params![key, starred],
             )?;
             if starred {
                 for id in incoming_ids(&transaction, contact_id, false)? {
@@ -54,15 +58,17 @@ pub fn set_starred(
 }
 
 fn contact_starred(db: &Connection, id: &str) -> Result<bool> {
-    db.query_row("SELECT is_starred FROM contacts WHERE id=?1", [id], |row| {
-        row.get(0)
-    })
+    db.query_row(
+        "SELECT is_starred FROM contacts WHERE email_key=?1",
+        [id],
+        |row| row.get(0),
+    )
     .optional()?
     .ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))
 }
 
 fn incoming_ids(db: &Connection, contact_id: &str, unread_only: bool) -> Result<Vec<String>> {
-    let matching = matching_mail(CONTACT_ID);
+    let matching = matching_address();
     // Apply flags to the eligible copies even when the directory counts them as one message.
     let mut statement = db.prepare_cached(&format!(
         "{matching} SELECT message_id FROM located

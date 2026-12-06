@@ -744,7 +744,7 @@ struct Work {
 
 impl MailSync {
     pub(crate) fn record_smtp_acceptance(&self, id: &str) -> Result<()> {
-        let (contacts_changed, account_id) = self.database.with_connection(|db| {
+        let account_id = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
             let (account_id, primary, draft): (String, String, Draft) = transaction
                 .query_row(
@@ -759,11 +759,6 @@ impl MailSync {
                 "UPDATE outbox SET smtp_accepted=1,state='preparing',last_error=NULL WHERE id=?1",
                 [id],
             )?;
-            crate::contacts::record_outgoing(
-                &transaction,
-                &account_id,
-                draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
-            )?;
             crate::contacts::correspondence::remember_delivery(
                 &transaction,
                 &account_id,
@@ -774,13 +769,9 @@ impl MailSync {
                     .map_or(&primary, |sender| &sender.email),
                 draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
             )?;
-            let contacts_changed = crate::contacts::reconcile_in(&transaction, 100)? > 0;
             transaction.commit()?;
-            Ok((contacts_changed, account_id))
+            Ok(account_id)
         })?;
-        if contacts_changed {
-            self.emit(crate::events::CoreEvent::ContactsChanged);
-        }
         self.changed(&account_id);
         Ok(())
     }

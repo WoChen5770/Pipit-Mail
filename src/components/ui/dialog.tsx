@@ -3,8 +3,8 @@ import { X } from "lucide-react";
 import { useLayoutEffect, type ReactNode } from "react";
 import { cancelSurfaceCrossfade } from "../../lib/surface-motion";
 
-export function Dialog(props: { open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; children: ReactNode; wide?: boolean; variant?: "default" | "settings" | "compose" }) {
-  const { open, onOpenChange, title, description, children, wide = false, variant = "default" } = props;
+export function Dialog(props: { open: boolean; onOpenChange: (open: boolean) => void; onEscapeKeyDown?: (event: KeyboardEvent) => void; onCloseAutoFocus?: (event: Event) => void; title: string; description?: string; children: ReactNode; wide?: boolean; variant?: "default" | "settings" | "compose" }) {
+  const { open, onOpenChange, onEscapeKeyDown, onCloseAutoFocus, title, description, children, wide = false, variant = "default" } = props;
   useLayoutEffect(() => { if (open) cancelSurfaceCrossfade(); }, [open]);
   const panel = variant === "compose" ? "compose-dialog" : wide ? "dialog-panel-wide" : "dialog-panel-standard";
   const titleClass = variant === "settings" ? "sr-only" : variant === "compose" ? "compose-dialog-title" : "mb-1 text-lg font-semibold";
@@ -14,6 +14,8 @@ export function Dialog(props: { open: boolean; onOpenChange: (open: boolean) => 
       <Primitive.Overlay className="dialog-overlay" />
       <div className="dialog-viewport">
         <Primitive.Content
+          onEscapeKeyDown={onEscapeKeyDown}
+          onCloseAutoFocus={onCloseAutoFocus}
           onInteractOutside={(event) => {
             if (event.target instanceof Element && event.target.closest(".window-titlebar")) event.preventDefault();
           }}

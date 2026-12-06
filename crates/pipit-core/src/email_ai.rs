@@ -2,6 +2,7 @@ mod client;
 mod config;
 mod message;
 mod store;
+mod todo_suggestions;
 mod translation;
 
 use crate::{secrets::SecretStore, sync::MailSync, CoreError, Result};
@@ -18,6 +19,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use store::SettingsStore;
+pub use todo_suggestions::TodoSuggestion;
 pub use translation::{BodyTextEdit, TranslationUpdate};
 
 #[derive(Debug, Serialize)]
@@ -48,6 +50,9 @@ pub enum EmailAiOutput {
     },
     Summary {
         text: String,
+    },
+    Todos {
+        suggestions: Vec<TodoSuggestion>,
     },
 }
 
@@ -226,6 +231,23 @@ impl EmailAi {
                 self.settings.check_version(action, version)?;
                 let text = self.client.complete(&model, &instruction, &email).await?;
                 EmailAiOutput::Summary { text }
+            }
+            EmailAiAction::SuggestTodos => {
+                let (email, sent) = message::extract_email_with_date(&raw)?;
+                let instruction = todo_suggestions::instruction(model.language);
+                self.settings.check_version(action, version)?;
+                let text = self.client.complete(&model, &instruction, &email).await?;
+                self.settings.check_version(action, version)?;
+                let mut suggestions = todo_suggestions::extract(&text, &email, sent)?;
+                let excerpts = suggestions
+                    .iter()
+                    .map(|item| item.action_excerpt.as_str())
+                    .collect::<Vec<_>>();
+                let added = crate::todos::existing(&mail.database, message_id, &excerpts)?;
+                for (item, added) in suggestions.iter_mut().zip(added) {
+                    item.already_added = added;
+                }
+                EmailAiOutput::Todos { suggestions }
             }
         };
         self.settings.check_version(action, version)?;

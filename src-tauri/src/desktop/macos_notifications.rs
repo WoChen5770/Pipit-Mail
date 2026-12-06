@@ -18,10 +18,12 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, Mutex};
 
 pub(super) const MAIL_PREFIX: &str = "pipit:mail:";
+pub(super) const TODO_PREFIX: &str = "pipit:todo:";
 pub(super) const TEST_ID: &str = "pipit:test";
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(60);
-const PERMISSION_DISABLED: &str = "请在 macOS 系统设置的「通知」里允许 Pipit Mail 发送通知。";
+pub(super) const PERMISSION_DISABLED: &str =
+    "请在 macOS 系统设置的「通知」里允许 Pipit Mail 发送通知。";
 
 fn error_message(error: &NSError) -> String {
     // SAFETY: UserNotifications is loaded before invoking any of its callbacks.
@@ -72,8 +74,12 @@ define_class!(
         ) {
             if &*response.actionIdentifier() == unsafe { UNNotificationDefaultActionIdentifier } {
                 let identifier = response.notification().request().identifier().to_string();
-                let message_id = identifier.strip_prefix(MAIL_PREFIX).map(str::to_owned);
-                super::open_from_notification(self.ivars(), message_id);
+                if let Some(todo_id) = identifier.strip_prefix(TODO_PREFIX) {
+                    super::open_todo_from_notification(self.ivars(), todo_id.to_owned());
+                } else {
+                    let message_id = identifier.strip_prefix(MAIL_PREFIX).map(str::to_owned);
+                    super::open_from_notification(self.ivars(), message_id);
+                }
             }
             completion.call(());
         }
@@ -148,6 +154,12 @@ pub(super) async fn send(
     title: String,
     body: String,
 ) -> Result<bool, String> {
+    let banners = authorize(app).await?;
+    submit(app, identifier, title, body).await?;
+    Ok(banners)
+}
+
+pub(super) async fn authorize(app: &AppHandle) -> Result<bool, String> {
     let state = app
         .try_state::<NativeNotifications>()
         .ok_or("请从已打包的 macOS 版 Pipit Mail 测试系统通知。")?;
@@ -183,6 +195,15 @@ pub(super) async fn send(
         return Err(PERMISSION_DISABLED.into());
     }
 
+    Ok(banners)
+}
+
+pub(super) async fn submit(
+    app: &AppHandle,
+    identifier: String,
+    title: String,
+    body: String,
+) -> Result<(), String> {
     with_center(app, RESPONSE_TIMEOUT, move |center, tx| {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&title));
@@ -201,6 +222,5 @@ pub(super) async fn send(
         });
         center.addNotificationRequest_withCompletionHandler(&request, Some(&callback));
     })
-    .await??;
-    Ok(banners)
+    .await?
 }

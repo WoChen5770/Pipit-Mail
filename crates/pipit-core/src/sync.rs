@@ -509,23 +509,27 @@ impl MailSync {
             .chars()
             .take(220)
             .collect();
-        let account = self.database.with_connection(|db| {
+        let (contacts_changed, account) = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
             let updated = transaction.execute(
                 "UPDATE messages SET eml_path=?2,body_text=?3,preview=?4 WHERE id=?1 AND eml_path IS NULL",
                 params![id, blob.id, text, preview])?;
-            let account = if let (1, Some(message)) = (updated, message.as_ref()) {
+            let (contacts_changed, account) = if let (1, Some(message)) = (updated, message.as_ref()) {
                 envelope::index_cached_attachments(&transaction, id, message)?;
                 let mut evidence = crate::recipient_evidence::Evidence::default();
                 evidence.headers(raw);
-                evidence.store(&transaction, id)?;
-                crate::contacts::correspondence::record_with_contact_star(&transaction, id)?
+                let changed = evidence.store(&transaction, id)?;
+                let account = crate::contacts::correspondence::record_with_contact_star(&transaction, id)?;
+                (changed, account)
             } else {
-                None
+                (false, None)
             };
             transaction.commit()?;
-            Ok(account)
+            Ok((contacts_changed, account))
         })?;
+        if contacts_changed {
+            self.emit(CoreEvent::ContactsChanged);
+        }
         if let Some(account) = account {
             self.changed(&account);
             self.wake(Some(&account)).await;

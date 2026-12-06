@@ -314,6 +314,7 @@ pub(super) async fn drain(
                         } else {
                             transaction.execute("UPDATE messages SET move_from=NULL,move_to=NULL WHERE id=?1", [&entry.message_id])?;
                         }
+                        crate::contacts::correspondence::record_with_contact_star(&transaction, &entry.message_id)?;
                         update_unread(&transaction, account)?;
                     }
                     transaction.commit()?;

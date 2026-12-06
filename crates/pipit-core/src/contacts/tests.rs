@@ -1,9 +1,8 @@
+use super::correspondence::{self as index, directory, history, DirectoryQuery, SortField};
 use super::*;
-use crate::{
-    compose::{ComposeKind, Draft},
-    mailbox::MailAddress,
-};
+use crate::{mailbox::MailAddress, recipient_evidence::Evidence};
 use tempfile::TempDir;
+use uuid::Uuid;
 
 mod correspondence;
 
@@ -26,7 +25,9 @@ fn account(db: &Connection, id: &str, email: &str) {
         VALUES (?1,?1,?2,?2,'generic','password','imap.example.test',993,'tls','smtp.example.test',465,'tls')",
         params![id, email],
     ).unwrap();
-    for role in ["inbox", "sent", "drafts", "archive", "all", "custom"] {
+    for role in [
+        "inbox", "sent", "drafts", "archive", "all", "custom", "junk", "trash",
+    ] {
         db.execute(
             "INSERT INTO folders(id,account_id,name,role) VALUES (?1,?2,?3,?4)",
             params![
@@ -97,16 +98,22 @@ impl Fixture {
         self.cache(account, "inbox", address(peer, name), Default::default())
     }
 
-    fn observe(&self, id: &str) -> usize {
+    fn observe(&self, id: &str) {
+        self.database
+            .with_connection(|db| index::record(db, id))
+            .unwrap();
+    }
+
+    fn dated(&self, owner: &str, email: &str, name: &str, date: i64) -> String {
+        let id = self.receive(owner, email, name);
         self.database
             .with_connection(|db| {
-                let transaction = db.transaction()?;
-                record_message(&transaction, id)?;
-                let created = reconcile_in(&transaction, 100)?;
-                transaction.commit()?;
-                Ok(created)
+                db.execute("UPDATE messages SET date=?2 WHERE id=?1", params![id, date])?;
+                Ok(())
             })
-            .unwrap()
+            .unwrap();
+        self.observe(&id);
+        id
     }
 
     fn send(&self, account: &str, peer: &str) -> String {
@@ -124,83 +131,209 @@ impl Fixture {
     }
 }
 
-#[test]
-fn two_way_correspondence_matches_in_both_orders_and_uses_the_incoming_name() {
-    for incoming_first in [true, false] {
-        let fixture = Fixture::new();
-        let incoming = fixture.receive("a", " Alice@Example.test ", "林同学");
-        let sent = fixture.send("a", "alice@example.test");
-        let (first, second) = if incoming_first {
-            (&incoming, &sent)
-        } else {
-            (&sent, &incoming)
-        };
-        assert_eq!(fixture.observe(first), 0);
-        assert!(find(&fixture.database, "alice@example.test")
-            .unwrap()
-            .is_none());
-        assert_eq!(fixture.observe(second), 1);
-        let contact = find(&fixture.database, " ALICE@example.TEST ")
-            .unwrap()
-            .unwrap();
-        assert_eq!(contact.email, "Alice@Example.test");
-        assert_eq!(contact.display_name, "林同学");
-        assert_eq!(fixture.observe(&incoming), 0);
-        assert_eq!(fixture.observe(&sent), 0);
-        assert_eq!(
-            search(&fixture.database, &ContactQuery::default())
-                .unwrap()
-                .total,
-            1
-        );
-    }
+fn recognized(database: &Database) -> index::DirectoryPage {
+    directory(
+        database,
+        &DirectoryQuery {
+            source: ContactSource::Mail,
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 #[test]
-fn one_way_mail_and_directions_from_different_accounts_do_not_create_contacts() {
+fn first_envelope_is_searchable_and_current_sources_choose_the_name_and_date() {
     let fixture = Fixture::new();
-    fixture.observe(&fixture.receive("a", "incoming@example.test", "Incoming only"));
-    fixture.observe(&fixture.send("a", "outgoing@example.test"));
-    fixture.observe(&fixture.receive("a", "shared@example.test", "Shared"));
-    fixture.observe(&fixture.send("b", "SHARED@example.test"));
+    let db = &fixture.database;
+    let peer = "alice@example.test";
+    let newest_named = fixture.dated("b", "\t Alice@Example.test \t", " ÉLISE ", 300);
+    let page = directory(
+        db,
+        &DirectoryQuery {
+            query: "élise".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.contacts[0].contact.id, peer);
+    assert_eq!(page.contacts[0].contact.email, "Alice@Example.test");
+    let older = fixture.dated("a", peer, "Older", 100);
+    fixture.dated("a", peer, "", 400);
+    fixture.dated("a", "second@example.test", "", 200);
+
+    db.with_connection(|db| {
+        db.execute("INSERT INTO message_folders(message_id,folder_id,uid,uidvalidity) VALUES (?1,'b-all',1,1)", [&newest_named])?;
+        Ok(())
+    }).unwrap();
+    let row = history(db, peer).unwrap().contact;
     assert_eq!(
-        search(&fixture.database, &ContactQuery::default())
-            .unwrap()
-            .total,
-        0
+        (
+            row.contact.display_name.as_str(),
+            row.created_at,
+            row.received_count
+        ),
+        ("ÉLISE", 100, 3)
     );
-    fixture.observe(&fixture.receive("b", "shared@example.test", "Shared from B"));
+    let added = directory(
+        db,
+        &DirectoryQuery {
+            source: ContactSource::Mail,
+            sort: SortField::Added,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(added.contacts[0].created_at, 200);
+    assert_eq!(added.contacts[1].created_at, 100);
+
+    db.with_connection(|db| {
+        db.execute(
+            "UPDATE messages SET move_from='b-inbox',move_to='b-trash' WHERE id=?1",
+            [&newest_named],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(get(db, peer).unwrap().display_name, "Older");
+    db.with_connection(|db| {
+        db.execute("DELETE FROM messages WHERE id=?1", [&older])?;
+        Ok(())
+    })
+    .unwrap();
+    let row = history(db, peer).unwrap().contact;
     assert_eq!(
-        search(&fixture.database, &ContactQuery::default())
-            .unwrap()
-            .total,
-        1
+        (row.contact.display_name.as_str(), row.created_at),
+        ("", 400)
     );
+    db.with_connection(|db| {
+        db.execute(
+            "UPDATE messages SET is_deleted=1 WHERE account_id='a' AND sender_address=?1",
+            [peer],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(find(db, peer).unwrap().is_none());
+    assert!(suggest(
+        db,
+        &SuggestionQuery {
+            query: peer.into(),
+            include_mail: true,
+            ..Default::default()
+        }
+    )
+    .unwrap()
+    .mail
+    .is_empty());
+    db.with_connection(|db| {
+        db.execute(
+            "UPDATE messages SET move_from=NULL,move_to=NULL WHERE id=?1",
+            [&newest_named],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(get(db, peer).unwrap().display_name, "ÉLISE");
 }
 
 #[test]
-fn folder_provenance_identity_and_draft_flags_classify_envelopes() {
-    let cases = [
-        ("inbox", "peer@example.test", false, false, true, false),
-        ("custom", "peer@example.test", true, false, true, false),
-        ("archive", "peer@example.test", true, false, true, false),
-        ("all", "peer@example.test", true, false, true, false),
-        ("custom", "peer@example.test", false, false, false, false),
-        ("sent", "me@example.test", false, false, false, true),
-        ("sent", "peer@example.test", true, false, false, false),
-        ("all", "me@example.test", false, false, false, false),
-        ("inbox", "other@example.test", true, false, false, false),
-        ("drafts", "peer@example.test", true, false, false, false),
-        ("custom", "peer@example.test", true, true, false, false),
-        ("inbox", "invalid address", true, false, false, false),
-    ];
-    for (role, sender, addressed_to_me, draft, received, sent) in cases {
-        let fixture = Fixture::new();
-        let recipient = if addressed_to_me {
-            " ME@example.TEST "
-        } else {
-            "peer@example.test"
-        };
+fn normal_external_senders_use_folder_and_identity_evidence() {
+    let fixture = Fixture::new();
+    let db = &fixture.database;
+    crate::aliases::save(
+        db,
+        crate::aliases::AccountAlias {
+            id: String::new(),
+            account_id: "a".into(),
+            email: "alias@example.test".into(),
+            display_name: String::new(),
+            send_enabled: true,
+        },
+    )
+    .unwrap();
+    for (role, sender, recipient, draft, expected) in [
+        (
+            "inbox",
+            "peer1@example.test",
+            "other-recipient@example.test",
+            false,
+            true,
+        ),
+        (
+            "custom",
+            "peer2@example.test",
+            "alias@example.test",
+            false,
+            true,
+        ),
+        (
+            "archive",
+            "peer3@example.test",
+            "me@example.test",
+            false,
+            true,
+        ),
+        ("all", "peer4@example.test", "me@example.test", false, true),
+        (
+            "custom",
+            "peer5@example.test",
+            "unrelated@example.test",
+            false,
+            false,
+        ),
+        (
+            "sent",
+            "peer6@example.test",
+            "me@example.test",
+            false,
+            false,
+        ),
+        (
+            "trash",
+            "peer7@example.test",
+            "me@example.test",
+            false,
+            false,
+        ),
+        (
+            "junk",
+            "peer8@example.test",
+            "me@example.test",
+            false,
+            false,
+        ),
+        (
+            "drafts",
+            "peer9@example.test",
+            "me@example.test",
+            false,
+            false,
+        ),
+        (
+            "inbox",
+            "peer10@example.test",
+            "me@example.test",
+            true,
+            false,
+        ),
+        (
+            "inbox",
+            "other@example.test",
+            "me@example.test",
+            false,
+            false,
+        ),
+        (
+            "inbox",
+            "alias@example.test",
+            "me@example.test",
+            false,
+            false,
+        ),
+        ("inbox", "invalid address", "me@example.test", false, false),
+    ] {
         let id = fixture.cache(
             "a",
             role,
@@ -208,534 +341,213 @@ fn folder_provenance_identity_and_draft_flags_classify_envelopes() {
             [vec![], vec![address(recipient, "")], vec![]],
         );
         if draft {
-            fixture.database.with_connection(|db| {
-                db.execute("UPDATE message_folders SET flags_json='[\"\\\\Draft\"]' WHERE message_id=?1", [&id])?;
+            db.with_connection(|db| {
+                db.execute(
+                    "UPDATE message_folders SET flags_json=?2 WHERE message_id=?1",
+                    params![id, serde_json::json!(["\\Draft"]).to_string()],
+                )?;
                 Ok(())
-            }).unwrap();
+            })
+            .unwrap();
         }
         fixture.observe(&id);
-        let flags = fixture.database.with_connection(|db| {
-            Ok(db.query_row("SELECT received,sent FROM contact_correspondence WHERE account_id='a' AND email_key='peer@example.test'",
-                [], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?))).optional()?.unwrap_or_default())
-        }).unwrap();
         assert_eq!(
-            flags,
-            (received, sent),
-            "role={role} sender={sender} draft={draft}"
-        );
-        assert_eq!(
-            message_sender(&fixture.database, &id).unwrap().is_some(),
-            received
+            message_sender(db, &id).unwrap().is_some(),
+            expected,
+            "{role}: {sender}"
         );
     }
+    fixture.observe(&fixture.send("a", "outgoing-only@example.test"));
+    assert_eq!(recognized(db).total, 4);
+    assert!(find(db, "other-recipient@example.test").unwrap().is_none());
+    assert!(find(db, "outgoing-only@example.test").unwrap().is_none());
+
+    let alias = crate::aliases::save(
+        db,
+        crate::aliases::AccountAlias {
+            id: String::new(),
+            account_id: "b".into(),
+            email: "peer1@example.test".into(),
+            display_name: String::new(),
+            send_enabled: false,
+        },
+    )
+    .unwrap();
+    assert!(find(db, "peer1@example.test").unwrap().is_none());
+    crate::aliases::delete(db, "b", &alias.id).unwrap();
+    assert!(find(db, "peer1@example.test").unwrap().is_some());
 }
 
 #[test]
-fn evidence_survives_a_folder_move_and_excludes_all_configured_account_addresses() {
+fn save_cancel_hide_and_reader_restore_share_the_address_and_respect_stale_actions() {
     let fixture = Fixture::new();
-    let incoming = fixture.receive("a", "peer@example.test", "Peer");
-    fixture.observe(&incoming);
-    fixture
-        .database
-        .with_connection(|db| {
-            db.execute(
-                "UPDATE message_folders SET folder_id='a-archive' WHERE message_id=?1",
-                [&incoming],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    fixture.observe(&incoming);
-    fixture.observe(&fixture.send("a", "peer@example.test"));
-    fixture.observe(&fixture.receive("a", "OTHER@example.test", "My other account"));
-    fixture.observe(&fixture.send("a", "other@example.test"));
+    let db = &fixture.database;
+    let peer = "bob@example.test";
+    let first = fixture.dated("a", peer, "Bob from envelope", 100);
+    let recognized = get(db, peer).unwrap();
+    let saved = save_recognized(db, &recognized.id, " Bob saved ").unwrap();
+    assert_eq!(saved.id, recognized.id);
+    assert_eq!(saved.display_name, "Bob saved");
+    assert!(hide(db, peer).is_err());
+    assert!(save_recognized(db, peer, "Stale").is_err());
+    assert_eq!(get(db, peer).unwrap(), saved);
     assert_eq!(
-        search(&fixture.database, &ContactQuery::default())
-            .unwrap()
-            .total,
-        1
+        message_sender(db, &first).unwrap().unwrap().contact,
+        Some(saved)
     );
-    assert!(find(&fixture.database, "other@example.test")
+    assert_eq!(rename(db, peer, "Edited").unwrap().display_name, "Edited");
+    let inbound = fixture.dated("b", peer, "Latest", 200);
+    assert_eq!(get(db, peer).unwrap().display_name, "Edited");
+    index::set_starred(db, peer, true).unwrap();
+    cancel_save(db, peer).unwrap();
+    assert_eq!(get(db, peer).unwrap().display_name, "Latest");
+    assert!(rename(db, peer, "Stale").is_err());
+    assert!(index::set_starred(db, peer, true).is_err());
+    hide(db, peer).unwrap();
+    let later = fixture.dated("b", peer, "After hide", 300);
+    db.with_connection(|db| {
+        assert!(index::record_with_contact_star(db, &later)?.is_none());
+        let star = |id: &str| {
+            db.query_row("SELECT is_starred FROM messages WHERE id=?1", [id], |row| {
+                row.get::<_, bool>(0)
+            })
+        };
+        assert!(star(&first)?);
+        assert!(!star(&later)?);
+        Ok(())
+    })
+    .unwrap();
+    assert!(find(db, peer).unwrap().is_none());
+    assert!(message_sender(db, &first)
         .unwrap()
+        .unwrap()
+        .contact
         .is_none());
-    fixture
-        .database
-        .with_connection(|db| {
-            db.execute("DELETE FROM accounts WHERE id='a'", [])?;
-            Ok(())
-        })
-        .unwrap();
     assert_eq!(
-        search(&fixture.database, &ContactQuery::default())
-            .unwrap()
-            .total,
-        1
+        message_sender(db, &inbound).unwrap().unwrap().display_name,
+        "Latest"
     );
-}
+    assert!(suggest(
+        db,
+        &SuggestionQuery {
+            query: "bob".into(),
+            include_mail: true,
+            ..Default::default()
+        }
+    )
+    .unwrap()
+    .mail
+    .is_empty());
 
-#[test]
-fn offline_sender_saves_follow_the_selected_message_and_persist_after_restart() {
-    let fixture = Fixture::new();
-    let first = fixture.receive("a", "alice@example.test", "Alice");
-    let second = fixture.receive("a", "bob@example.test", "Bob");
-    assert_eq!(
-        message_sender(&fixture.database, &first)
-            .unwrap()
-            .unwrap()
-            .display_name,
-        "Alice"
-    );
-    assert_eq!(
-        message_sender(&fixture.database, &second)
-            .unwrap()
-            .unwrap()
-            .email,
-        "bob@example.test"
-    );
-    let saved = save_message_sender(&fixture.database, &second, " 鲍同学 ").unwrap();
-    assert_eq!(saved.display_name, "鲍同学");
-    assert!(find(&fixture.database, "alice@example.test")
-        .unwrap()
-        .is_none());
-    assert_eq!(
-        message_sender(&fixture.database, &second)
-            .unwrap()
-            .unwrap()
-            .contact,
-        Some(saved.clone())
-    );
-    let own = fixture.receive("a", "me@example.test", "Me");
-    assert!(save_message_sender(&fixture.database, &own, "Me").is_err());
     let path = fixture.directory.path().join("mail.db");
     drop(fixture.database);
-    let reopened = Database::open(path).unwrap();
-    let page = search(
-        &reopened,
-        &ContactQuery {
-            query: "鲍".into(),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(page.contacts, vec![saved]);
+    let db = Database::open(path).unwrap();
+    assert!(find(&db, peer).unwrap().is_none());
+    let saved = save_message_sender(&db, &inbound, " Restored ").unwrap();
+    assert_eq!(
+        (saved.id.as_str(), saved.display_name.as_str(), saved.source),
+        (peer, "Restored", ContactSource::Saved)
+    );
+    assert!(!history(&db, peer).unwrap().contact.is_starred);
+    cancel_save(&db, peer).unwrap();
+    assert_eq!(get(&db, peer).unwrap().display_name, "After hide");
+
+    let saved = save(&db, "alone@example.test", "").unwrap();
+    cancel_save(&db, &saved.id).unwrap();
+    assert!(find(&db, &saved.id).unwrap().is_none());
 }
 
 #[test]
-fn search_deduplicates_case_preserves_spelling_and_keeps_aliases_distinct() {
+fn save_and_hidden_state_roll_back_together() {
     let fixture = Fixture::new();
-    let saved = save(&fixture.database, " Alice@Example.test ", " Alice ").unwrap();
-    assert_eq!(
-        save(&fixture.database, "alice@example.TEST", "Overwrite").unwrap(),
-        saved
-    );
-    save(&fixture.database, "alice+work@example.test", "Work").unwrap();
-    save(&fixture.database, "percent@example.test", "100% 联系人").unwrap();
-    let page = search(
-        &fixture.database,
-        &ContactQuery {
-            query: " ALICE ".into(),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(page.total, 2);
-    assert!(page
-        .contacts
-        .iter()
-        .any(|contact| contact.email == "Alice@Example.test"));
-    assert_eq!(
-        search(
-            &fixture.database,
-            &ContactQuery {
-                query: "%".into(),
-                ..Default::default()
-            }
-        )
-        .unwrap()
-        .total,
-        1
-    );
-    let first = search(
-        &fixture.database,
-        &ContactQuery {
-            limit: 1,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let next = search(
-        &fixture.database,
-        &ContactQuery {
-            offset: 1,
-            limit: 1,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(first.total, 3);
-    assert_ne!(first.contacts[0].id, next.contacts[0].id);
-    let excluded = search(
-        &fixture.database,
-        &ContactQuery {
-            query: "alice".into(),
-            exclude: vec![" ALICE@example.test ".into()],
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(excluded.total, 1);
-    assert_eq!(excluded.contacts[0].email, "alice+work@example.test");
-    for email in [
-        "",
-        "not an email",
-        "Alice <alice@example.test>",
-        "alice\n@example.test",
-    ] {
-        assert!(save(&fixture.database, email, "Name").is_err());
-    }
-    assert!(rename(&fixture.database, &saved.id, &"字".repeat(201)).is_err());
-    assert!(rename(&fixture.database, &saved.id, "A\nB").is_err());
-    assert_eq!(get(&fixture.database, &saved.id).unwrap(), saved);
-}
-
-#[test]
-fn unicode_display_names_are_searchable_after_saves_edits_and_automatic_creation() {
-    let fixture = Fixture::new();
-    let contact = save(&fixture.database, "elise@example.test", "ÉLISE").unwrap();
-    for query in ["ÉLISE", "élise", "Éli"] {
-        assert_eq!(
-            search(
-                &fixture.database,
-                &ContactQuery {
-                    query: query.into(),
-                    ..Default::default()
-                }
-            )
-            .unwrap()
-            .contacts,
-            vec![contact.clone()]
-        );
-    }
-    let edited = rename(&fixture.database, &contact.id, "İpek").unwrap();
-    assert_eq!(
-        search(
-            &fixture.database,
-            &ContactQuery {
-                query: "İpek".into(),
-                ..Default::default()
-            }
-        )
-        .unwrap()
-        .contacts,
-        vec![edited]
-    );
-    fixture.observe(&fixture.receive("a", "automatic@example.test", "Álvaro"));
-    fixture.observe(&fixture.send("a", "automatic@example.test"));
-    assert_eq!(
-        search(
-            &fixture.database,
-            &ContactQuery {
-                query: "álvaro".into(),
-                ..Default::default()
-            }
-        )
-        .unwrap()
-        .total,
-        1
-    );
-}
-
-#[test]
-fn edited_names_and_explicit_removals_survive_repeated_observations_until_restored() {
-    let fixture = Fixture::new();
-    let incoming = fixture.receive("a", "alice@example.test", "Observed name");
-    let sent = fixture.send("a", "ALICE@example.test");
-    fixture.observe(&incoming);
-    fixture.observe(&sent);
-    let contact = find(&fixture.database, "alice@example.test")
-        .unwrap()
-        .unwrap();
-    let edited = rename(&fixture.database, &contact.id, "我的备注").unwrap();
-    for _ in 0..3 {
-        fixture.observe(&incoming);
-        fixture.observe(&sent);
-    }
-    assert_eq!(
-        save_message_sender(&fixture.database, &incoming, "Another name").unwrap(),
-        edited
-    );
-    remove(&fixture.database, &contact.id).unwrap();
-    let newer = fixture.receive("a", "Alice@example.test", "New observed name");
-    fixture.observe(&newer);
-    fixture.observe(&sent);
-    fixture.database.with_connection(|db| {
-        db.execute("UPDATE contact_history SET message_cursor=0,message_through=(SELECT MAX(rowid) FROM messages),complete=0", [])?;
+    let db = &fixture.database;
+    let peer = "hidden@example.test";
+    let id = fixture.dated("a", peer, "Hidden", 10);
+    hide(db, peer).unwrap();
+    db.with_connection(|db| {
+        db.execute_batch("CREATE TRIGGER fail_save BEFORE INSERT ON contacts BEGIN SELECT RAISE(ABORT,'test'); END;")?;
         Ok(())
     }).unwrap();
-    assert_eq!(
-        process_history(&fixture.database, 100)
-            .unwrap()
-            .contacts_added,
-        0
-    );
-    assert_eq!(
-        search(&fixture.database, &ContactQuery::default())
-            .unwrap()
-            .total,
-        0
-    );
-    let restored = save_message_sender(&fixture.database, &newer, "重新保存").unwrap();
-    assert_eq!(restored.display_name, "重新保存");
-    assert_eq!(
-        search(&fixture.database, &ContactQuery::default())
-            .unwrap()
-            .total,
-        1
-    );
-    assert_eq!(reconcile(&fixture.database, 100).unwrap(), 0);
-    assert_eq!(
-        find(&fixture.database, "alice@example.test").unwrap(),
-        Some(restored)
-    );
+    assert!(save_message_sender(db, &id, "Name").is_err());
+    assert!(find(db, peer).unwrap().is_none());
+    assert_eq!(recognized(db).total, 0);
 }
 
 #[test]
-fn removal_and_restoration_roll_back_together_when_a_write_fails() {
+fn suggestions_match_both_sources_with_independent_limits_and_normalized_exclusions() {
     let fixture = Fixture::new();
-    let contact = save(&fixture.database, "alice@example.test", "Alice").unwrap();
-    fixture.database.with_connection(|db| {
-        db.execute_batch("CREATE TRIGGER fail_removal BEFORE DELETE ON contacts BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;")?;
-        Ok(())
-    }).unwrap();
-    assert!(remove(&fixture.database, &contact.id).is_err());
+    let db = &fixture.database;
+    for index in 0..12 {
+        fixture.dated("a", &format!("mail{index}@example.test"), "áLVARO", 300);
+        save(db, &format!("saved{index}@example.test"), "Álvaro").unwrap();
+    }
+    fixture.dated("b", "saved0@example.test", "Original only", 400);
     assert_eq!(
-        find(&fixture.database, &contact.email).unwrap(),
-        Some(contact.clone())
-    );
-    fixture
-        .database
-        .with_connection(|db| {
-            assert_eq!(
-                db.query_row("SELECT COUNT(*) FROM contact_removals", [], |row| row
-                    .get::<_, i64>(0))?,
-                0
-            );
-            db.execute_batch("DROP TRIGGER fail_removal")?;
-            Ok(())
-        })
-        .unwrap();
-    remove(&fixture.database, &contact.id).unwrap();
-    fixture.database.with_connection(|db| {
-        db.execute_batch("CREATE TRIGGER fail_restoration BEFORE INSERT ON contacts BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;")?;
-        Ok(())
-    }).unwrap();
-    assert!(save(&fixture.database, &contact.email, "Restored").is_err());
-    fixture
-        .database
-        .with_connection(|db| {
-            assert_eq!(
-                db.query_row("SELECT COUNT(*) FROM contact_removals", [], |row| row
-                    .get::<_, i64>(0))?,
-                1
-            );
-            db.execute_batch("DROP TRIGGER fail_restoration")?;
-            Ok(())
-        })
-        .unwrap();
-    assert!(find(&fixture.database, &contact.email).unwrap().is_none());
-    assert_eq!(
-        save(&fixture.database, &contact.email, "Restored")
+        save(db, " SAVED0@EXAMPLE.TEST ", "Ignored")
             .unwrap()
             .display_name,
-        "Restored"
+        "Álvaro"
     );
-}
+    assert!(save(db, "Alice <alice@example.test>", "Name").is_err());
+    assert!(rename(db, "saved0@example.test", &"字".repeat(201)).is_err());
 
-fn cached_outbox(db: &Connection, recipients: [Vec<MailAddress>; 3], accepted: bool, state: &str) {
-    let id = Uuid::new_v4().to_string();
-    let draft = Draft {
-        id: id.clone(),
-        account_id: "a".into(),
-        subject: "Cached outgoing".into(),
-        to: recipients[0].clone(),
-        cc: recipients[1].clone(),
-        bcc: recipients[2].clone(),
-        html: "<p>Cached</p>".into(),
-        asset_ids: vec![],
-        in_reply_to: None,
-        references: vec![],
-        signature_id: None,
-        sender: None,
-        signature_automatic: None,
-        recipient_input: Default::default(),
-        send_separately: false,
-        signature_html: String::new(),
-        kind: ComposeKind::New,
-        updated_at: 0,
+    let mut request = SuggestionQuery {
+        query: "ÁLv".into(),
+        exclude: vec![
+            " SAVED0@EXAMPLE.TEST ".into(),
+            " MAIL0@example.TEST ".into(),
+        ],
+        ..Default::default()
     };
-    db.execute(
-        "INSERT OR IGNORE INTO eml_blobs(path) VALUES ('synthetic.eml')",
-        [],
+    let off = suggest(db, &request).unwrap();
+    assert_eq!(off.saved.len(), 8);
+    assert!(off.mail.is_empty());
+    request.include_mail = true;
+    let on = suggest(db, &request).unwrap();
+    assert_eq!((on.saved.len(), on.mail.len()), (4, 4));
+    assert!(on.saved.iter().chain(&on.mail).all(|contact| ![
+        "saved0@example.test",
+        "mail0@example.test"
+    ]
+    .contains(&contact.id.as_str())));
+    request.exclude.clear();
+    request.query = "Original only".into();
+    let shadowed = suggest(db, &request).unwrap();
+    assert!(shadowed.saved.is_empty() && shadowed.mail.is_empty());
+    request.query = "mail11".into();
+    let auto_only = suggest(db, &request).unwrap();
+    assert!(auto_only.saved.is_empty());
+    assert_eq!(auto_only.mail[0].id, "mail11@example.test");
+
+    let mixed = directory(
+        db,
+        &DirectoryQuery {
+            query: "álvaro".into(),
+            limit: Some(3),
+            ..Default::default()
+        },
     )
     .unwrap();
-    db.execute("INSERT INTO outbox(id,account_id,draft_json,eml_path,state,smtp_accepted) VALUES (?1,'a',?2,'synthetic.eml',?3,?4)",
-        params![id, serde_json::to_string(&draft).unwrap(), state, accepted]).unwrap();
+    assert_eq!((mixed.total, mixed.contacts.len()), (24, 3));
 }
 
 #[test]
-fn upgrade_history_is_bounded_resumable_and_uses_only_accepted_outbox_work() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("legacy.db");
-    let legacy = Connection::open(&path).unwrap();
-    legacy
-        .execute_batch(
-            "PRAGMA foreign_keys=ON; CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY);",
-        )
-        .unwrap();
-    let migrations = [
-        include_str!("../../migrations/001_initial.sql"),
-        include_str!("../../migrations/002_search_queue.sql"),
-        include_str!("../../migrations/003_mail_sync.sql"),
-        include_str!("../../migrations/004_composition.sql"),
-        include_str!("../../migrations/005_folder_management.sql"),
-        include_str!("../../migrations/006_account_avatars.sql"),
-    ];
-    for (index, migration) in migrations.iter().enumerate() {
-        legacy.execute_batch(migration).unwrap();
-        legacy
-            .execute(
-                "INSERT INTO schema_migrations(version) VALUES (?1)",
-                [(index + 1) as i64],
-            )
-            .unwrap();
-    }
-    account(&legacy, "a", "me@example.test");
-    let alice = cache(
-        &legacy,
-        "a",
-        "inbox",
-        address("Alice@example.test", "Alice"),
-        Default::default(),
-    );
-    cache(
-        &legacy,
-        "a",
-        "sent",
-        address("ME@example.test", "Me"),
-        [vec![address("alice@example.test", "")], vec![], vec![]],
-    );
-    legacy.execute("INSERT INTO message_folders(message_id,folder_id,uid,uidvalidity) VALUES (?1,'a-archive',1,1)", [&alice]).unwrap();
-    cache(
-        &legacy,
-        "a",
-        "sent",
-        address("me@example.test", "Me"),
-        [vec![address("one-way@example.test", "")], vec![], vec![]],
-    );
-    for peer in [
-        "to@example.test",
-        "cc@example.test",
-        "bcc@example.test",
-        "queued@example.test",
-        "failed@example.test",
-        "uncertain@example.test",
-    ] {
-        cache(
-            &legacy,
-            "a",
-            "inbox",
-            address(peer, "Cached sender"),
-            Default::default(),
-        );
-    }
-    cached_outbox(
-        &legacy,
-        [
-            vec![address("to@example.test", "")],
-            vec![address("cc@example.test", "")],
-            vec![address("bcc@example.test", "")],
-        ],
-        true,
-        "retry",
-    );
-    for (peer, state) in [
-        ("queued@example.test", "queued"),
-        ("failed@example.test", "failed"),
-        ("uncertain@example.test", "uncertain"),
-    ] {
-        cached_outbox(
-            &legacy,
-            [vec![address(peer, "")], vec![], vec![]],
-            false,
-            state,
-        );
-    }
-    drop(legacy);
-    let database = Database::open(&path).unwrap();
-    let first = process_history(&database, 2).unwrap();
-    assert_eq!(first.processed, 2);
-    assert!(!first.complete);
-    let automatic = find(&database, "alice@example.test").unwrap().unwrap();
-    remove(&database, &automatic.id).unwrap();
-    drop(database);
-    let database = Database::open(&path).unwrap();
-    let mut complete = false;
-    for _ in 0..20 {
-        let progress = process_history(&database, 2).unwrap();
-        assert!(progress.processed <= 2);
-        assert!(progress.contacts_added <= 2);
-        if progress.complete {
-            complete = true;
-            break;
-        }
-    }
-    assert!(complete);
-    assert!(find(&database, "alice@example.test").unwrap().is_none());
-    assert_eq!(
-        search(&database, &ContactQuery::default()).unwrap().total,
-        3
-    );
-    for peer in ["to@example.test", "cc@example.test", "bcc@example.test"] {
-        assert_eq!(
-            find(&database, peer).unwrap().unwrap().display_name,
-            "Cached sender"
-        );
-    }
-    for peer in [
-        "one-way@example.test",
-        "queued@example.test",
-        "failed@example.test",
-        "uncertain@example.test",
-    ] {
-        assert!(find(&database, peer).unwrap().is_none());
-    }
-    let replay = process_history(&database, 100).unwrap();
-    assert!(replay.complete);
-    assert_eq!(replay.processed, 0);
-    assert_eq!(replay.contacts_added, 0);
-    save_message_sender(&database, &alice, "Restored Alice").unwrap();
-    assert_eq!(
-        search(&database, &ContactQuery::default()).unwrap().total,
-        4
-    );
-}
-
-#[test]
-fn incremental_observations_can_run_between_history_batches_without_duplicates() {
+fn an_inbox_move_keeps_proven_direction_even_without_visible_recipients() {
     let fixture = Fixture::new();
-    let incoming = fixture.receive("a", "peer@example.test", "Peer");
-    fixture.database.with_connection(|db| {
-        db.execute("UPDATE contact_history SET message_through=(SELECT MAX(rowid) FROM messages),complete=0", [])?;
+    let db = &fixture.database;
+    let id = fixture.dated("a", "peer@example.test", "Peer", 100);
+    db.with_connection(|db| {
+        db.execute(
+            "UPDATE message_folders SET folder_id='a-archive' WHERE message_id=?1",
+            [&id],
+        )?;
+        let mut evidence = Evidence::default();
+        evidence.headers(b"Delivered-To: me@example.test\r\n\r\n");
+        evidence.store(db, &id)?;
+        index::record(db, &id)?;
         Ok(())
-    }).unwrap();
-    process_history(&fixture.database, 1).unwrap();
-    fixture.observe(&fixture.send("a", "PEER@example.test"));
-    fixture.observe(&incoming);
-    process_history(&fixture.database, 1).unwrap();
-    assert_eq!(
-        search(&fixture.database, &ContactQuery::default())
-            .unwrap()
-            .total,
-        1
-    );
+    })
+    .unwrap();
+    assert!(message_sender(db, &id).unwrap().is_some());
+    assert_eq!(recognized(db).contacts[0].received_count, 1);
 }

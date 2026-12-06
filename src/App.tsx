@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { AttachmentCenter } from "./components/Attachments";
+import { AttachmentCenter, MessageAttachments } from "./components/Attachments";
 import { Composer, Outbox, type ComposeRequest } from "./components/Composer";
 import { Contacts } from "./components/Contacts";
 import { AccountDialog } from "./components/Accounts";
 import { Drafts } from "./components/Drafts";
 import { changeMail } from "./components/MailActions";
+import { ArrowLeft } from "lucide-react";
+import { Reader } from "./components/Reader";
+import { Todos } from "./components/Todos";
+import { Button } from "./components/ui/button";
 import { MailboxPanes } from "./components/MessageList";
 import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
@@ -88,15 +92,23 @@ function useMailEvents() {
         });
       }, 100);
     };
+    const activateTodo = () => {
+      void command("take_todo_activation").then((id) => {
+        if (id && !disposed) useWorkspace.getState().openTodo(id);
+      }).catch((error: Error) => {
+        if (!disposed) useAppStore.getState().setError(error.message);
+      });
+    };
     void onCoreEvent((event) => {
       const store = useWorkspace.getState();
       if (event.type === "mail_changed" || event.type === "accounts_changed") refresh();
-      if (event.type === "contacts_changed") store.invalidateContacts();
+      if (event.type === "contacts_changed" || event.type === "accounts_changed") store.invalidateContacts();
       if (event.type === "sync_status") store.setSyncStatus(event);
       if (event.type === "open_message") store.openMessage(event.message_id);
+      if (event.type === "open_todo") activateTodo();
     }).then((unlisten) => {
       if (disposed) unlisten();
-      else { release = unlisten; refresh(); }
+      else { release = unlisten; refresh(); activateTodo(); }
     }).catch((error: Error) => { if (!disposed) useAppStore.getState().setError(error.message); });
     return () => {
       disposed = true;
@@ -110,7 +122,7 @@ export function App() {
   useAppLifecycle();
   useMailEvents();
   const { error, setError, preferences, updatePreferences, accounts, setAccountForm } = useAppStore();
-  const { view, draftScope, selectedMessageId, selection, clearSelection, setView } = useWorkspace();
+  const { view, draftScope, selectedMessageId, selection, clearSelection, setView, todoSource, returnToTodo } = useWorkspace();
   const [composeRequest, setComposeRequest] = useState<ComposeRequest | null>(null);
   const composeVersion = useRef(0);
   const pendingDraftOpens = useRef(new Set<string>());
@@ -129,7 +141,7 @@ export function App() {
   }, [accounts, draftScope, setView]);
   const uiStyle = preferences.ui_style;
   const layoutGaps = uiStyle === "floating_island" ? 40 : 2;
-  const utilityView = view === "outbox" || view === "attachments" || view === "contacts";
+  const utilityView = view === "outbox" || view === "attachments" || view === "contacts" || view === "todos";
   const sidebarMax = utilityView ? 340 : Math.max(MIN_SIDEBAR, Math.min(340, windowWidth - MIN_LIST - MIN_READER - layoutGaps));
   const sidebarWidth = Math.max(MIN_SIDEBAR, Math.min(sidebarMax, sidebar ?? preferences.sidebar_width));
   const listMax = Math.max(MIN_LIST, Math.min(600, windowWidth - sidebarWidth - MIN_READER - layoutGaps));
@@ -176,12 +188,13 @@ export function App() {
         event.preventDefault();
         compose();
       }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && searchInput.current) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && searchInput.current?.getClientRects().length) {
         event.preventDefault();
         searchInput.current.focus();
         searchInput.current.select();
       }
       if (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable]")) return;
+      if (view === "todos") return;
       if (event.key === "Escape" && selection.length) clearSelection();
       if (event.key === "Delete" && view !== "drafts" && (selection.length || selectedMessageId)) {
         event.preventDefault();
@@ -191,11 +204,21 @@ export function App() {
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
   }, [selection, selectedMessageId, clearSelection, accounts, setAccountForm, view]);
-  const workspace = <div className="workspace">
+  const workspace = <div className="workspace" data-macos-titlebar={native && navigator.platform.startsWith("Mac") ? "" : undefined}>
     <Sidebar width={sidebarWidth} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
     <div className="workspace-content" data-crossfade-surface="workspace">
-      {view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
+      {view === "todos" ? <>
+        <Todos searchInput={searchInput} />
+        {todoSource && <div className="todo-source-reader" key={todoSource.todoId}>
+          <div className="todo-back-bar" data-tauri-drag-region>
+            <Button autoFocus variant="ghost" size="sm" onClick={returnToTodo}><ArrowLeft />返回待办</Button>
+          </div>
+          <Reader id={todoSource.message_id} effectiveFolderId={todoSource.folder_id} uiStyle={uiStyle}
+            onReply={(kind, message) => compose({ kind, message })}
+            renderAttachments={(id) => <MessageAttachments key={id} messageId={id} />} />
+        </div>}
+      </> : view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
         <Contacts searchInput={searchInput} onCompose={(recipient) => compose({ kind: "new", recipient })} /> : view === "drafts" ?
         draftScope && <Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} width={listWidth}
           divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} /> :

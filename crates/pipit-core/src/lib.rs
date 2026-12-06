@@ -23,6 +23,7 @@ pub mod secrets;
 pub mod setup;
 pub mod signatures;
 pub mod sync;
+pub mod todos;
 
 pub use error::{CoreError, Result};
 

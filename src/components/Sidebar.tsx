@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { CircleAlert, ChevronRight, FileText, Folder as FolderIcon, Inbox, Paperclip, PenSquare, Plus, RefreshCw, Send, Settings, Star, UploadCloud, UsersRound, type LucideIcon } from "lucide-react";
+import { useEffect, useId, useMemo, useState } from "react";
+import { CircleAlert, ChevronRight, FileText, Folder as FolderIcon, Inbox, ListTodo, Paperclip, PenSquare, Plus, RefreshCw, Send, Settings, Star, UploadCloud, UsersRound, type LucideIcon } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import type { DraftMailbox } from "../lib/drafts";
 import { command, native } from "../lib/ipc";
@@ -12,7 +12,7 @@ import { Button } from "./ui/button";
 const views: { id: Exclude<View, "correspondence">; icon: LucideIcon }[] = [
   { id: "inbox", icon: Inbox }, { id: "starred", icon: Star }, { id: "drafts", icon: FileText },
   { id: "sent", icon: Send }, { id: "outbox", icon: UploadCloud }, { id: "contacts", icon: UsersRound },
-  { id: "attachments", icon: Paperclip },
+  { id: "todos", icon: ListTodo }, { id: "attachments", icon: Paperclip },
 ];
 
 const syncLabels: Record<string, string> = {
@@ -143,6 +143,7 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
 export function Sidebar({ width, onCompose }: { width: number; onCompose: () => void }) {
   const { accounts, preferences, setAccountForm, setSettingsOpen, setError } = useAppStore();
   const { view, setView, folders, syncStatus, revision, draftScope, draftMailboxes, setDraftMailboxes } = useWorkspace();
+  const syncStatusId = useId();
   const mode = preferences.sidebar_count_mode;
   const [folderEdit, setFolderEdit] = useState<{ account: Account; edit: FolderEdit } | null>(null);
   const [totals, setTotals] = useState<SidebarTotals | null>(null);
@@ -183,15 +184,16 @@ export function Sidebar({ width, onCompose }: { width: number; onCompose: () => 
     if (folder.role === "drafts") return draftFolderTotals[folder.id] ?? 0;
     return mode === "all" ? totals?.folders[folder.id] ?? 0 : folder.unread_count;
   };
-  const syncing = accounts.some((account) => syncStatus[account.id]?.phase === "syncing");
-  const online = accounts.filter((account) => account.enabled && syncStatus[account.id]?.phase === "online").length;
-  const attention = accounts.filter((account) => account.enabled && (
+  const enabledAccounts = accounts.filter((account) => account.enabled);
+  const syncing = enabledAccounts.some((account) => syncStatus[account.id]?.phase === "syncing");
+  const attention = enabledAccounts.filter((account) =>
     account.auth_state === "reauth_required" || ["offline", "reauth_required"].includes(syncStatus[account.id]?.phase)
-  )).length;
-  const active = accounts.some((account) => account.enabled);
-  const phase = syncing ? "syncing" : attention ? "offline" : online ? "online" : "paused";
-  const status = syncing ? "正在同步" : attention ? `${attention} 个账户需要处理`
-    : online ? `${online} 个账户已连接` : active ? "等待同步" : accounts.length ? "同步已暂停" : "未连接邮箱";
+  ).length;
+  const active = enabledAccounts.length > 0;
+  const online = active && enabledAccounts.every((account) => syncStatus[account.id]?.phase === "online");
+  const phase = attention ? "offline" : syncing ? "syncing" : online ? "online" : "idle";
+  const status = attention ? `${attention} 个账户需要处理` : syncing ? "正在同步"
+    : online ? "所有启用的账户均已连接" : active ? "等待同步" : accounts.length ? "同步已暂停" : "未连接邮箱";
   return <aside className="sidebar" style={{ width }}>
     <header className="app-brand" data-tauri-drag-region>
       <div className="brand-heading">
@@ -229,11 +231,15 @@ export function Sidebar({ width, onCompose }: { width: number; onCompose: () => 
       <button className="nav-item add-account" onClick={() => setAccountForm("new")}><Plus size={15} />添加邮箱</button>
     </div>
     <footer className="sidebar-footer">
-      <button className="nav-item" onClick={() => setSettingsOpen(true)}><Settings size={15.5} />偏好设置</button>
-      <div className="sync-summary">
-        <span className="flex min-w-0 items-center gap-2" role="status" title={status}><span className="status-dot" data-phase={phase} /><span className="truncate">{status}</span></span>
-        <Button size="icon" variant="ghost" className="sync-refresh-btn" aria-label="同步邮件" title="同步邮件" disabled={!native || !active} onClick={() => void command("sync_mailboxes", {}).catch((error: Error) => setError(error.message))}><RefreshCw className={syncing ? "motion-safe:animate-spin" : ""} /></Button>
-      </div>
+      <button type="button" className="nav-item sidebar-settings" onClick={() => setSettingsOpen(true)}><Settings size={15.5} />偏好设置</button>
+      <span className="sync-status" role="status" title={status} id={syncStatusId}>
+        <span className="status-dot" data-phase={phase} aria-hidden="true" />
+        <span className="sr-only">{status}</span>
+      </span>
+      <Button type="button" size="icon" variant="ghost" className="sync-refresh-btn" aria-label="同步邮件" aria-describedby={syncStatusId}
+        title="同步邮件" disabled={!native || !active} onClick={() => void command("sync_mailboxes", {}).catch((error: Error) => setError(error.message))}>
+        <RefreshCw className={syncing ? "motion-safe:animate-spin" : ""} />
+      </Button>
     </footer>
     {folderEdit && <FolderEditor {...folderEdit} onClose={() => setFolderEdit(null)} />}
   </aside>;

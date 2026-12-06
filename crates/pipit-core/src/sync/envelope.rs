@@ -96,7 +96,7 @@ pub(super) async fn synchronize_folder(
             ids,
         )
         .await?;
-        let contacts_changed = database.with_connection(|db| {
+        database.with_connection(|db| {
             let transaction = db.transaction()?;
             for item in &items {
                 import(
@@ -110,11 +110,10 @@ pub(super) async fn synchronize_folder(
                 )?;
             }
             update_unread(&transaction, &account.id)?;
-            let contacts_changed = crate::contacts::reconcile_in(&transaction, 100)? > 0;
             transaction.commit()?;
-            Ok(contacts_changed)
+            Ok(())
         })?;
-        batch_done(contacts_changed);
+        batch_done(!items.is_empty());
     }
 
     let all = if folder.drafts
@@ -163,6 +162,7 @@ pub(super) async fn synchronize_folder(
                             WHERE folder_id=?1 AND uidvalidity=?2 AND uid=?3 AND (flags_json IS NOT ?4 OR (?5 IS NOT NULL AND labels_json IS NOT ?5))",
                             params![folder.id, validity, uid, flags.json, labels])?;
                         update_flags(&transaction, &message_id, &flags)?;
+                        crate::contacts::correspondence::record_with_contact_star(&transaction, &message_id)?;
                     }
                 }
                 transaction.commit()?;
@@ -172,20 +172,33 @@ pub(super) async fn synchronize_folder(
     }
     database.with_connection(|db| {
         let transaction = db.transaction()?;
+        let mut removed_from_folder = HashSet::new();
+        let mut remove = transaction.prepare_cached(
+            "DELETE FROM message_folders WHERE folder_id=?1 AND uidvalidity=?2 AND uid=?3
+             RETURNING message_id",
+        )?;
         for uid in known
             .keys()
             .chain(&missing)
             .filter(|uid| !all.contains(uid))
         {
-            transaction.execute(
-                "DELETE FROM message_folders WHERE folder_id=?1 AND uidvalidity=?2 AND uid=?3",
-                params![folder.id, validity, uid],
-            )?;
+            let ids = remove.query_map(params![folder.id, validity, uid], |row| row.get::<_, String>(0))?;
+            for id in ids {
+                removed_from_folder.insert(id?);
+            }
         }
-        transaction.execute(
-            "DELETE FROM message_folders WHERE folder_id=?1 AND uidvalidity<>?2",
-            params![folder.id, validity],
+        drop(remove);
+        let mut reset = transaction.prepare_cached(
+            "DELETE FROM message_folders WHERE folder_id=?1 AND uidvalidity<>?2 RETURNING message_id",
         )?;
+        let ids = reset.query_map(params![folder.id, validity], |row| row.get::<_, String>(0))?;
+        for id in ids {
+            removed_from_folder.insert(id?);
+        }
+        drop(reset);
+        for id in removed_from_folder {
+            crate::contacts::correspondence::record_with_contact_star(&transaction, &id)?;
+        }
         transaction.execute(
             "UPDATE folders SET uidvalidity=?2,highest_modseq=?3,last_uid=?4 WHERE id=?1",
             params![
@@ -721,7 +734,6 @@ fn import(
         store_attachment_parts(db, &id, &attachments)?;
     }
     let _ = crate::contacts::correspondence::record_with_contact_star(db, &id)?;
-    crate::contacts::record_message(db, &id)?;
     Ok(())
 }
 
@@ -1270,7 +1282,7 @@ mod tests {
         let delivered = "Delivered-To: support@example.test\r\n\r\n";
         let original = "X-Original-To: support@example.test\r\n\r\n";
         let responses = format!(concat!(
-            "* 1 FETCH (UID 7 ENVELOPE (NIL \"Combined\" NIL NIL NIL NIL NIL NIL NIL NIL) ",
+            "* 1 FETCH (UID 7 ENVELOPE (NIL \"Combined\" ((\"Finance Sender\" NIL \"finance\" \"example.test\")) NIL NIL NIL NIL NIL NIL NIL) ",
             "BODY[HEADER.FIELDS (DELIVERED-TO X-ORIGINAL-TO)] {{{}}}\r\n{})\r\n",
             "* 2 FETCH (UID 8 BODY[HEADER.FIELDS (x-original-to delivered-to)] {{{}}}\r\n{})\r\n",
             "* 3 FETCH (UID 9 ENVELOPE (NIL \"No delivery header\" NIL NIL NIL NIL NIL NIL NIL NIL))\r\n",
@@ -1305,6 +1317,21 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+
+        let directory = crate::contacts::correspondence::directory(
+            &fixture.database,
+            &crate::contacts::correspondence::DirectoryQuery {
+                query: "finance sender".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(directory.total, 1);
+        assert_eq!(directory.contacts[0].contact.id, "finance@example.test");
+        assert_eq!(
+            directory.contacts[0].contact.source,
+            crate::contacts::ContactSource::Mail
+        );
 
         assert_eq!(
             mailbox::inbox_counts(&fixture.database, None).unwrap().all,

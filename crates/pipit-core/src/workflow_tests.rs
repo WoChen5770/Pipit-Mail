@@ -4,7 +4,11 @@ use crate::{
     blobs::BlobStore,
     compose::{ComposeKind, Draft},
     config::DataPaths,
-    contacts::{self, ContactQuery},
+    contacts::{
+        self,
+        correspondence::{directory, DirectoryQuery},
+        ContactSource,
+    },
     database::Database,
     events::CoreEvent,
     mailbox::{self, MailAddress, MailFilter, MailListRequest, MailListScope, MailView},
@@ -100,8 +104,7 @@ impl Fixture {
                     "UPDATE messages SET sender_address=?2,sender_name=?3 WHERE id=?1",
                     params![id, peer, name],
                 )?;
-                contacts::record_message(&transaction, &id)?;
-                contacts::reconcile_in(&transaction, 100)?;
+                contacts::correspondence::record(&transaction, &id)?;
                 transaction.commit()?;
                 Ok(())
             })
@@ -921,14 +924,25 @@ fn smtp_acceptance_records_actual_to_cc_and_bcc_before_any_sent_copy_work() {
                 Ok(())
             })
             .unwrap();
-        contacts::process_history(&fixture.database, 100).unwrap();
         assert_eq!(
-            contacts::search(&fixture.database, &ContactQuery::default())
+            directory(&fixture.database, &DirectoryQuery::default())
                 .unwrap()
                 .total,
             0
         );
     }
+    assert_eq!(
+        directory(
+            &fixture.database,
+            &DirectoryQuery {
+                source: ContactSource::Mail,
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .total,
+        3
+    );
     fixture.sync.record_smtp_acceptance(&draft.id).unwrap();
     assert_eq!(fixture.sync.outbox().unwrap().len(), 1);
     assert!(fixture.sync.outbox().unwrap()[0].smtp_accepted);
@@ -968,9 +982,9 @@ fn smtp_acceptance_records_actual_to_cc_and_bcc_before_any_sent_copy_work() {
             .filter(|event| matches!(event, CoreEvent::ContactsChanged))
             .count()
     };
-    assert_eq!(changes(), 1);
+    assert_eq!(changes(), 0);
     fixture.sync.record_smtp_acceptance(&draft.id).unwrap();
-    assert_eq!(changes(), 1);
+    assert_eq!(changes(), 0);
 }
 
 #[test]
@@ -981,7 +995,7 @@ fn contact_evidence_and_smtp_acceptance_commit_atomically() {
     let draft = contact_draft(&account);
     fixture.sync.queue_send(&draft).unwrap();
     fixture.database.with_connection(|db| {
-        db.execute_batch("CREATE TRIGGER fail_evidence BEFORE INSERT ON contact_correspondence BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;")?;
+        db.execute_batch("CREATE TRIGGER fail_evidence BEFORE INSERT ON correspondence_deliveries BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;")?;
         Ok(())
     }).unwrap();
     assert!(fixture.sync.record_smtp_acceptance(&draft.id).is_err());
@@ -989,7 +1003,7 @@ fn contact_evidence_and_smtp_acceptance_commit_atomically() {
     assert_eq!(fixture.sync.outbox().unwrap()[0].state, "queued");
     assert!(contacts::find(&fixture.database, "to@example.test")
         .unwrap()
-        .is_none());
+        .is_some());
     assert!(!fixture
         .events
         .lock()
@@ -1026,6 +1040,8 @@ fn synced_copy_keeps_locally_known_bcc_after_delivery_leaves_the_queue() {
     let scope = MailScope {
         contact_id: contact.id.clone(),
         direction: Direction::Sent,
+        unread_only: false,
+        retained_read_ids: Vec::new(),
     };
     assert!(correspondence::messages(&fixture.database, &scope, 0, 10)
         .unwrap()
@@ -1072,7 +1088,7 @@ fn sending_first_waits_for_a_later_incoming_envelope_in_the_same_account() {
     fixture.sync.queue_send(&draft).unwrap();
     fixture.sync.record_smtp_acceptance(&draft.id).unwrap();
     assert_eq!(
-        contacts::search(&fixture.database, &ContactQuery::default())
+        directory(&fixture.database, &DirectoryQuery::default())
             .unwrap()
             .total,
         0
@@ -1088,7 +1104,7 @@ fn sending_first_waits_for_a_later_incoming_envelope_in_the_same_account() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn resumed_accepted_outbox_work_creates_contacts_while_sent_copy_remains_pending() {
+async fn resumed_accepted_outbox_work_preserves_delivery_confirmation_while_sent_copy_is_pending() {
     use std::time::Duration;
     let fixture = Fixture::new();
     let (account_id, inbox) = fixture.account("generic");
@@ -1118,15 +1134,25 @@ async fn resumed_accepted_outbox_work_creates_contacts_while_sent_copy_remains_p
         crate::compose::deliver_in_background(&sync, &account).await;
     });
     tokio::time::timeout(Duration::from_secs(5), async {
-        while contacts::find(&fixture.database, "to@example.test")
-            .unwrap()
-            .is_none()
-        {
+        loop {
+            let remembered = fixture
+                .database
+                .with_connection(|db| {
+                    Ok(db.query_row(
+                        "SELECT COUNT(*) FROM correspondence_deliveries WHERE account_id=?1",
+                        [&account_id],
+                        |row| row.get::<_, usize>(0),
+                    )?)
+                })
+                .unwrap();
+            if remembered == 1 {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await
-    .expect("accepted work should contribute evidence before trying to append Sent");
+    .expect("accepted work should remember delivery before trying to append Sent");
     worker.abort();
     assert_eq!(fixture.sync.outbox().unwrap().len(), 1);
     assert!(fixture.sync.outbox().unwrap()[0].smtp_accepted);

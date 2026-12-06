@@ -15,6 +15,10 @@ pub const EVENT_NAME: &str = "pipit:event";
 pub enum CoreEvent {
     AccountsChanged,
     ContactsChanged,
+    TodosChanged,
+    OpenTodo {
+        todo_id: String,
+    },
     MailChanged {
         account_id: String,
     },

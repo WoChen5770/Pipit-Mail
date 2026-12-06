@@ -176,6 +176,11 @@ function ComposeWindow({ request, onClose }: ComposerProps) {
     if (form.current) void form.current.requestClose().catch(() => {});
     else onClose();
   }}
+    onEscapeKeyDown={(event) => {
+      if (event.target instanceof Element && event.target.closest(".compose-address-control")?.querySelector(".recipient-suggestions")) {
+        event.preventDefault();
+      }
+    }}
     title={kind === "forward" ? "转发邮件" : kind === "new" ? "写邮件" : "回复邮件"} variant="compose">
     {settings ? <ComposeForm request={request} accounts={accounts} aliases={aliases} {...settings}
       session={session} handle={form} onClose={onClose} />
@@ -203,6 +208,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
   const input = draft.recipient_input ?? emptyRecipientInput;
   const [showCc, setShowCc] = useState(() => Boolean(draft.cc.length || input.cc));
   const [showBcc, setShowBcc] = useState(() => Boolean(draft.bcc.length || input.bcc));
+  const [includeMailContacts, setIncludeMailContacts] = useState(false);
   const form = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const fields = form.current;
@@ -471,20 +477,24 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
     update({ send_separately: sendSeparately });
     setError("");
   };
+  const contactSuggestions = {
+    includeMail: includeMailContacts,
+    toggleMail: () => setIncludeMailContacts((value) => !value),
+  };
   return <>
     <div className="compose-form" ref={form}
       onCompositionStartCapture={(event) => { if (event.target instanceof HTMLElement) composing.current = event.target; }}
       onCompositionEndCapture={() => { composing.current = null; }}>
       <div className="compose-envelope">
-        <Addresses label="收件人" values={draft.to} text={input.to} disabled={busy}
+        <Addresses label="收件人" values={draft.to} text={input.to} disabled={busy} {...contactSuggestions}
           change={(to) => update({ to })} changeText={(value) => updateRecipientInput("to", value)}
           actions={!separate && (!showCc || !showBcc) && <div className="compose-recipient-actions">
-            {!showCc && <Button type="button" variant="ghost" size="sm" aria-label="添加抄送" disabled={busy} onClick={() => setShowCc(true)}>抄送</Button>}
-            {!showBcc && <Button type="button" variant="ghost" size="sm" aria-label="添加密送" disabled={busy} onClick={() => setShowBcc(true)}>密送</Button>}
+            {!separate && !showCc && <Button type="button" variant="ghost" size="sm" aria-label="添加抄送" disabled={busy} onClick={() => setShowCc(true)}>抄送</Button>}
+            {!separate && !showBcc && <Button type="button" variant="ghost" size="sm" aria-label="添加密送" disabled={busy} onClick={() => setShowBcc(true)}>密送</Button>}
           </div>} />
-        {showCc && <Addresses label="抄送" values={draft.cc} text={input.cc} disabled={busy} autoFocus={!draft.cc.length && !input.cc}
+        {showCc && <Addresses label="抄送" values={draft.cc} text={input.cc} disabled={busy} autoFocus={!draft.cc.length && !input.cc} {...contactSuggestions}
           change={(cc) => update({ cc })} changeText={(value) => updateRecipientInput("cc", value)} />}
-        {showBcc && <Addresses label="密送" values={draft.bcc} text={input.bcc} disabled={busy} autoFocus={!draft.bcc.length && !input.bcc}
+        {showBcc && <Addresses label="密送" values={draft.bcc} text={input.bcc} disabled={busy} autoFocus={!draft.bcc.length && !input.bcc} {...contactSuggestions}
           change={(bcc) => update({ bcc })} changeText={(value) => updateRecipientInput("bcc", value)} />}
         {(draft.to.length > 1 || separate) && <div className="compose-delivery-mode" role="group" aria-label="发送方式">
           <span className="compose-label" aria-hidden="true">发送方式</span>
@@ -603,7 +613,9 @@ export function Outbox({ onEdit }: { onEdit: (editor: DraftEditor) => void }) {
           </div>
           {!active && <>
             <Button variant="outline" size="sm" onClick={() => void command("retry_outbox", { id: item.id }).catch((error: Error) => setError(error.message))}><RefreshCw />重试</Button>
-            {!item.smtp_accepted && <Button variant="ghost" size="sm" onClick={() => void command("edit_outbox", { id: item.id }).then(onEdit).catch((error: Error) => setError(error.message))}>编辑</Button>}
+            {!item.smtp_accepted && <Button variant="ghost" size="sm" onClick={() => {
+              void command("edit_outbox", { id: item.id }).then(onEdit).catch((error: Error) => setError(error.message));
+            }}>编辑</Button>}
           </>}
         </article>;
       })}

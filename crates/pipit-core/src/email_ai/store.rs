@@ -216,7 +216,7 @@ impl StoredSettings {
                 &self.translation_version,
                 "邮件翻译",
             ),
-            EmailAiAction::Summarize => (
+            EmailAiAction::Summarize | EmailAiAction::SuggestTodos => (
                 self.summarization_enabled,
                 &self.summarization_version,
                 "邮件总结",
@@ -696,7 +696,7 @@ impl SettingsStore {
         current.check_action(action, version)?;
         let service = match action {
             EmailAiAction::Translate => current.translation_service,
-            EmailAiAction::Summarize => TranslationService::AiModel,
+            EmailAiAction::Summarize | EmailAiAction::SuggestTodos => TranslationService::AiModel,
         };
         if let Some(endpoint) = service.builtin_endpoint() {
             return Ok(PreparedRoute::translation(

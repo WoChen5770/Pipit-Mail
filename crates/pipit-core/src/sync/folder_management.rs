@@ -167,6 +167,7 @@ fn store_folders(
         let transaction = db.transaction()?;
         reconcile_pending(&transaction, &account.id, list, utf8)?;
         let current: HashSet<_> = list.iter().map(|name| name.name.as_str()).collect();
+        let mut reindex = false;
         for name in list {
             let display_name = display_name(&name.name, utf8);
             let selectable = selectable(name);
@@ -184,6 +185,15 @@ fn store_folders(
                 (true, Some(FolderRole::Drafts), false) => 1,
                 _ => 0,
             };
+            if !reindex {
+                reindex = transaction.prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM folders f JOIN message_folders mf ON mf.folder_id=f.id
+                     WHERE f.account_id=?1 AND f.name=?2 AND (f.role IS NOT ?3 OR f.selectable IS NOT ?4))",
+                )?.query_row(
+                    params![account.id, name.name, role.map(FolderRole::as_str), selectable],
+                    |row| row.get(0),
+                )?;
+            }
             transaction.execute(
                 "INSERT INTO folders(id,account_id,name,delimiter,role,display_name,selectable,draft_priority)
                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
@@ -205,6 +215,9 @@ fn store_folders(
         };
         for (id, _) in existing.iter().filter(|(_, name)| !current.contains(name.as_str())) {
             remove_catalog_folder(&transaction, &account.id, id)?;
+        }
+        if reindex {
+            crate::contacts::correspondence::schedule_backfill(&transaction)?;
         }
         transaction.execute(
             "INSERT INTO draft_mailboxes(account_id,folder_id) VALUES (?1,(
@@ -670,6 +683,15 @@ fn apply_change(
 }
 
 fn remove_catalog_folder(db: &Connection, account_id: &str, folder_id: &str) -> Result<()> {
+    let affected = db
+        .prepare_cached(
+            "SELECT message_id FROM message_folders WHERE folder_id=?1
+         UNION SELECT id FROM messages WHERE account_id=?2 AND (move_to=?1 OR move_from=?1)",
+        )?
+        .query_map(params![folder_id, account_id], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     // Record successful catalog evidence before the foreign key clears the old folder link.
     db.execute(
         "UPDATE drafts SET remote_folder_removed=1 WHERE account_id=?1 AND remote_folder_id=?2",
@@ -679,6 +701,9 @@ fn remove_catalog_folder(db: &Connection, account_id: &str, folder_id: &str) -> 
         "DELETE FROM folders WHERE account_id=?1 AND id=?2",
         params![account_id, folder_id],
     )?;
+    for id in affected {
+        crate::contacts::correspondence::record_with_contact_star(db, &id)?;
+    }
     Ok(())
 }
 

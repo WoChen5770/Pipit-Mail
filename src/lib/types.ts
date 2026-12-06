@@ -1,3 +1,4 @@
+import type { TodoSuggestion } from "./todos";
 export type UiStyle = "warm_editorial" | "quiet_paper" | "floating_island" | "obsidian_precision";
 export type SidebarCountMode = "unread" | "all";
 export interface Preferences {
@@ -51,6 +52,7 @@ export type EmailAiResult = {
 } & (
   | ({ action: "translate" } & EmailTranslationUpdate)
   | { action: "summarize"; text: string }
+  | { action: "suggest_todos"; suggestions: TodoSuggestion[] }
 );
 export interface SearchRequest { query: string; account_id?: string; folder_id?: string; correspondence?: CorrespondenceScope; unread_only?: boolean; retained_read_ids?: string[]; starred_only?: boolean; offset?: number; limit?: number }
 export interface SearchPage { hits: { id: string; score: number; snippet: string }[]; total: number; rebuilding: boolean; indexing_error: string | null }
@@ -121,11 +123,12 @@ export interface MessageSummary {
 }
 export type GroupedMessage = MessageSummary & { group?: MessageGroup; group_key?: SenderSubject };
 export interface MailAddress { name: string; address: string }
-export interface Contact { id: string; email: string; display_name: string }
-export interface ContactQuery { query?: string; offset?: number; limit?: number; exclude?: string[] }
-export interface ContactPage { contacts: Contact[]; total: number }
-export type ContactSort = "added" | "recent" | "count";
-export interface ContactDirectoryFilters { query: string; sort: ContactSort; order: "asc" | "desc" }
+export type ContactSource = "saved" | "mail";
+export interface Contact { id: string; email: string; display_name: string; source: ContactSource }
+export interface ContactSuggestionQuery { query: string; exclude: string[]; include_mail: boolean }
+export interface ContactSuggestions { saved: Contact[]; mail: Contact[] }
+export type ContactSort = "name" | "received" | "unread" | "sent" | "recent";
+export interface ContactDirectoryFilters { query: string; source: ContactSource; sort: ContactSort; order: "asc" | "desc" }
 export interface ContactDirectoryQuery extends ContactDirectoryFilters { offset?: number; limit?: number }
 export interface DirectoryContact extends Contact {
   created_at: number;
@@ -138,7 +141,12 @@ export interface DirectoryContact extends Contact {
 export interface ContactDirectoryPage { contacts: DirectoryContact[]; total: number; preparing: boolean }
 export interface ContactHistory { contact: DirectoryContact; preparing: boolean }
 export type CorrespondenceDirection = "received" | "sent";
-export interface CorrespondenceScope { contact_id: string; direction: CorrespondenceDirection }
+export interface CorrespondenceScope {
+  contact_id: string;
+  direction: CorrespondenceDirection;
+  unread_only?: boolean;
+  retained_read_ids?: string[];
+}
 export interface MessageContact { email: string; display_name: string; contact: Contact | null }
 export interface MatchedAlias { id: string; email: string }
 export interface RecipientMatches { matched_aliases: MatchedAlias[]; primary_recipient: boolean }
@@ -183,6 +191,8 @@ export interface RuleResult { matched: number; skipped: number }
 export type CoreEvent =
   | { type: "accounts_changed" }
   | { type: "contacts_changed" }
+  | { type: "todos_changed" }
+  | { type: "open_todo"; todo_id: string }
   | { type: "mail_changed"; account_id: string }
   | { type: "sync_status"; account_id: string; phase: string; message: string | null }
   | { type: "attachment_progress"; attachment_id: string; downloaded: number; total: number }

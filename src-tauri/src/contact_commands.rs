@@ -3,7 +3,7 @@ use pipit_core::{
     contacts::{
         self,
         correspondence::{self, ContactHistory, DirectoryPage, DirectoryQuery, MailScope},
-        Contact, ContactPage, ContactQuery, MessageContact,
+        Contact, MessageContact, SuggestionQuery, Suggestions,
     },
     database::Database,
     error::IpcError,
@@ -91,11 +91,11 @@ pub async fn list_contact_messages(
 }
 
 #[tauri::command]
-pub fn list_contacts(
+pub async fn suggest_contacts(
     state: State<'_, AppState>,
-    request: ContactQuery,
-) -> Result<ContactPage, IpcError> {
-    Ok(contacts::search(&state.database, &request)?)
+    request: SuggestionQuery,
+) -> Result<Suggestions, IpcError> {
+    query_correspondence(&state, move |db| contacts::suggest(db, &request)).await
 }
 
 #[tauri::command]
@@ -142,8 +142,26 @@ pub fn rename_contact(
 }
 
 #[tauri::command]
-pub fn remove_contact(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
-    contacts::remove(&state.database, &id)?;
+pub fn save_recognized_contact(
+    state: State<'_, AppState>,
+    id: String,
+    display_name: String,
+) -> Result<Contact, IpcError> {
+    let contact = contacts::save_recognized(&state.database, &id, &display_name)?;
+    state.mail.emit(CoreEvent::ContactsChanged);
+    Ok(contact)
+}
+
+#[tauri::command]
+pub fn cancel_contact_save(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
+    contacts::cancel_save(&state.database, &id)?;
+    state.mail.emit(CoreEvent::ContactsChanged);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn hide_recognized_contact(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
+    contacts::hide(&state.database, &id)?;
     state.mail.emit(CoreEvent::ContactsChanged);
     Ok(())
 }

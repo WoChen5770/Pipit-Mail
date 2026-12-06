@@ -1,13 +1,14 @@
+import type { TodoSource } from "./lib/todos";
 import { create } from "zustand";
 import type { DraftMailbox, DraftScope } from "./lib/drafts";
 import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from "./lib/surface-motion";
 import type { ContactDirectoryFilters, CoreEvent, CorrespondenceDirection, CorrespondenceScope, Folder, FolderList, MailFilter, MailView, SelectableMessage } from "./lib/types";
 
-export type View = MailView | "outbox" | "attachments" | "contacts" | "correspondence";
+export type View = MailView | "outbox" | "attachments" | "contacts" | "correspondence" | "todos";
 export const labels: Record<View, string> = {
   inbox: "收件箱", starred: "星标邮件", drafts: "草稿", sent: "已发送",
   outbox: "发件箱", attachments: "附件中心", contacts: "联系人", folder: "文件夹",
-  correspondence: "联系人往来",
+  correspondence: "联系人往来", todos: "待办",
 };
 
 const folderRoles: Record<string, string> = {
@@ -18,6 +19,8 @@ const folderRoles: Record<string, string> = {
 export function folderLabel(folder: Folder, fallback = folder.name) {
   return (folder.role && folderRoles[folder.role]) || fallback;
 }
+
+type TodoActivation = { id: string };
 
 type WorkspaceState = {
   view: View;
@@ -35,6 +38,12 @@ type WorkspaceState = {
   contactRevision: number;
   contactDirectory: ContactDirectoryFilters;
   correspondence: CorrespondenceScope | null;
+  todoSource: (TodoSource & { todoId: string }) | null;
+  todoActivation: TodoActivation | null;
+  openTodo: (id: string) => void;
+  clearTodoActivation: (activation: TodoActivation) => void;
+  openTodoSource: (todoId: string, source: TodoSource) => void;
+  returnToTodo: () => void;
   setView: (view: Exclude<View, "correspondence">, folderId?: string, animate?: boolean) => void;
   setDraftView: (accountId: string, animate?: boolean) => void;
   setDraftMailboxes: (mailboxes: DraftMailbox[]) => void;
@@ -42,8 +51,8 @@ type WorkspaceState = {
   openMessage: (id: string, animate?: boolean) => void;
   openContact: (id: string) => void;
   setContactDirectory: (filters: Partial<ContactDirectoryFilters>) => void;
-  openCorrespondence: (id: string, direction: CorrespondenceDirection) => void;
-  setCorrespondenceDirection: (direction: CorrespondenceDirection) => void;
+  openCorrespondence: (id: string, direction: CorrespondenceDirection, filter?: "all" | "unread") => void;
+  setCorrespondenceDirection: (direction: CorrespondenceDirection, filter?: "all" | "unread") => void;
   selectContact: (id: string | null) => void;
   setSelection: (selection: SelectableMessage[]) => void;
   toggleSelection: (message: SelectableMessage) => void;
@@ -56,7 +65,11 @@ type WorkspaceState = {
   invalidateContacts: () => void;
 };
 
-const emptyMailView = { folderId: null, draftScope: null, selectedMessageId: null, selectedContactId: null, search: "", filter: "all" } as const;
+const emptyMailView = {
+  folderId: null, draftScope: null, selectedMessageId: null,
+  selectedContactId: null, search: "", filter: "all", todoSource: null, todoActivation: null,
+} as const;
+const defaultContactDirectory: ContactDirectoryFilters = { query: "", source: "saved", sort: "recent", order: "desc" };
 
 type WorkspaceRoute = Pick<WorkspaceState, "view" | "folderId" | "draftScope">;
 
@@ -86,8 +99,18 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   syncStatus: {},
   revision: 0,
   contactRevision: 0,
-  contactDirectory: { query: "", sort: "recent", order: "desc" },
+  contactDirectory: defaultContactDirectory,
   correspondence: null,
+  todoSource: null,
+  todoActivation: null,
+  openTodo: (id) => {
+    cancelSurfaceCrossfade();
+    set({ ...emptyMailView, view: "todos", selection: [], correspondence: null, todoActivation: { id } });
+  },
+  clearTodoActivation: (activation) => set((state) => state.todoActivation === activation ? { todoActivation: null } : state),
+  openTodoSource: (todoId, source) => set((state) => state.view === "todos"
+    ? { todoSource: { ...source, todoId }, folderId: source.folder_id } : state),
+  returnToTodo: () => set({ todoSource: null, folderId: null }),
   setView: (view, folderId, animate = false) => {
     const state = get();
     const { folders, draftMailboxes } = state;
@@ -107,7 +130,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         }
       }
     }
-    navigateWorkspace(state, route, animate, () => set({ ...emptyMailView, ...route, selection: [], correspondence: null }));
+    navigateWorkspace(state, route, animate, () => set(({ view: previous, contactDirectory }) => ({
+      ...emptyMailView, ...route, selection: [], correspondence: null,
+      contactDirectory: route.view === "contacts" && previous !== "contacts" && previous !== "correspondence"
+        ? defaultContactDirectory : contactDirectory,
+    })));
   },
   setDraftView: (accountId, animate = false) => {
     const route = { view: "drafts", folderId: null, draftScope: { account_id: accountId } } as const;
@@ -128,19 +155,22 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
   openContact: (selectedContactId) => {
     cancelSurfaceCrossfade();
-    set({ ...emptyMailView, view: "contacts", selectedContactId, selection: [], correspondence: null });
+    set({
+      ...emptyMailView, view: "contacts", selectedContactId, selection: [], correspondence: null,
+      contactDirectory: defaultContactDirectory,
+    });
   },
   setContactDirectory: (filters) => set(({ contactDirectory }) => ({ contactDirectory: { ...contactDirectory, ...filters } })),
-  openCorrespondence: (contact_id, direction) => {
+  openCorrespondence: (contact_id, direction, filter = "all") => {
     crossfadeSurface("workspace", () => set({
-      ...emptyMailView, view: "correspondence", selection: [], correspondence: { contact_id, direction },
+      ...emptyMailView, view: "correspondence", filter, selection: [], correspondence: { contact_id, direction },
     }));
   },
-  setCorrespondenceDirection: (direction) => set((state) => {
+  setCorrespondenceDirection: (direction, filter = "all") => set((state) => {
     const current = state.correspondence;
-    if (!current || current.direction === direction) return state;
+    if (!current || (current.direction === direction && state.filter === filter)) return state;
     cancelPendingCrossfade("reader");
-    return { correspondence: { ...current, direction }, selectedMessageId: null, selection: [] };
+    return { correspondence: { ...current, direction }, filter, selectedMessageId: null, selection: [] };
   }),
   selectContact: (selectedContactId) => set({ selectedContactId }),
   setSelection: (selection) => set({ selection }),

@@ -9,12 +9,12 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-use super::{read_contact, Contact};
+use super::{read_contact, search_term, Contact, ContactSource, CONTACT_SEARCH};
 
 mod evidence;
 mod flags;
 pub(crate) use evidence::{
-    backfill, record, record_with_contact_star, remember_delivery, schedule_backfill,
+    backfill, incoming, record, record_with_contact_star, remember_delivery, schedule_backfill,
 };
 pub use flags::{mark_received_read, set_starred};
 
@@ -38,12 +38,30 @@ impl Direction {
 pub struct MailScope {
     pub contact_id: String,
     pub direction: Direction,
+    #[serde(default)]
+    pub unread_only: bool,
+    #[serde(default)]
+    pub retained_read_ids: Vec<String>,
+}
+
+const READ_FILTER: &str =
+    "(?3 IS NULL OR c.is_read=0 OR c.message_id IN (SELECT value FROM json_each(?3)))";
+
+impl MailScope {
+    fn retained_reads(&self) -> Option<String> {
+        self.unread_only
+            .then(|| serde_json::json!(self.retained_read_ids).to_string())
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SortField {
     Added,
+    Name,
+    Received,
+    Unread,
+    Sent,
     #[default]
     Recent,
     Count,
@@ -61,6 +79,7 @@ pub enum SortOrder {
 #[serde(default)]
 pub struct DirectoryQuery {
     pub query: String,
+    pub source: ContactSource,
     pub sort: SortField,
     pub order: SortOrder,
     pub offset: usize,
@@ -91,9 +110,6 @@ pub struct ContactHistory {
     pub contact: DirectoryContact,
     pub preparing: bool,
 }
-
-const CONTACT_SEARCH: &str = "(?1='' OR instr(name_key,?1)>0 OR instr(email_key,?1)>0)";
-const CONTACT_ID: &str = "id=?1";
 
 // All Mail supplies a location when a provider keeps only the aggregate copy.
 // A draft, junk, or trash role takes precedence over that aggregate membership.
@@ -136,12 +152,93 @@ pub(crate) fn effective_folder(db: &Connection, id: &str) -> Result<Option<Strin
         .flatten())
 }
 
-fn matching_mail(contact_filter: &str) -> String {
+const LOCAL_ADDRESSES: &str = "SELECT contact_address_key(email) AS address_key FROM accounts
+     UNION SELECT address_key FROM account_aliases";
+
+// An address is a candidate when any cached name matches. The search predicate
+// runs again after choosing the current eligible name.
+pub(super) const SEARCH_MAIL_SENDERS: &str = "AND d.sender_key IN (
+    SELECT candidate.sender_key FROM message_correspondence candidate
+    JOIN messages envelope ON envelope.id=candidate.message_id
+    WHERE candidate.direction='received' AND (instr(candidate.sender_key,?1)>0 OR
+        instr(contact_name_key(contact_sender_name(envelope.sender_name)),?1)>0))";
+
+pub(super) fn is_local_address(db: &Connection, key: &str) -> Result<bool> {
+    Ok(db
+        .prepare_cached(&format!(
+            "SELECT EXISTS(SELECT 1 FROM ({LOCAL_ADDRESSES}) WHERE address_key=?1)"
+        ))?
+        .query_row([key], |row| row.get(0))?)
+}
+
+pub(super) fn recognized_ctes(sender_filter: &str) -> String {
     let folder = visible_folder();
     format!(
-        "WITH scoped_contacts AS MATERIALIZED (
-            SELECT id,email,email_key,display_name,created_at,is_starred FROM contacts WHERE {contact_filter}
-         ), address_matches AS (
+        "local_addresses AS MATERIALIZED ({LOCAL_ADDRESSES}),
+         eligible_incoming AS MATERIALIZED (
+            SELECT d.sender_key AS email_key,m.sender_address AS email,
+                   contact_sender_name(m.sender_name) AS display_name,m.date,m.id
+            FROM message_correspondence d JOIN messages m ON m.id=d.message_id
+            WHERE d.direction='received' {sender_filter}
+              AND m.is_deleted=0 AND {NOT_MIRRORED_DRAFT} AND {NO_DRAFT_FLAG}
+              AND NOT EXISTS (SELECT 1 FROM local_addresses WHERE address_key=d.sender_key)
+              AND NOT EXISTS (SELECT 1 FROM contacts WHERE email_key=d.sender_key)
+              AND NOT EXISTS (SELECT 1 FROM contact_removals WHERE email_key=d.sender_key)
+              AND ({folder}) IS NOT NULL
+         ), incoming_names AS (
+            SELECT *, ROW_NUMBER() OVER (
+                PARTITION BY email_key ORDER BY display_name='',date DESC,id
+            ) AS name_rank, MIN(date) OVER (PARTITION BY email_key) AS created_at
+            FROM eligible_incoming
+         ), recognized AS (
+            SELECT email_key,email,display_name,contact_name_key(display_name) AS name_key,created_at
+            FROM incoming_names WHERE name_rank=1
+         )"
+    )
+}
+
+// A search combines sources. A browse can skip the other source entirely.
+fn scoped_contacts(source: Option<ContactSource>, single: bool) -> String {
+    let filter = if single {
+        "email_key=contact_address_key(?1)"
+    } else {
+        CONTACT_SEARCH
+    };
+    let saved = format!(
+        "SELECT email_key AS id,email,email_key,display_name,name_key,'saved' AS source,created_at,is_starred
+         FROM contacts WHERE {filter}"
+    );
+    if source == Some(ContactSource::Saved) {
+        return format!("WITH scoped_contacts AS MATERIALIZED ({saved})");
+    }
+    let sender_filter = if single {
+        "AND d.sender_key=contact_address_key(?1)"
+    } else if source.is_none() {
+        SEARCH_MAIL_SENDERS
+    } else {
+        ""
+    };
+    let recognized = recognized_ctes(sender_filter);
+    let mail = format!(
+        "SELECT email_key AS id,email,email_key,display_name,name_key,'mail' AS source,created_at,0 AS is_starred
+         FROM recognized WHERE {filter}"
+    );
+    let visible = if source == Some(ContactSource::Mail) {
+        mail
+    } else {
+        format!("{saved} UNION ALL {mail}")
+    };
+    format!("WITH {recognized}, scoped_contacts AS MATERIALIZED ({visible})")
+}
+
+pub(super) fn matching_address() -> String {
+    matching_mail(&scoped_contacts(None, true))
+}
+
+fn matching_mail(scoped: &str) -> String {
+    let folder = visible_folder();
+    format!(
+        "{scoped}, address_matches AS (
             SELECT c.id AS contact_id,d.message_id,d.sender_key,d.direction
             FROM scoped_contacts c JOIN message_correspondence d
               ON d.sender_key=c.email_key AND d.direction='received'
@@ -180,8 +277,8 @@ fn matching_mail(contact_filter: &str) -> String {
     )
 }
 
-fn directory_sql(contact_filter: &str) -> String {
-    let matching = matching_mail(contact_filter);
+fn directory_sql(scoped: &str) -> String {
+    let matching = matching_mail(scoped);
     format!(
         "{matching}, totals AS (
             SELECT contact_id, SUM(direction='received') AS received_count,
@@ -189,10 +286,11 @@ fn directory_sql(contact_filter: &str) -> String {
                    SUM(direction='received' AND is_read=0) AS unread_count, MAX(date) AS last_date
             FROM correspondence GROUP BY contact_id
          )
-         SELECT c.id,c.email,c.display_name,c.created_at,
+         SELECT c.id,c.email,c.display_name,c.source,c.created_at,
                 COALESCE(t.received_count,0) AS received_count,
                 COALESCE(t.sent_count,0) AS sent_count,
-                COALESCE(t.unread_count,0) AS unread_count,t.last_date,c.is_starred
+                COALESCE(t.unread_count,0) AS unread_count,t.last_date,c.is_starred,
+                (SELECT COUNT(*) FROM scoped_contacts) AS total
          FROM scoped_contacts c LEFT JOIN totals t ON t.contact_id=c.id"
     )
 }
@@ -200,12 +298,12 @@ fn directory_sql(contact_filter: &str) -> String {
 fn directory_contact(row: &Row<'_>) -> rusqlite::Result<DirectoryContact> {
     Ok(DirectoryContact {
         contact: read_contact(row)?,
-        created_at: row.get(3)?,
-        received_count: row.get(4)?,
-        sent_count: row.get(5)?,
-        unread_count: row.get(6)?,
-        last_correspondence_at: row.get(7)?,
-        is_starred: row.get(8)?,
+        created_at: row.get(4)?,
+        received_count: row.get(5)?,
+        sent_count: row.get(6)?,
+        unread_count: row.get(7)?,
+        last_correspondence_at: row.get(8)?,
+        is_starred: row.get(9)?,
     })
 }
 
@@ -218,10 +316,8 @@ fn preparing(db: &Connection) -> Result<bool> {
 }
 
 pub fn directory(database: &Database, request: &DirectoryQuery) -> Result<DirectoryPage> {
-    let term = request.query.trim().to_lowercase();
-    if term.len() > 1000 {
-        return Err(CoreError::InvalidInput("联系人搜索内容过长".into()));
-    }
+    let term = search_term(&request.query)?;
+    let scoped = scoped_contacts(term.is_empty().then_some(request.source), false);
     let offset = i64::try_from(request.offset)
         .map_err(|_| CoreError::InvalidInput("联系人分页位置无效".into()))?;
     let limit = request.limit.unwrap_or(100).clamp(1, 100);
@@ -231,6 +327,12 @@ pub fn directory(database: &Database, request: &DirectoryQuery) -> Result<Direct
     };
     let ordering = match request.sort {
         SortField::Added => format!("c.created_at {order},c.email_key"),
+        SortField::Name => {
+            format!("COALESCE(NULLIF(c.name_key,''),c.email_key) {order},c.email_key")
+        }
+        SortField::Received => format!("received_count {order},c.created_at DESC,c.email_key"),
+        SortField::Unread => format!("unread_count {order},c.created_at DESC,c.email_key"),
+        SortField::Sent => format!("sent_count {order},c.created_at DESC,c.email_key"),
         SortField::Recent => {
             format!("t.last_date IS NULL,t.last_date {order},c.created_at DESC,c.email_key")
         }
@@ -239,17 +341,21 @@ pub fn directory(database: &Database, request: &DirectoryQuery) -> Result<Direct
         }
     };
     database.with_connection(|db| {
-        let total = db.query_row(
-            &format!("SELECT COUNT(*) FROM contacts WHERE {CONTACT_SEARCH}"),
-            [&term],
-            |row| row.get(0),
-        )?;
-        let sql = directory_sql(CONTACT_SEARCH);
+        let sql = directory_sql(&scoped);
         let mut statement =
             db.prepare_cached(&format!("{sql} ORDER BY {ordering} LIMIT ?2 OFFSET ?3"))?;
-        let contacts = statement
-            .query_map(params![term, limit, offset], directory_contact)?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut rows = statement.query(params![term, limit, offset])?;
+        let mut total = 0;
+        let mut contacts = Vec::new();
+        while let Some(row) = rows.next()? {
+            total = row.get(10)?;
+            contacts.push(directory_contact(row)?);
+        }
+        if contacts.is_empty() && offset > 0 {
+            total = db
+                .prepare_cached(&format!("{scoped} SELECT COUNT(*) FROM scoped_contacts"))?
+                .query_row([&term], |row| row.get(0))?;
+        }
         Ok(DirectoryPage {
             contacts,
             total,
@@ -261,7 +367,7 @@ pub fn directory(database: &Database, request: &DirectoryQuery) -> Result<Direct
 pub fn history(database: &Database, contact_id: &str) -> Result<ContactHistory> {
     database.with_connection(|db| {
         let contact = db
-            .prepare_cached(&directory_sql(CONTACT_ID))?
+            .prepare_cached(&directory_sql(&scoped_contacts(None, true)))?
             .query_row([contact_id], directory_contact)
             .optional()?
             .ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))?;
@@ -280,17 +386,18 @@ pub fn messages(
 ) -> Result<Vec<MessageSummary>> {
     let offset =
         i64::try_from(offset).map_err(|_| CoreError::InvalidInput("邮件分页位置无效".into()))?;
-    let sql = matching_mail(CONTACT_ID);
+    let sql = matching_address();
     database.with_connection(|db| {
         let mut statement = db.prepare_cached(&format!(
             "{sql} SELECT {SUMMARY},c.folder_id FROM correspondence c
-             JOIN messages m ON m.id=c.message_id WHERE c.direction=?2
-             ORDER BY c.date DESC,c.message_id LIMIT ?3 OFFSET ?4"
+             JOIN messages m ON m.id=c.message_id WHERE c.direction=?2 AND {READ_FILTER}
+             ORDER BY c.date DESC,c.message_id LIMIT ?4 OFFSET ?5"
         ))?;
         let rows = statement.query_map(
             params![
                 scope.contact_id,
                 scope.direction.as_str(),
+                scope.retained_reads(),
                 limit.clamp(1, 250),
                 offset
             ],
@@ -301,15 +408,19 @@ pub fn messages(
 }
 
 pub(crate) fn search_ids(database: &Database, scope: &MailScope) -> Result<Vec<String>> {
-    let sql = matching_mail(CONTACT_ID);
+    let sql = matching_address();
     database.with_connection(|db| {
         let mut statement = db.prepare_cached(&format!(
-            "{sql} SELECT message_id FROM correspondence WHERE direction=?2"
+            "{sql} SELECT message_id FROM correspondence c WHERE c.direction=?2 AND {READ_FILTER}"
         ))?;
-        let rows = statement
-            .query_map(params![scope.contact_id, scope.direction.as_str()], |row| {
-                row.get(0)
-            })?;
+        let rows = statement.query_map(
+            params![
+                scope.contact_id,
+                scope.direction.as_str(),
+                scope.retained_reads()
+            ],
+            |row| row.get(0),
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     })
 }
@@ -319,16 +430,21 @@ pub fn search_summaries(
     scope: &MailScope,
     ids: &[String],
 ) -> Result<Vec<MessageSummary>> {
-    let sql = matching_mail(CONTACT_ID);
+    let sql = matching_address();
     let ids = serde_json::json!(ids).to_string();
     database.with_connection(|db| {
         let mut statement = db.prepare_cached(&format!(
-            "{sql} SELECT {SUMMARY},c.folder_id FROM json_each(?3) requested
+            "{sql} SELECT {SUMMARY},c.folder_id FROM json_each(?4) requested
              JOIN correspondence c ON c.message_id=requested.value AND c.direction=?2
-             JOIN messages m ON m.id=c.message_id ORDER BY requested.key"
+             JOIN messages m ON m.id=c.message_id WHERE {READ_FILTER} ORDER BY requested.key"
         ))?;
         let rows = statement.query_map(
-            params![scope.contact_id, scope.direction.as_str(), ids],
+            params![
+                scope.contact_id,
+                scope.direction.as_str(),
+                scope.retained_reads(),
+                ids
+            ],
             summary_with_folder,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -340,23 +456,32 @@ pub fn selectable(
     scope: &MailScope,
     ids: Option<&[String]>,
 ) -> Result<Vec<SelectableMessage>> {
-    let sql = matching_mail(CONTACT_ID);
+    let sql = matching_address();
     let ids = ids.map(|ids| serde_json::json!(ids).to_string());
     database.with_connection(|db| {
         let mut statement = db.prepare_cached(&format!(
             "{sql} SELECT m.id,m.account_id,m.is_read,m.is_starred
              FROM correspondence c JOIN messages m ON m.id=c.message_id
-             WHERE c.direction=?2 AND (?3 IS NULL OR c.message_id IN (SELECT value FROM json_each(?3)))"
+             WHERE c.direction=?2 AND {READ_FILTER}
+               AND (?4 IS NULL OR c.message_id IN (SELECT value FROM json_each(?4)))"
         ))?;
-        let rows = statement.query_map(params![scope.contact_id, scope.direction.as_str(), ids], |row| {
-            Ok(SelectableMessage {
-                id: row.get(0)?,
-                account_id: row.get(1)?,
-                is_read: row.get(2)?,
-                is_starred: row.get(3)?,
-                group_key: None,
-            })
-        })?;
+        let rows = statement.query_map(
+            params![
+                scope.contact_id,
+                scope.direction.as_str(),
+                scope.retained_reads(),
+                ids
+            ],
+            |row| {
+                Ok(SelectableMessage {
+                    id: row.get(0)?,
+                    account_id: row.get(1)?,
+                    is_read: row.get(2)?,
+                    is_starred: row.get(3)?,
+                    group_key: None,
+                })
+            },
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     })
 }

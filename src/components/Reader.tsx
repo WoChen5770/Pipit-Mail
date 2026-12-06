@@ -231,7 +231,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const matchedAliases = active?.headers.matched_aliases?.map((alias) => alias.email).join("、");
   const sender = headers?.sender_name || headers?.sender_address || "未知发件人";
   const timestamp = headers ? new Date(headers.date * 1000) : null;
-  const locationLabel = currentFolder && (view === "folder" || view === "correspondence") ? folderLabel(currentFolder) : labels[view];
+  const locationLabel = currentFolder && (view === "folder" || view === "correspondence" || view === "todos") ? folderLabel(currentFolder) : labels[view];
   const tagText = account ? `${account.display_name} · ${locationLabel}` : null;
   const toolbarMeta = active?.headers ?? headers;
   const toolbarId = toolbarMeta?.id ?? id;

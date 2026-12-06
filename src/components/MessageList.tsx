@@ -75,11 +75,15 @@ function mailboxFilters(view: MailView, { folderId, filter }: MailScope, retaine
 }
 
 function searchFilters({ view, folderId, filter, query, correspondence }: MailScope, retainedReadIds: string[]): SearchRequest {
-  if (correspondence) return { query, correspondence };
+  if (correspondence) return { query, correspondence: filterCorrespondence(correspondence, filter, retainedReadIds) };
   return {
     query, folder_id: folderId ?? undefined, unread_only: filter === "unread",
     retained_read_ids: retainedReadIds, starred_only: filter === "starred" || view === "starred",
   };
+}
+
+function filterCorrespondence(scope: CorrespondenceScope, filter: MailFilter, retainedReadIds: string[]): CorrespondenceScope {
+  return filter === "unread" ? { ...scope, unread_only: true, retained_read_ids: retainedReadIds } : scope;
 }
 
 function useMessages(
@@ -120,7 +124,7 @@ function useMessages(
       }
       if (view === "correspondence") {
         if (!correspondence) return emptyPage;
-        const rows = await command("list_contact_messages", { scope: correspondence, offset, limit });
+        const rows = await command("list_contact_messages", { scope: filterCorrespondence(correspondence, filter, retainedReadIds), offset, limit });
         return { ...emptyPage, rows, next: rows.length === limit ? offset + limit : null };
       }
       const request = { ...mailboxFilters(view, scope, retainedReadIds, group), offset, limit };
@@ -384,7 +388,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
       const retained = Array.from(openedUnreadIds);
       let target: SelectionScope;
       if (query) target = { type: "search", ...searchFilters(scope, retained) };
-      else if (correspondence) target = { type: "correspondence", ...correspondence };
+      else if (correspondence) target = { type: "correspondence", ...filterCorrespondence(correspondence, filter, retained) };
       else if (view !== "correspondence") target = { type: "mailbox", ...mailboxFilters(view, scope, retained, group) };
       else return;
       const matches = await command("list_selectable_messages", { scope: target });
@@ -439,11 +443,15 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
     </header>}
     <div className="list-controls">
       {correspondence && <div className="list-filters correspondence-directions" role="group" aria-label="往来方向">
-        {(["received", "sent"] as const).map((direction) => {
-          const count = contact ? formatCount(direction === "received" ? contact.received_count : contact.sent_count) : null;
-          return <button key={direction} type="button" aria-pressed={correspondence.direction === direction} onClick={() => setCorrespondenceDirection(direction)}
-            aria-label={count === null ? undefined : `${directionLabels[direction]} ${count} 封`}>
-            {directionLabels[direction]}{count !== null && <span className="list-filter-count">{count}</span>}
+        {([
+          { direction: "received", scopeFilter: "all", label: directionLabels.received, total: contact?.received_count },
+          { direction: "received", scopeFilter: "unread", label: "未读", total: contact?.unread_count },
+          { direction: "sent", scopeFilter: "all", label: directionLabels.sent, total: contact?.sent_count },
+        ] as const).map(({ direction, scopeFilter, label, total }) => {
+          const count = total === undefined ? null : formatCount(total);
+          return <button key={label} type="button" aria-pressed={correspondence.direction === direction && filter === scopeFilter}
+            onClick={() => setCorrespondenceDirection(direction, scopeFilter)} aria-label={count === null ? undefined : `${label} ${count} 封`}>
+            {label}{count !== null && <span className="list-filter-count">{count}</span>}
           </button>;
         })}
       </div>}
@@ -478,7 +486,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
     {!error && !page.rows.length && !extra && <div className="empty-state" role="status">
       {loading ? <LoaderCircle size={24} className="motion-safe:animate-spin" /> : <span className="empty-icon"><Inbox size={25} strokeWidth={1.6} /></span>}
       <p>{loading ? "正在载入邮件…" : search.trim() ? "未找到符合条件的邮件"
-        : correspondence ? `本地已同步邮件中暂无${directionLabels[correspondence.direction]}` : accounts.length ? "此视图暂无邮件" : "添加邮箱后即可同步邮件"}</p>
+        : correspondence ? `本地已同步邮件中暂无${filter === "unread" ? "未读来信" : directionLabels[correspondence.direction]}` : accounts.length ? "此视图暂无邮件" : "添加邮箱后即可同步邮件"}</p>
       {!correspondence && !loading && accounts.length === 0 && <Button size="sm" variant="outline" onClick={() => setAccountForm("new")}>添加邮箱</Button>}
     </div>}
     <div ref={scroller} className="message-scroll" hidden={page.rows.length === 0} tabIndex={0} aria-label="邮件列表">

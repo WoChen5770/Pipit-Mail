@@ -1,49 +1,70 @@
 use crate::{database::Database, mailbox::normalize_address, CoreError, Result};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use std::time::{Duration, Instant};
 
 pub mod correspondence;
-mod evidence;
 #[cfg(test)]
 mod tests;
-pub(crate) use evidence::{reconcile_in, record_message, record_outgoing};
 
-const SELECT_CONTACT: &str = "SELECT id,email,display_name FROM contacts";
-const SEARCH: &str = "(?1='' OR instr(name_key,?1)>0 OR instr(email_key,?1)>0)
-    AND email_key NOT IN (SELECT value FROM json_each(?4))";
+const SELECT_SAVED: &str = "SELECT email_key AS id,email,display_name,'saved' FROM contacts";
+pub(super) const CONTACT_SEARCH: &str = "(?1='' OR instr(name_key,?1)>0 OR instr(email_key,?1)>0)";
+const EXCLUDE_SELECTED: &str = "email_key NOT IN (SELECT value FROM json_each(?2))";
+const SUGGESTION_LIMIT: usize = 8;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactSource {
+    #[default]
+    Saved,
+    Mail,
+}
+
+pub(crate) fn register_functions(db: &Connection) -> rusqlite::Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    db.create_scalar_function("contact_address_key", 1, flags, |ctx| {
+        Ok(ctx
+            .get::<Option<String>>(0)?
+            .and_then(|value| normalize_address(&value).ok()))
+    })?;
+    db.create_scalar_function("contact_sender_name", 1, flags, |ctx| {
+        Ok(observed_name(&ctx.get::<String>(0)?))
+    })?;
+    db.create_scalar_function("contact_name_key", 1, flags, |ctx| {
+        Ok(ctx.get::<String>(0)?.to_lowercase())
+    })
+}
+
+fn observed_name(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(200)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contact {
     pub id: String,
     pub email: String,
     pub display_name: String,
+    pub source: ContactSource,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct ContactQuery {
+pub struct SuggestionQuery {
     pub query: String,
-    pub offset: usize,
-    pub limit: usize,
     pub exclude: Vec<String>,
-}
-
-impl Default for ContactQuery {
-    fn default() -> Self {
-        Self {
-            query: String::new(),
-            offset: 0,
-            limit: 100,
-            exclude: Vec::new(),
-        }
-    }
+    pub include_mail: bool,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContactPage {
-    pub contacts: Vec<Contact>,
-    pub total: usize,
+pub struct Suggestions {
+    pub saved: Vec<Contact>,
+    pub mail: Vec<Contact>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,86 +74,44 @@ pub struct MessageContact {
     pub contact: Option<Contact>,
 }
 
-#[derive(Debug)]
-pub struct HistoryProgress {
-    pub processed: usize,
-    pub contacts_added: usize,
-    pub complete: bool,
-}
-
-pub fn reconcile(database: &Database, limit: usize) -> Result<usize> {
-    database.with_connection(|db| {
-        let transaction = db.transaction()?;
-        let created = reconcile_in(&transaction, limit)?;
-        transaction.commit()?;
-        Ok(created)
-    })
-}
-
-pub fn process_history(database: &Database, limit: usize) -> Result<HistoryProgress> {
-    database.with_connection(|db| {
-        let transaction = db.transaction()?;
-        let progress = evidence::history_batch(&transaction, limit.clamp(1, 100))?;
-        transaction.commit()?;
-        Ok(progress)
-    })
-}
-
 pub(crate) async fn run_in_background(sync: std::sync::Arc<crate::sync::MailSync>) {
+    let mut next_update = Instant::now();
     loop {
         let database = sync.database.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            (
-                process_history(&database, 100),
-                correspondence::backfill(&database, 100),
-            )
-        })
-        .await;
+        let result =
+            tokio::task::spawn_blocking(move || correspondence::backfill(&database, 100)).await;
         let delay = match result {
-            Ok((history, correspondence)) => {
-                let had_error = history.is_err() || correspondence.is_err();
-                let (contacts_added, history_pending) = match history {
-                    Ok(progress) => (progress.contacts_added > 0, !progress.complete),
-                    Err(error) => {
-                        eprintln!("Could not update local contacts: {error}");
-                        (false, false)
-                    }
-                };
-                let (correspondence_ready, correspondence_pending) = match correspondence {
-                    Ok(progress) => {
-                        for account in progress.starred_accounts() {
-                            sync.changed(account);
-                            sync.wake(Some(account)).await;
-                        }
-                        (progress.completed(), progress.has_more())
-                    }
-                    Err(error) => {
-                        eprintln!("Could not index contact correspondence: {error}");
-                        (false, false)
-                    }
-                };
-                if contacts_added || correspondence_ready {
-                    sync.emit(crate::events::CoreEvent::ContactsChanged);
+            Ok(Ok(progress)) => {
+                for account in progress.starred_accounts() {
+                    sync.changed(account);
+                    sync.wake(Some(account)).await;
                 }
-                if contacts_added || history_pending || correspondence_pending {
+                // Leave time for a query to finish between notifications during a large backfill.
+                if progress.advanced() && (!progress.has_more() || Instant::now() >= next_update) {
+                    sync.emit(crate::events::CoreEvent::ContactsChanged);
+                    next_update = Instant::now() + Duration::from_millis(1500);
+                }
+                if progress.has_more() {
                     50
-                } else if had_error {
-                    30_000
                 } else {
                     2000
                 }
+            }
+            Ok(Err(error)) => {
+                eprintln!("Could not index contact correspondence: {error}");
+                30_000
             }
             Err(error) => {
                 eprintln!("Local contact worker failed: {error}");
                 30_000
             }
         };
-        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        tokio::time::sleep(Duration::from_millis(delay)).await;
     }
 }
 
 pub fn message_sender(database: &Database, message_id: &str) -> Result<Option<MessageContact>> {
-    database.with_connection(|db| evidence::message_sender(db, message_id))
+    database.with_connection(|db| message_sender_in(db, message_id))
 }
 
 pub fn save_message_sender(
@@ -143,7 +122,7 @@ pub fn save_message_sender(
     let name = validate_name(display_name)?;
     database.with_connection(|db| {
         let transaction = db.transaction()?;
-        let sender = evidence::message_sender(&transaction, message_id)?
+        let sender = message_sender_in(&transaction, message_id)?
             .ok_or_else(|| CoreError::InvalidInput("当前邮件没有可添加的外部发件人".into()))?;
         let key = normalize_address(&sender.email)?;
         let contact = save_in(&transaction, &sender.email, &key, &name)?;
@@ -152,52 +131,84 @@ pub fn save_message_sender(
     })
 }
 
-pub fn search(database: &Database, query: &ContactQuery) -> Result<ContactPage> {
-    let term = query.query.trim().to_lowercase();
+fn message_sender_in(db: &Connection, id: &str) -> Result<Option<MessageContact>> {
+    if !correspondence::incoming(db, id)? {
+        return Ok(None);
+    }
+    let (email, name): (String, String) = db.query_row(
+        "SELECT sender_address,sender_name FROM messages WHERE id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let key = normalize_address(&email)?;
+    if correspondence::is_local_address(db, &key)? {
+        return Ok(None);
+    }
+    Ok(Some(MessageContact {
+        email: email.trim().to_owned(),
+        display_name: observed_name(&name),
+        contact: find_saved(db, &key)?,
+    }))
+}
+
+pub(super) fn search_term(query: &str) -> Result<String> {
+    let term = query.trim().to_lowercase();
     if term.len() > 1000 {
         return Err(CoreError::InvalidInput("联系人搜索内容过长".into()));
     }
-    let offset = i64::try_from(query.offset)
-        .map_err(|_| CoreError::InvalidInput("联系人分页位置无效".into()))?;
-    let excluded: Vec<_> = query
+    Ok(term)
+}
+
+pub fn suggest(database: &Database, query: &SuggestionQuery) -> Result<Suggestions> {
+    let term = search_term(&query.query)?;
+    let excluded = query
         .exclude
         .iter()
         .filter_map(|value| normalize_address(value).ok())
-        .collect();
-    let excluded = serde_json::to_string(&excluded)
-        .map_err(|_| CoreError::Internal("联系人查询失败".into()))?;
+        .collect::<Vec<_>>();
+    let excluded = serde_json::json!(excluded).to_string();
     database.with_connection(|db| {
-        let total = db.query_row(
-            &format!("SELECT COUNT(*) FROM contacts WHERE {SEARCH}"),
-            params![term, query.limit.clamp(1, 100) as i64, offset, excluded],
-            |row| row.get(0),
-        )?;
-        let mut statement = db.prepare(&format!(
-            "{SELECT_CONTACT} WHERE {SEARCH}
-            ORDER BY CASE WHEN name_key='' THEN email_key ELSE name_key END,id
-            LIMIT ?2 OFFSET ?3"
-        ))?;
-        let contacts = statement
-            .query_map(
-                params![term, query.limit.clamp(1, 100) as i64, offset, excluded],
-                read_contact,
-            )?
+        let saved_limit = if query.include_mail {
+            SUGGESTION_LIMIT / 2
+        } else {
+            SUGGESTION_LIMIT
+        };
+        let saved = db
+            .prepare_cached(&format!(
+                "{SELECT_SAVED} WHERE {CONTACT_SEARCH} AND {EXCLUDE_SELECTED}
+             ORDER BY COALESCE(NULLIF(name_key,''),email_key),email_key LIMIT ?3"
+            ))?
+            .query_map(params![term, excluded, saved_limit], read_contact)?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(ContactPage { contacts, total })
+        let mail = if query.include_mail {
+            let sender_filter = if term.is_empty() {
+                ""
+            } else {
+                correspondence::SEARCH_MAIL_SENDERS
+            };
+            let recognized = correspondence::recognized_ctes(sender_filter);
+            db.prepare_cached(&format!(
+                "WITH {recognized}
+                 SELECT email_key, email, display_name, 'mail' FROM recognized
+                 WHERE {CONTACT_SEARCH} AND {EXCLUDE_SELECTED}
+                 ORDER BY COALESCE(NULLIF(name_key,''),email_key),email_key LIMIT ?3"
+            ))?
+            .query_map(params![term, excluded, SUGGESTION_LIMIT / 2], read_contact)?
+            .collect::<rusqlite::Result<_>>()?
+        } else {
+            Vec::new()
+        };
+        Ok(Suggestions { saved, mail })
     })
 }
 
 pub fn find(database: &Database, email: &str) -> Result<Option<Contact>> {
     let key = normalize_address(email)?;
-    database.with_connection(|db| find_key(db, &key))
+    database.with_connection(|db| resolve(db, &key))
 }
 
 pub fn get(database: &Database, id: &str) -> Result<Contact> {
-    database.with_connection(|db| {
-        db.query_row(&format!("{SELECT_CONTACT} WHERE id=?1"), [id], read_contact)
-            .optional()?
-            .ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))
-    })
+    find(database, id)?.ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))
 }
 
 pub fn save(database: &Database, email: &str, display_name: &str) -> Result<Contact> {
@@ -211,42 +222,63 @@ pub fn save(database: &Database, email: &str, display_name: &str) -> Result<Cont
     })
 }
 
-pub fn rename(database: &Database, id: &str, display_name: &str) -> Result<Contact> {
+pub fn save_recognized(database: &Database, id: &str, display_name: &str) -> Result<Contact> {
+    let key = normalize_address(id)?;
     let name = validate_name(display_name)?;
     database.with_connection(|db| {
         let transaction = db.transaction()?;
-        if transaction.execute(
-            "UPDATE contacts SET display_name=?2,name_key=?3,updated_at=unixepoch() WHERE id=?1",
-            params![id, name, name.to_lowercase()],
-        )? == 0
-        {
-            return Err(CoreError::NotFound("联系人已不存在".into()));
-        }
-        let contact =
-            transaction.query_row(&format!("{SELECT_CONTACT} WHERE id=?1"), [id], read_contact)?;
+        let recognized = require_recognized(&transaction, &key)?;
+        let contact = save_in(&transaction, &recognized.email, &key, &name)?;
         transaction.commit()?;
         Ok(contact)
     })
 }
 
-pub fn remove(database: &Database, id: &str) -> Result<()> {
+pub fn rename(database: &Database, id: &str, display_name: &str) -> Result<Contact> {
+    let name = validate_name(display_name)?;
+    let key = normalize_address(id)?;
     database.with_connection(|db| {
         let transaction = db.transaction()?;
-        let key: String = transaction
-            .query_row("SELECT email_key FROM contacts WHERE id=?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()?
-            .ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))?;
+        if transaction.execute(
+            "UPDATE contacts SET display_name=?2,name_key=?3,updated_at=unixepoch() WHERE email_key=?1",
+            params![key, name, name.to_lowercase()],
+        )? == 0
+        {
+            return Err(CoreError::NotFound("联系人已不存在".into()));
+        }
+        let contact = find_saved(&transaction, &key)?.ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))?;
+        transaction.commit()?;
+        Ok(contact)
+    })
+}
+
+pub fn cancel_save(database: &Database, id: &str) -> Result<()> {
+    let key = normalize_address(id)?;
+    database.with_connection(|db| {
+        if db.execute("DELETE FROM contacts WHERE email_key=?1", [&key])? == 0 {
+            return Err(CoreError::NotFound("已保存的联系人已不存在".into()));
+        }
+        Ok(())
+    })
+}
+
+pub fn hide(database: &Database, id: &str) -> Result<()> {
+    let key = normalize_address(id)?;
+    database.with_connection(|db| {
+        let transaction = db.transaction()?;
+        require_recognized(&transaction, &key)?;
         transaction.execute(
-            "INSERT INTO contact_removals(email_key) VALUES (?1)
-            ON CONFLICT(email_key) DO UPDATE SET removed_at=unixepoch()",
+            "INSERT INTO contact_removals(email_key) VALUES (?1)",
             [&key],
         )?;
-        transaction.execute("DELETE FROM contacts WHERE id=?1", [id])?;
         transaction.commit()?;
         Ok(())
     })
+}
+
+fn require_recognized(db: &Connection, key: &str) -> Result<Contact> {
+    find_recognized(db, key)?
+        .ok_or_else(|| CoreError::NotFound("从邮件识别的联系人已不存在".into()))
 }
 
 fn validate_name(value: &str) -> Result<String> {
@@ -262,33 +294,48 @@ fn validate_name(value: &str) -> Result<String> {
 fn read_contact(row: &Row<'_>) -> rusqlite::Result<Contact> {
     Ok(Contact {
         id: row.get(0)?,
-        email: row.get(1)?,
+        email: row.get::<_, String>(1)?.trim().to_owned(),
         display_name: row.get(2)?,
+        source: match row.get_ref(3)?.as_str()? {
+            "saved" => ContactSource::Saved,
+            _ => ContactSource::Mail,
+        },
     })
 }
 
-fn find_key(db: &Connection, key: &str) -> Result<Option<Contact>> {
+fn find_saved(db: &Connection, key: &str) -> Result<Option<Contact>> {
     Ok(db
         .query_row(
-            &format!("{SELECT_CONTACT} WHERE email_key=?1"),
+            &format!("{SELECT_SAVED} WHERE email_key=?1"),
             [key],
             read_contact,
         )
         .optional()?)
 }
 
+fn find_recognized(db: &Connection, key: &str) -> Result<Option<Contact>> {
+    let recognized = correspondence::recognized_ctes("AND d.sender_key=?1");
+    Ok(db
+        .prepare_cached(&format!(
+            "WITH {recognized} SELECT email_key,email,display_name,'mail' FROM recognized"
+        ))?
+        .query_row([key], read_contact)
+        .optional()?)
+}
+
+pub(super) fn resolve(db: &Connection, key: &str) -> Result<Option<Contact>> {
+    if let Some(saved) = find_saved(db, key)? {
+        return Ok(Some(saved));
+    }
+    find_recognized(db, key)
+}
+
 fn save_in(db: &Connection, email: &str, key: &str, name: &str) -> Result<Contact> {
     db.execute("DELETE FROM contact_removals WHERE email_key=?1", [key])?;
     db.execute(
-        "INSERT INTO contacts(id,email_key,email,display_name,name_key) VALUES (?1,?2,?3,?4,?5)
+        "INSERT INTO contacts(id,email_key,email,display_name,name_key) VALUES (?1,?1,?2,?3,?4)
         ON CONFLICT(email_key) DO NOTHING",
-        params![
-            Uuid::new_v4().to_string(),
-            key,
-            email,
-            name,
-            name.to_lowercase()
-        ],
+        params![key, email, name, name.to_lowercase()],
     )?;
-    find_key(db, key)?.ok_or_else(|| CoreError::Internal("联系人保存失败".into()))
+    find_saved(db, key)?.ok_or_else(|| CoreError::Internal("联系人保存失败".into()))
 }

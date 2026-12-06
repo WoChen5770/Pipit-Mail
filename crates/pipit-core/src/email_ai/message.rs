@@ -18,6 +18,12 @@ pub(super) struct EmailText {
 }
 
 pub(super) fn extract_email(raw: &[u8]) -> Result<EmailText> {
+    Ok(extract_email_with_date(raw)?.0)
+}
+
+pub(super) fn extract_email_with_date(
+    raw: &[u8],
+) -> Result<(EmailText, Option<mail_parser::DateTime>)> {
     let message = parse_message(raw)?;
     let subject = message.subject().unwrap_or_default().trim().to_owned();
     let body = extract_body(&message)
@@ -27,7 +33,7 @@ pub(super) fn extract_email(raw: &[u8]) -> Result<EmailText> {
             "邮件主题与正文超过 64 KiB，暂时无法处理此邮件".into(),
         ));
     }
-    Ok(EmailText { subject, body })
+    Ok((EmailText { subject, body }, message.date().copied()))
 }
 
 pub(super) fn translation_source(raw: &[u8]) -> Result<(String, String)> {
