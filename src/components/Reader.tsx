@@ -190,7 +190,6 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const stylesheet = active?.stylesheet ?? "";
   const allowRemote = active?.remote_images_allowed === true;
   const html = useMemo(() => content === undefined ? "" : documentHtml(content, stylesheet, uiStyle, lightCanvas, allowRemote), [content, stylesheet, uiStyle, lightCanvas, allowRemote]);
-  const frameReady = Boolean(html && frameBody?.id === id && frameBody.html === html);
   useLayoutEffect(() => {
     if (!frameBody || frameBody.id !== id || frameBody.html !== html) return;
     if (!frameBody.text.apply(shownTranslation?.body_edits ?? []) && translation) {
@@ -198,7 +197,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
     }
   }, [frameBody, html, id, shownTranslation, translation]);
   useEffect(() => { if (!html) setFrameBody(null); }, [html]);
-  const awaitingBody = Boolean(id && !frameReady && !error);
+  const awaitingBody = Boolean(id && !active && !error);
   useEffect(() => {
     if (!awaitingBody) { setSkeletonFor(null); return; }
     const timer = window.setTimeout(() => setSkeletonFor(id), 70);
@@ -313,7 +312,8 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
           <time className="reader-time" dateTime={timestamp.toISOString()}>{timestamp.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</time>
         </div>
         {groupNavigation}
-        {shownSummary && <EmailAiSummaryCard result={shownSummary} retry={() => void emailAi.run("summarize")} close={() => setClosedSummary(shownSummary.ticket)} />}
+        {shownSummary && <EmailAiSummaryCard key={shownSummary.ticket.generation} result={shownSummary}
+          retry={() => void emailAi.run("summarize")} close={() => setClosedSummary(shownSummary.ticket)} />}
       </header>}
       {error && !active ? <div className="empty-state" role="alert">
         <p>{error}</p>
@@ -333,7 +333,6 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
           {active && <iframe
             key={id}
             className="mail-frame"
-            data-ready={frameReady ? "true" : "false"}
             onLoad={(event) => {
               const body = event.currentTarget.contentDocument?.querySelector("article.mail-content > div[data-mail-body]");
               setFrameBody(body ? { id, html, text: new MailBodyText(body) } : null);

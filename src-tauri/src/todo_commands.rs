@@ -2,7 +2,7 @@ use crate::AppState;
 use pipit_core::{
     error::IpcError,
     events::{CoreEvent, EVENT_NAME},
-    todos::{self, Todo, TodoFields, TodoSelection, TodoSource},
+    todos::{self, Todo, TodoFields, TodoSource},
 };
 use std::{
     sync::{atomic::AtomicBool, Arc, Mutex as SyncMutex},
@@ -43,16 +43,21 @@ pub fn list_todos(state: State<'_, AppState>) -> Result<Vec<Todo>, IpcError> {
 }
 
 #[tauri::command]
-pub async fn save_email_todos(
+pub fn count_pending_todos(state: State<'_, AppState>) -> Result<i64, IpcError> {
+    Ok(todos::count_pending(&state.database)?)
+}
+
+#[tauri::command]
+pub async fn save_email_todo(
     app: AppHandle,
     state: State<'_, AppState>,
     message_id: String,
-    selection: Vec<TodoSelection>,
-) -> Result<(), IpcError> {
+    fields: TodoFields,
+) -> Result<String, IpcError> {
     let _submission = state.todos.submission.lock().await;
-    todos::save_batch(&state.database, &message_id, &selection, now())?;
+    let id = todos::save_for_message(&state.database, &message_id, &fields, now())?;
     state.todos.changed(&app);
-    Ok(())
+    Ok(id)
 }
 
 #[tauri::command]

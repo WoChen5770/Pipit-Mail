@@ -64,12 +64,14 @@ function ResizeHandle({ pane, width, min, max, onResize, onSave }: {
 }
 
 function useMailEvents() {
+  const [pendingTodoCount, setPendingTodoCount] = useState<number | null>(null);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
     let release: (() => void) | undefined;
     let timer: number | undefined;
     let version = 0;
+    let todoCountVersion = 0;
     const refresh = () => {
       const requested = ++version;
       window.clearTimeout(timer);
@@ -92,6 +94,12 @@ function useMailEvents() {
         });
       }, 100);
     };
+    const refreshTodoCount = () => {
+      const requested = ++todoCountVersion;
+      void command("count_pending_todos").then((count) => {
+        if (!disposed && requested === todoCountVersion) setPendingTodoCount(count);
+      }, () => {});
+    };
     const activateTodo = () => {
       void command("take_todo_activation").then((id) => {
         if (id && !disposed) useWorkspace.getState().openTodo(id);
@@ -106,9 +114,13 @@ function useMailEvents() {
       if (event.type === "sync_status") store.setSyncStatus(event);
       if (event.type === "open_message") store.openMessage(event.message_id);
       if (event.type === "open_todo") activateTodo();
+      if (event.type === "todos_changed") refreshTodoCount();
     }).then((unlisten) => {
-      if (disposed) unlisten();
-      else { release = unlisten; refresh(); activateTodo(); }
+      if (disposed) { unlisten(); return; }
+      release = unlisten;
+      refresh();
+      refreshTodoCount();
+      activateTodo();
     }).catch((error: Error) => { if (!disposed) useAppStore.getState().setError(error.message); });
     return () => {
       disposed = true;
@@ -116,11 +128,12 @@ function useMailEvents() {
       window.clearTimeout(timer);
     };
   }, []);
+  return pendingTodoCount;
 }
 
 export function App() {
   useAppLifecycle();
-  useMailEvents();
+  const pendingTodoCount = useMailEvents();
   const { error, setError, preferences, updatePreferences, accounts, setAccountForm } = useAppStore();
   const { view, draftScope, selectedMessageId, selection, clearSelection, setView, todoSource, returnToTodo } = useWorkspace();
   const [composeRequest, setComposeRequest] = useState<ComposeRequest | null>(null);
@@ -205,7 +218,7 @@ export function App() {
     return () => window.removeEventListener("keydown", keyboard);
   }, [selection, selectedMessageId, clearSelection, accounts, setAccountForm, view]);
   const workspace = <div className="workspace" data-macos-titlebar={native && navigator.platform.startsWith("Mac") ? "" : undefined}>
-    <Sidebar width={sidebarWidth} onCompose={() => compose()} />
+    <Sidebar width={sidebarWidth} pendingTodoCount={pendingTodoCount} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
     <div className="workspace-content" data-crossfade-surface="workspace">
       {view === "todos" ? <>

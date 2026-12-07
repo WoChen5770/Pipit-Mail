@@ -8,7 +8,7 @@ export type View = MailView | "outbox" | "attachments" | "contacts" | "correspon
 export const labels: Record<View, string> = {
   inbox: "收件箱", starred: "星标邮件", drafts: "草稿", sent: "已发送",
   outbox: "发件箱", attachments: "附件中心", contacts: "联系人", folder: "文件夹",
-  correspondence: "联系人往来", todos: "待办",
+  correspondence: "联系人往来", todos: "待办事项",
 };
 
 const folderRoles: Record<string, string> = {

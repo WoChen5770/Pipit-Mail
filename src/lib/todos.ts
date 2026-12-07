@@ -1,13 +1,14 @@
+import type { EmailSummary } from "./types";
+
 export type ReminderMode = "off" | "relative" | "custom";
 export type ReminderStatus = "processed" | "missed" | "denied" | "failed";
 
-type Deadline = { deadline_date: string | null; deadline_at: number | null };
-export type Todo = Deadline & {
+type Deadline = Pick<EmailSummary, "deadline_date" | "deadline_at">;
+export type Todo = EmailSummary & {
   id: string;
   message_id: string;
   source_subject: string;
   action_excerpt: string;
-  title: string;
   reminder_mode: ReminderMode;
   reminder_at: number | null;
   reminder_status: ReminderStatus | null;
@@ -15,25 +16,16 @@ export type Todo = Deadline & {
   completed_at: number | null;
 };
 
-export type TodoSuggestion = Deadline & {
-  title: string;
-  action_excerpt: string;
-  deadline_excerpt: string | null;
-  deadline_unresolved: boolean;
-  already_added: boolean;
-};
-
-export type TodoFields = Deadline & {
-  title: string;
+export type TodoFields = EmailSummary & {
   reminder_mode: ReminderMode;
   custom_reminder_at: number | null;
   rearm_reminder: boolean;
 };
-export type TodoSelection = TodoFields & { action_excerpt: string };
 export type TodoSource = { message_id: string; folder_id: string };
 
 export type TodoDraft = {
   title: string;
+  details: string;
   date: string;
   time: string;
   reminder: ReminderMode;
@@ -43,6 +35,7 @@ export type TodoDraft = {
 };
 
 export type TodoScope = "pending" | "completed";
+export const DEFAULT_DEADLINE_TIME = "18:00";
 const SIX_HOURS = 6 * 60 * 60;
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -70,14 +63,17 @@ function inputTime(date: string, time: string, previous?: number | null) {
   return Number.isFinite(value) && localDate(value) === date && localTime(value) === time ? value : null;
 }
 
-export function draftFrom(item: Todo | TodoSuggestion, now: number): TodoDraft {
+export function draftFrom(item: EmailSummary | Todo, now = nowSeconds()): TodoDraft {
   const exact = item.deadline_at;
-  const reminder = "reminder_mode" in item ? item.reminder_mode : exact != null && exact > now ? "relative" : "off";
-  const custom = "reminder_at" in item && reminder === "custom" ? item.reminder_at : null;
+  const date = exact == null ? item.deadline_date ?? "" : localDate(exact);
+  const previous = "reminder_mode" in item ? item : null;
+  const reminder = previous?.reminder_mode ?? (exact != null && exact > now ? "relative" : "off");
+  const custom = reminder === "custom" ? previous?.reminder_at : null;
   return {
     title: item.title,
-    date: exact == null ? item.deadline_date ?? "" : localDate(exact),
-    time: exact == null ? "" : localTime(exact),
+    details: item.details ?? "",
+    date,
+    time: exact == null ? (date ? DEFAULT_DEADLINE_TIME : "") : localTime(exact),
     reminder,
     reminderDate: custom == null ? "" : localDate(custom),
     reminderTime: custom == null ? "" : localTime(custom),
@@ -85,25 +81,27 @@ export function draftFrom(item: Todo | TodoSuggestion, now: number): TodoDraft {
   };
 }
 
-export function getTodoFields(draft: TodoDraft, original: Todo | TodoSuggestion, now: number) {
+export function getTodoFields(draft: TodoDraft, original: EmailSummary | Todo, now: number) {
+  const previous = "reminder_mode" in original ? original : null;
   const title = draft.title.trim();
-  const exact = draft.time ? inputTime(draft.date, draft.time, original.deadline_at) : null;
-  const old = "reminder_mode" in original ? original : null;
-  const custom = draft.reminder === "custom" ? inputTime(draft.reminderDate, draft.reminderTime, old?.reminder_at) : null;
-  const unchanged = !draft.rearm && draft.reminder === old?.reminder_mode && (
-    draft.reminder === "off" || (draft.reminder === "relative" ? exact === old.deadline_at : custom === old.reminder_at)
+  const time = draft.time || (draft.date ? DEFAULT_DEADLINE_TIME : "");
+  const exact = time ? inputTime(draft.date, time, original.deadline_at) : null;
+  const custom = draft.reminder === "custom" ? inputTime(draft.reminderDate, draft.reminderTime, previous?.reminder_at) : null;
+  const unchanged = previous != null && !draft.rearm && draft.reminder === previous.reminder_mode && (
+    draft.reminder === "off" || (draft.reminder === "relative" ? exact === previous.deadline_at : custom === previous.reminder_at)
   );
   let error = "";
   if (!title || Array.from(title).length > 500) error = "标题须为 1–500 个字符";
   else if (draft.date && !validDate(draft.date)) error = "请选择有效的截止日期";
-  else if (draft.time && exact == null) error = "请选择有效的截止日期和时刻";
+  else if (time && exact == null) error = "请选择有效的截止日期和时刻";
   else if (draft.reminder === "relative" && exact == null) error = "提前 6 小时提醒需要具体截止时间";
   else if (draft.reminder === "custom" && !unchanged && (custom == null || custom <= now)) error = "自定义提醒须选择未来的日期和时刻";
   const relativeAt = draft.reminder === "relative" && exact != null && exact > now ? Math.max(now, exact - SIX_HOURS) : null;
-  const effective = unchanged ? old.reminder_at : draft.reminder === "custom" ? custom : relativeAt;
+  const effective = unchanged ? previous.reminder_at : draft.reminder === "custom" ? custom : relativeAt;
   const fields: TodoFields = {
     title,
-    deadline_date: !draft.time && draft.date ? draft.date : null,
+    details: draft.details.trim() || null,
+    deadline_date: null,
     deadline_at: exact,
     reminder_mode: draft.reminder === "relative" && !unchanged && relativeAt == null ? "off" : draft.reminder,
     custom_reminder_at: custom,

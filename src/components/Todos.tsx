@@ -1,13 +1,14 @@
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { ArrowLeft, ArrowUpRight, Ellipsis, ListTodo, Search, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { summaryTextNodes } from "../lib/email-ai-summary";
 import { command, native, onCoreEvent } from "../lib/ipc";
 import {
-  displayDeadline, displayMoment, draftFrom, getTodoFields, nowSeconds, reminderStatus, todoGroups, todoOverdue,
+  displayDeadline, displayMoment, reminderStatus, todoGroups, todoOverdue,
   type Todo, type TodoScope, type TodoSource,
 } from "../lib/todos";
 import { useWorkspace } from "../store";
-import { TodoFields, useTodoClock } from "./TodoFields";
+import { TodoFormDialog, useTodoClock } from "./TodoFields";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 
@@ -171,7 +172,7 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
 
   return <div ref={pane} className="todo-workspace" data-wide={wide} hidden={Boolean(source)}>
     <section className="todo-list-pane" aria-label="待办列表" hidden={compactDetail}>
-      <header className="pane-header" data-tauri-drag-region><h1>待办</h1></header>
+      <header className="pane-header" data-tauri-drag-region><h1>待办事项</h1></header>
       <div className="list-controls todo-list-controls">
         <div className="list-filters" role="group" aria-label="待办状态">
           <button type="button" aria-pressed={scope === "pending"} onClick={() => changeScope("pending")}>待处理</button>
@@ -303,17 +304,18 @@ function TodoDetail({ todo, now, busy, titleRef, sourceButton, editButton, onTog
       <h2 tabIndex={-1} ref={titleRef}>{todo.title}</h2>
     </header>
     <dl className="todo-detail-fields">
+      <dt>详情</dt><dd className="todo-details-text">{todo.details ? summaryTextNodes(todo.details) : "无详情"}</dd>
       <dt>截止时间</dt><dd>{displayDeadline(todo)}</dd>
-      <dt>提醒</dt><dd>{todo.reminder_at == null ? "关闭" : `${todo.reminder_mode === "relative" ? "提前 6 小时" : "自定义"} · ${displayMoment(todo.reminder_at)}`}
+      <dt>提醒时间</dt><dd>{todo.reminder_at == null ? "关闭" : `${todo.reminder_mode === "relative" ? "提前 6 小时" : "自定义"} · ${displayMoment(todo.reminder_at)}`}
         {status && <p className={todo.reminder_status === "denied" ? "todo-overdue" : "todo-muted"}>{status}</p>}
         {completed && todo.reminder_at != null && !status && <p className="todo-muted">完成期间暂停提醒</p>}
       </dd>
       <dt>来源邮件</dt><dd>
         <p>{todo.source_subject || "无主题"}</p>
-        <blockquote>{todo.action_excerpt}</blockquote>
+        {todo.action_excerpt && <blockquote>{todo.action_excerpt}</blockquote>}
         {source === null ? <p className="todo-muted">原邮件已不可用</p> : <Button ref={sourceButton} variant="outline" size="sm"
           disabled={(source === undefined && !errorSource) || opening} onClick={() => void openSource()}>
-          <ArrowUpRight />打开原邮件
+          <ArrowUpRight />打开邮件
         </Button>}
         {errorSource && <p className="todo-overdue" role="alert">{errorSource}</p>}
       </dd>
@@ -333,35 +335,9 @@ function TodoDetail({ todo, now, busy, titleRef, sourceButton, editButton, onTog
 }
 
 function EditTodo({ todo, close, saved, restoreFocus }: { todo: Todo; close: () => void; saved: () => void; restoreFocus: () => void }) {
-  const now = useTodoClock();
-  const [draft, setDraft] = useState(() => draftFrom(todo, now));
-  const [attempted, setAttempted] = useState(false);
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  async function save() {
-    if (saving) return;
-    setAttempted(true);
-    setError("");
-    const { fields, error } = getTodoFields(draft, todo, nowSeconds());
-    if (error) return;
-    setSaving(true);
-    try {
+  return <TodoFormDialog original={todo} title="编辑待办" confirmLabel="保存" close={close} restoreFocus={restoreFocus}
+    save={async (fields) => {
       await command("edit_todo", { id: todo.id, fields });
       saved();
-    } catch (reason) {
-      setError((reason as Error).message);
-      setSaving(false);
-    }
-  }
-  return <Dialog open onOpenChange={(open) => { if (!open && !saving) close(); }}
-    onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(); }} title="编辑待办">
-    <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <fieldset disabled={saving}><TodoFields draft={draft} original={todo} now={now} change={setDraft} showError={attempted} /></fieldset>
-      {error && <p className="todo-overdue" role="alert">{error}</p>}
-      <div className="todo-dialog-actions">
-        <Button type="button" variant="outline" onClick={close} disabled={saving}>取消</Button>
-        <Button type="submit" disabled={saving}>{saving ? "正在保存…" : "保存"}</Button>
-      </div>
-    </form>
-  </Dialog>;
+    }} />;
 }

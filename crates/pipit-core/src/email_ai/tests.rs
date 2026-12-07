@@ -298,7 +298,7 @@ fn configurations_and_selections_survive_restart_and_never_expose_keys() {
 fn action_version(settings: &EmailAiSettings, action: EmailAiAction) -> &str {
     match action {
         EmailAiAction::Translate => &settings.translation_version,
-        EmailAiAction::Summarize | EmailAiAction::SuggestTodos => &settings.summarization_version,
+        EmailAiAction::Summarize => &settings.summarization_version,
     }
 }
 
@@ -974,7 +974,7 @@ fn invalid_fields_and_secret_debug_are_sanitized() {
 #[test]
 fn email_input_prefers_plain_text_and_excludes_attachments_and_address_headers() {
     let raw = b"Subject: Original subject\r\nFrom: private-sender@example.test\r\nTo: private-recipient@example.test\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=secret.txt\r\n\r\nattachment-private-content\r\n--outer\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n--inner\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nOriginal body\r\n--inner\r\nContent-Type: text/html\r\n\r\n<p>Alternative HTML</p>\r\n--inner--\r\n--outer\r\nContent-Type: text/plain\r\nContent-ID: <resource>\r\nContent-Disposition: inline; filename=resource.txt\r\n\r\ninline-private-content\r\n--outer--\r\n";
-    let email = message::extract_email(raw).unwrap();
+    let (email, _) = message::extract_email(raw).unwrap();
     assert_eq!(email.subject, "Original subject");
     assert_eq!(email.body, "Original body");
     let payload = serde_json::to_string(&email).unwrap();
@@ -991,9 +991,9 @@ fn email_input_prefers_plain_text_and_excludes_attachments_and_address_headers()
 }
 
 #[test]
-fn html_only_input_is_cleaned_locally_and_blank_or_large_body_is_rejected() {
+fn html_only_input_is_cleaned_locally_and_blank_body_is_rejected() {
     let raw = b"Subject: HTML\r\nContent-Type: text/html; charset=utf-8\r\nContent-ID: <body>\r\n\r\n<p>First paragraph</p><script>private-script</script><style>private-style</style><p>Second paragraph<img src='https://tracker.example/private-image'></p>";
-    let email = message::extract_email(raw).unwrap();
+    let (email, _) = message::extract_email(raw).unwrap();
     assert!(email.body.contains("First paragraph") && email.body.contains("Second paragraph"));
     for excluded in [
         "<p>",
@@ -1006,18 +1006,26 @@ fn html_only_input_is_cleaned_locally_and_blank_or_large_body_is_rejected() {
     }
     assert!(message::extract_email(b"Subject: Empty\r\n\r\n \r\n\t").is_err());
     assert!(message::extract_email(b"Subject: Attachment\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=file.txt\r\n\r\nOnly attachment").is_err());
+}
+
+#[test]
+fn summary_uses_all_text_at_the_limit_and_shortens_longer_unicode_text() {
     let allowed = format!(
         "Subject: A\r\nContent-Type: text/plain\r\n\r\n{}",
         "x".repeat(message::MAX_INPUT_BYTES - 1)
     );
-    assert!(message::extract_email(allowed.as_bytes()).is_ok());
-    let too_large = format!("{allowed}x");
-    assert!(message::extract_email(too_large.as_bytes()).is_err());
+    let (email, _) = message::extract_email(allowed.as_bytes()).unwrap();
+    assert!(summary::excerpt_for_model(&email).unwrap().is_none());
+
     let utf8 = format!(
         "Subject: A\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}",
         "中".repeat(message::MAX_INPUT_BYTES / 3 + 1)
     );
-    assert!(message::extract_email(utf8.as_bytes()).is_err());
+    let (email, _) = message::extract_email(utf8.as_bytes()).unwrap();
+    let excerpt = summary::excerpt_for_model(&email).unwrap().unwrap();
+    assert!(excerpt.body.len() + excerpt.subject.len() <= message::MAX_INPUT_BYTES);
+    assert!(excerpt.body.starts_with('中') && excerpt.body.ends_with('中'));
+    assert!(!excerpt.body.contains('\u{fffd}'));
 }
 
 #[test]
@@ -1033,7 +1041,7 @@ fn related_resources_and_nested_attachments_are_not_selected_as_the_body() {
         "--related--\r\n--outer--\r\n",
     );
     assert_eq!(
-        message::extract_email(raw.as_bytes()).unwrap().body,
+        message::extract_email(raw.as_bytes()).unwrap().0.body,
         "Actual message"
     );
 }
@@ -1049,6 +1057,7 @@ use tokio::{
 };
 
 struct CapturedRequest {
+    method: String,
     path: String,
     headers: String,
     body: serde_json::Value,
@@ -1083,7 +1092,7 @@ async fn read_mock_request(socket: &mut TcpStream) -> CapturedRequest {
                         .strip_prefix("content-length:")
                         .map(|value| value.trim().parse::<usize>().unwrap())
                 })
-                .unwrap();
+                .unwrap_or_default();
             break (index + 4, length);
         }
     };
@@ -1095,20 +1104,17 @@ async fn read_mock_request(socket: &mut TcpStream) -> CapturedRequest {
     }
     let headers = String::from_utf8(bytes[..header_end].to_vec()).unwrap();
     let raw = &bytes[header_end..header_end + length];
-    let body = if headers.contains("application/x-www-form-urlencoded") {
+    let body = if raw.is_empty() {
+        serde_json::Value::Null
+    } else if headers.contains("application/x-www-form-urlencoded") {
         serde_json::to_value(url::form_urlencoded::parse(raw).collect::<Vec<_>>()).unwrap()
     } else {
         serde_json::from_slice(raw).unwrap()
     };
+    let mut request_line = headers.lines().next().unwrap().split_whitespace();
     CapturedRequest {
-        path: headers
-            .lines()
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .to_owned(),
+        method: request_line.next().unwrap().to_owned(),
+        path: request_line.next().unwrap().to_owned(),
         headers,
         body,
     }
@@ -1144,6 +1150,94 @@ async fn mock_service(
         let _ = socket.write_all(response.as_bytes()).await;
     });
     (format!("http://{address}/custom/v1"), receiver, server)
+}
+
+#[tokio::test]
+async fn lists_models_at_the_provider_prefix_with_the_effective_credential() {
+    let (_temp, _, ai) = fixture();
+    let response = serde_json::json!({
+        "data": [
+            { "id": "zeta", "object": "model" },
+            { "id": "alpha" },
+            { "id": "alpha" },
+            { "id": " " },
+            { "id": "x".repeat(257) }
+        ]
+    });
+    let (endpoint, mut request, server) =
+        mock_service("200 OK", response.to_string(), "", ready(()), true).await;
+    let saved = ai
+        .save_provider(draft(
+            None,
+            &format!("{endpoint}/chat/completions/"),
+            key("saved-list-key"),
+        ))
+        .unwrap();
+    let id = Some(saved.providers[0].id.as_str());
+    assert!(matches!(
+        ai.list_models(id, &format!("{endpoint}/other"), &CredentialUpdate::Keep)
+            .await,
+        Err(CoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        request.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    assert_eq!(
+        ai.list_models(id, &endpoint, &CredentialUpdate::Keep)
+            .await
+            .unwrap(),
+        ["alpha", "zeta"]
+    );
+    let request = request.await.unwrap();
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.path, "/custom/v1/models");
+    assert_eq!(
+        request.header("authorization"),
+        Some("Bearer saved-list-key")
+    );
+    assert!(request.body.is_null());
+    server.await.unwrap();
+
+    for (credential, header) in [
+        (key("unsaved-list-key"), Some("Bearer unsaved-list-key")),
+        (CredentialUpdate::Remove, None),
+    ] {
+        let (endpoint, request, server) =
+            mock_service("200 OK", r#"{"data":[]}"#.into(), "", ready(()), true).await;
+        assert!(ai
+            .list_models(None, &endpoint, &credential)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(request.await.unwrap().header("authorization"), header);
+        server.await.unwrap();
+    }
+    assert_eq!(
+        serde_json::to_value(ai.settings().unwrap()).unwrap(),
+        serde_json::to_value(saved).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn model_list_errors_do_not_expose_provider_response_bodies() {
+    let (_temp, _, ai) = fixture();
+    for (status, code) in [
+        ("404 Not Found", "invalid_input"),
+        ("401 Unauthorized", "authentication"),
+        ("200 OK", "network"),
+    ] {
+        let (endpoint, _, server) =
+            mock_service(status, "private-provider-error".into(), "", ready(()), true).await;
+        let error: IpcError = ai
+            .list_models(None, &endpoint, &CredentialUpdate::Remove)
+            .await
+            .unwrap_err()
+            .into();
+        assert_eq!(error.code, code);
+        assert!(!error.message.contains("private-provider-error"));
+        server.await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1744,6 +1838,179 @@ fn cached_mail(raw: &[u8]) -> (tempfile::TempDir, Arc<crate::sync::MailSync>, St
 }
 
 #[tokio::test]
+async fn summarizes_a_long_forward_with_one_bounded_request_and_keeps_the_deadline() {
+    let (_temp, _, ai) = fixture();
+    let background = "此前的沟通记录。\r\n".repeat(2300);
+    let raw = format!(
+        "Subject: Fwd: Contract\r\nDate: Fri, 4 Dec 2026 22:00:00 +0800\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n\
+         请按下面的要求回传签字版 PDF。\r\n\
+         ---------- Forwarded message ---------\r\n\
+         {background}请回传合同，提交截止时间为12月15日17：30北京时间前。\r\n\
+         {background}-----Original Message-----\r\n\
+         最初的材料清单。\r\n截止日期：2026-11-01"
+    );
+    let (_mail_temp, mail, id) = cached_mail(raw.as_bytes());
+    let reply = r#"{"title":"回传签字合同","details":"回传签字版 PDF","deadline_excerpt":"12月15日17：30北京时间前"}"#;
+    let (endpoint, request, server) =
+        mock_service("200 OK", completion(reply), "", ready(()), true).await;
+    ai.save_provider(draft(None, &endpoint, CredentialUpdate::Remove))
+        .unwrap();
+    let settings = ai.select_features(selection(false, true)).unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        ai.generate(
+            &mail,
+            &id,
+            EmailAiAction::Summarize,
+            &settings.summarization_version,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let request = request.await.unwrap();
+    server.await.unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_str(request.body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    let subject = payload["subject"].as_str().unwrap();
+    let body = payload["body"].as_str().unwrap();
+    assert_eq!(subject, "Fwd: Contract");
+    assert!(subject.len() + body.len() <= message::MAX_INPUT_BYTES);
+    assert!(body.starts_with("请按下面的要求回传签字版 PDF。"));
+    assert!(body.contains("提交截止时间为12月15日17：30北京时间前。"));
+    assert!(body.contains("最初的材料清单。"));
+
+    let EmailAiOutput::Summary(summary) = result.output else {
+        panic!("expected a structured summary");
+    };
+    assert!(summary.source_excerpted);
+    assert_eq!(summary.title, "回传签字合同");
+    assert_eq!(summary.details.as_deref(), Some("回传签字版 PDF"));
+    let deadline = chrono::DateTime::parse_from_rfc3339("2026-12-15T17:30:00+08:00")
+        .unwrap()
+        .timestamp();
+    assert_eq!(summary.deadline_at, Some(deadline));
+}
+
+#[tokio::test]
+async fn generating_and_refreshing_summary_each_send_one_model_request_and_save_locally() {
+    use crate::todos::{self, ReminderMode, TodoFields};
+
+    let (_temp, _, ai) = fixture();
+    let raw = concat!(
+        "Subject: Contract follow-up\r\n",
+        "Date: Fri, 20 Nov 2026 16:16:00 +0800\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+        "截至11月20日16：00，累计已收到部分材料。\n",
+        "请回传签字版 PDF，提交截止时间为11月25日17： 30北京时间前。",
+    );
+    let (_mail_temp, mail, id) = cached_mail(raw.as_bytes());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/custom/v1", listener.local_addr().unwrap());
+    let (captured, mut requests) = mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let mut responses = [
+            r#"{"title":"Return the signed contract","details":"Send the PDF"}"#,
+            r#"{"title":"Return the signed contract","details":"Send the PDF","deadline_excerpt":"11月20日16：00"}"#,
+            r#"{"title":"Return the contract as a PDF","details":null,"deadline_excerpt":null}"#,
+        ]
+        .into_iter();
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            captured.send(read_mock_request(&mut socket).await).unwrap();
+            let body = completion(responses.next().expect("unexpected model request"));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    ai.save_provider(draft(None, &endpoint, CredentialUpdate::Remove))
+        .unwrap();
+    let settings = ai.select_features(selection(false, true)).unwrap();
+    let generate = || {
+        ai.generate(
+            &mail,
+            &id,
+            EmailAiAction::Summarize,
+            &settings.summarization_version,
+        )
+    };
+
+    let error: IpcError = tokio::time::timeout(Duration::from_secs(5), generate())
+        .await
+        .unwrap()
+        .unwrap_err()
+        .into();
+    assert_eq!(error.message, "模型返回的总结格式有误，请重试");
+    assert!(todos::list(&mail.database).unwrap().is_empty());
+    requests.try_recv().unwrap();
+    assert!(matches!(
+        requests.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+
+    let deadline = chrono::DateTime::parse_from_rfc3339("2026-11-25T17:30:00+08:00")
+        .unwrap()
+        .timestamp();
+    let mut saved_id = None;
+    for (title, details) in [
+        ("Return the signed contract", Some("Send the PDF")),
+        ("Return the contract as a PDF", None),
+    ] {
+        let result = tokio::time::timeout(Duration::from_secs(5), generate())
+            .await
+            .unwrap()
+            .unwrap();
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.path, "/custom/v1/chat/completions");
+        let prompt = request.body["messages"][0]["content"].as_str().unwrap();
+        for field in ["title", "details", "deadline_excerpt"] {
+            assert!(prompt.contains(field), "{field}");
+        }
+        let EmailAiOutput::Summary(summary) = result.output else {
+            panic!("expected a structured summary");
+        };
+        assert_eq!(summary.title, title);
+        assert_eq!(summary.details.as_deref(), details);
+        assert_eq!(summary.deadline_date, None);
+        assert_eq!(summary.deadline_at, Some(deadline));
+        assert!(!summary.source_excerpted);
+        let fields = TodoFields {
+            title: summary.title,
+            details: summary.details,
+            deadline_date: summary.deadline_date,
+            deadline_at: summary.deadline_at,
+            reminder_mode: ReminderMode::Custom,
+            custom_reminder_at: Some(deadline - 1800),
+            rearm_reminder: false,
+        };
+        let saved = todos::save_for_message(&mail.database, &id, &fields, deadline - 3600).unwrap();
+        let items = todos::list(&mail.database).unwrap();
+        let [item] = items.as_slice() else {
+            panic!("expected one todo for the source email");
+        };
+        assert_eq!(item.id, saved);
+        assert_eq!(item.title, "Return the signed contract");
+        assert_eq!(item.details.as_deref(), Some("Send the PDF"));
+        assert_eq!(item.deadline_at, Some(deadline));
+        assert_eq!(item.reminder_mode, "custom");
+        assert_eq!(item.reminder_at, Some(deadline - 1800));
+        if let Some(previous) = saved_id.replace(saved) {
+            assert_eq!(item.id, previous);
+        }
+        assert!(matches!(
+            requests.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn email_actions_send_only_original_mail_to_the_selected_model() {
     let (_temp, _, ai) = fixture();
     let (_mail_temp, mail, id) = cached_mail(b"Subject: Original subject\r\nFrom: excluded@example.test\r\nTo: excluded-recipient@example.test\r\nContent-Type: text/plain\r\n\r\nSelected body");
@@ -1756,8 +2023,19 @@ async fn email_actions_send_only_original_mail_to_the_selected_model() {
     )
     .await;
     let summary_text = "**Action**: reply Friday. <em>Literal model output</em>";
-    let (summary_endpoint, mut summary_request, summary_server) =
-        mock_service("200 OK", completion(summary_text), "", ready(()), true).await;
+    let summary_response = serde_json::json!({
+        "title": "Reply Friday",
+        "details": summary_text,
+        "deadline_excerpt": null,
+    });
+    let (summary_endpoint, mut summary_request, summary_server) = mock_service(
+        "200 OK",
+        completion(&summary_response.to_string()),
+        "",
+        ready(()),
+        true,
+    )
+    .await;
     let mut translate = draft(None, &translate_endpoint, CredentialUpdate::Remove);
     translate.name = "First service".into();
     translate.models = vec![member("inactive", false), member("first-model", true)];
@@ -1851,8 +2129,14 @@ async fn email_actions_send_only_original_mail_to_the_selected_model() {
     assert_eq!(public["provider_id"], summary_id);
     assert_eq!(public["provider_name"], "Second service");
     assert_eq!(public["action"], "summarize");
+    assert_eq!(public["title"], "Reply Friday");
+    assert_eq!(public["details"], summary_text);
+    assert!(public["deadline_at"].is_null());
+    assert!(public["deadline_date"].is_null());
     assert!(!public.to_string().contains("summary-test-key"));
-    assert!(matches!(summarized.output, EmailAiOutput::Summary { text } if text == summary_text));
+    assert!(
+        matches!(summarized.output, EmailAiOutput::Summary(summary) if summary.details.as_deref() == Some(summary_text))
+    );
     for (request, expected_model, authorization, expected_input) in [
         (
             translate_request.await.unwrap(),
@@ -1944,13 +2228,14 @@ async fn a_failed_mail_action_contacts_only_the_selected_provider() {
 #[tokio::test]
 async fn switching_providers_rejects_in_flight_results_and_allows_a_fresh_request() {
     let (_mail_temp, mail, id) = cached_mail(b"Subject: Subject\r\n\r\nBody");
-    for action in [EmailAiAction::Translate, EmailAiAction::Summarize, EmailAiAction::SuggestTodos] {
+    for action in [EmailAiAction::Translate, EmailAiAction::Summarize] {
         let (_temp, _, ai) = fixture();
         let ai = Arc::new(ai);
         let response = match action {
             EmailAiAction::Translate => completion(r#"["Translated subject", "Translated body"]"#),
-            EmailAiAction::Summarize => completion("Summary"),
-            EmailAiAction::SuggestTodos => completion("[]"),
+            EmailAiAction::Summarize => {
+                completion(r#"{"title":"Summary","details":null,"deadline_excerpt":null}"#)
+            }
         };
         let (release, gate) = oneshot::channel();
         let (old_url, captured, old_server) = mock_service(
@@ -1998,7 +2283,7 @@ async fn switching_providers_rejects_in_flight_results_and_allows_a_fresh_reques
         // Keep the model string identical across providers so the ticket must track its destination.
         let switched = match action {
             EmailAiAction::Translate => ai.select_model(Some((&new_id, SAMPLE_MODEL))).unwrap(),
-            EmailAiAction::Summarize | EmailAiAction::SuggestTodos => ai
+            EmailAiAction::Summarize => ai
                 .save_provider(draft(
                     Some(new_id.clone()),
                     &new_url,

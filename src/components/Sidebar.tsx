@@ -10,8 +10,8 @@ import { FolderContextMenu, FolderEditor, type FolderEdit } from "./FolderAction
 import { Button } from "./ui/button";
 
 const views: { id: Exclude<View, "correspondence">; icon: LucideIcon }[] = [
-  { id: "inbox", icon: Inbox }, { id: "starred", icon: Star }, { id: "drafts", icon: FileText },
-  { id: "sent", icon: Send }, { id: "outbox", icon: UploadCloud }, { id: "contacts", icon: UsersRound },
+  { id: "inbox", icon: Inbox }, { id: "starred", icon: Star }, { id: "sent", icon: Send },
+  { id: "drafts", icon: FileText }, { id: "outbox", icon: UploadCloud }, { id: "contacts", icon: UsersRound },
   { id: "todos", icon: ListTodo }, { id: "attachments", icon: Paperclip },
 ];
 
@@ -140,7 +140,9 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
   </section>;
 }
 
-export function Sidebar({ width, onCompose }: { width: number; onCompose: () => void }) {
+export function Sidebar({ width, pendingTodoCount, onCompose }: {
+  width: number; pendingTodoCount: number | null; onCompose: () => void;
+}) {
   const { accounts, preferences, setAccountForm, setSettingsOpen, setError } = useAppStore();
   const { view, setView, folders, syncStatus, revision, draftScope, draftMailboxes, setDraftMailboxes } = useWorkspace();
   const syncStatusId = useId();
@@ -217,6 +219,7 @@ export function Sidebar({ width, onCompose }: { width: number; onCompose: () => 
             {id === "inbox" && <SidebarCount value={inboxCount} mode={mode} />}
             {id === "drafts" && <SidebarCount value={accounts.length ? unifiedDraftTotal : 0} mode="drafts" />}
             {id === "outbox" && <span className="count">{folders.outbox_count}</span>}
+            {id === "todos" && pendingTodoCount != null && <span className="count" title={pendingTodoCount + " 项待处理"}>{pendingTodoCount}</span>}
           </button>;
         })}
       </nav>

@@ -13,10 +13,11 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
+    mem::size_of,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 use url::Url;
@@ -25,6 +26,8 @@ mod styles;
 
 const RASTER_IMAGE_SUBTYPES: &[&str] = &["jpeg", "png", "gif", "webp", "bmp", "avif"];
 const MAX_DATA_IMAGE_LENGTH: usize = 16 * 1024 * 1024;
+const READER_CACHE_MESSAGES: usize = 8;
+const READER_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Serialize)]
 pub struct ReadingMessage {
@@ -37,6 +40,115 @@ pub struct ReadingMessage {
     pub remote_images_allowed: bool,
 }
 
+// Archive paths identify immutable originals. Keep derived body and inline
+// image data here so attachments never count toward the reader's cache budget.
+#[derive(Default)]
+pub(crate) struct ReaderCache(Mutex<VecDeque<ReaderCacheEntry>>);
+
+struct ReaderCacheEntry {
+    message_id: String,
+    path: String,
+    content: Arc<ReaderContent>,
+}
+
+impl ReaderCache {
+    fn get(&self, id: &str, path: &str) -> Option<Arc<ReaderContent>> {
+        let mut entries = self.0.lock().ok()?;
+        let index = entries
+            .iter()
+            .position(|entry| entry.message_id == id && entry.path == path)?;
+        let entry = entries.remove(index)?;
+        let content = entry.content.clone();
+        entries.push_back(entry);
+        Some(content)
+    }
+
+    fn insert(&self, id: &str, path: String, content: Arc<ReaderContent>) {
+        if content.cache_bytes > READER_CACHE_BYTES {
+            return;
+        }
+        let Ok(mut entries) = self.0.lock() else {
+            return;
+        };
+        entries.retain(|entry| entry.message_id != id);
+        entries.push_back(ReaderCacheEntry {
+            message_id: id.to_owned(),
+            path,
+            content,
+        });
+        let mut bytes = entries
+            .iter()
+            .map(|entry| entry.content.cache_bytes)
+            .sum::<usize>();
+        while entries.len() > READER_CACHE_MESSAGES || bytes > READER_CACHE_BYTES {
+            bytes -= entries.pop_front().unwrap().content.cache_bytes;
+        }
+    }
+}
+
+type InlineImage = (String, Vec<u8>);
+
+struct ReaderContent {
+    text: String,
+    markup: String,
+    references: Vec<String>,
+    cids: HashMap<String, usize>,
+    inline_images: HashMap<usize, InlineImage>,
+    cache_bytes: usize,
+}
+
+impl ReaderContent {
+    fn parse(raw: &[u8]) -> Result<Self> {
+        let parsed = MessageParser::default().parse(raw).ok_or_else(|| {
+            CoreError::Storage("无法读取这封邮件的 MIME 正文，仍可导出原文".into())
+        })?;
+        let text = extract_body_text(&parsed);
+        let markup = extract_body_html(&parsed);
+        let references = parsed.references().as_text_list().map_or_else(
+            || {
+                parsed
+                    .references()
+                    .as_text()
+                    .map(|id| vec![id.to_owned()])
+                    .unwrap_or_default()
+            },
+            |ids| ids.iter().map(|id| id.to_string()).collect(),
+        );
+        let mut cache_bytes = size_of::<Self>()
+            + text.capacity()
+            + markup.capacity()
+            + references.capacity() * size_of::<String>()
+            + references.iter().map(String::capacity).sum::<usize>();
+        let mut cids = HashMap::new();
+        let mut inline_images = HashMap::new();
+        for (index, part) in parsed.parts.iter().enumerate() {
+            let Some(cid) = part.content_id() else {
+                continue;
+            };
+            let Some(mime) = safe_image_type(part) else {
+                continue;
+            };
+            let cid = cid.trim_matches(['<', '>']).to_owned();
+            cache_bytes += cid.capacity() + size_of::<(String, usize)>();
+            cids.insert(cid, index);
+            let bytes = part.contents();
+            let image_bytes = bytes.len() + mime.capacity() + size_of::<(usize, InlineImage)>();
+            if image_bytes <= READER_CACHE_BYTES.saturating_sub(cache_bytes) {
+                inline_images.insert(index, (mime, bytes.to_vec()));
+                cache_bytes += image_bytes;
+            }
+        }
+        Ok(Self {
+            text,
+            markup,
+            references,
+            cids,
+            inline_images,
+            cache_bytes,
+        })
+    }
+}
+
 impl MailSync {
     pub async fn read_message(
         &self,
@@ -44,10 +156,25 @@ impl MailSync {
         load_images: bool,
         cid_origin: &str,
     ) -> Result<ReadingMessage> {
-        let raw = self.raw_message(id).await?;
-        let mut evidence = crate::recipient_evidence::Evidence::default();
-        evidence.headers(&raw);
-        let new_evidence = self.database.with_connection(|db| evidence.store(db, id))?;
+        let source = self.source(id)?;
+        let cached = source
+            .path
+            .as_deref()
+            .and_then(|path| self.reader_cache.get(id, path));
+        let mut new_evidence = false;
+        let content = if let Some(content) = cached {
+            Ok(content)
+        } else {
+            let (raw, path) = self.read_raw_source(id, &source).await?;
+            let mut evidence = crate::recipient_evidence::Evidence::default();
+            evidence.headers(&raw);
+            new_evidence = self.database.with_connection(|db| evidence.store(db, id))?;
+            ReaderContent::parse(&raw).map(|content| {
+                let content = Arc::new(content);
+                self.reader_cache.insert(id, path, content.clone());
+                content
+            })
+        };
         let headers = headers(&self.database, id)?;
         if new_evidence {
             self.emit(crate::events::CoreEvent::MailChanged {
@@ -62,33 +189,8 @@ impl MailSync {
                 |row| row.get::<_, bool>(0),
             )?)
         })?;
-        let parsed = MessageParser::default().parse(&raw).ok_or_else(|| {
-            CoreError::Storage("无法读取这封邮件的 MIME 正文，仍可导出原文".into())
-        })?;
-        let text = extract_body_text(&parsed);
-        let markup = extract_body_html(&parsed);
-        let cids = parsed
-            .parts
-            .iter()
-            .enumerate()
-            .filter_map(|(index, part)| {
-                safe_image_type(part)?;
-                Some((
-                    part.content_id()?.trim_matches(['<', '>']).to_owned(),
-                    index,
-                ))
-            })
-            .collect();
-        let references = parsed.references().as_text_list().map_or_else(
-            || {
-                parsed
-                    .references()
-                    .as_text()
-                    .map(|id| vec![id.to_owned()])
-                    .unwrap_or_default()
-            },
-            |ids| ids.iter().map(|id| id.to_string()).collect(),
-        );
+        let content = content?;
+        let text = &content.text;
         if !text.is_empty() && headers.summary.preview.is_empty() {
             let preview: String = text
                 .split_whitespace()
@@ -100,23 +202,27 @@ impl MailSync {
             let _ = self.database.with_connection(|db| {
                 db.execute(
                     "UPDATE messages SET body_text=?2,preview=?3 WHERE id=?1 AND (body_text='' OR preview='')",
-                    rusqlite::params![id, &text, &preview],
+                    rusqlite::params![id, text, &preview],
                 )?;
                 Ok(())
             });
         }
         let remote_images_allowed = load_images || trust;
         let cid_base = format!("{cid_origin}/{id}");
-        let (html, stylesheet, remote_images_blocked) =
-            sanitize_with_styles(&markup, remote_images_allowed, cids, cid_base);
+        let (html, stylesheet, remote_images_blocked) = sanitize_with_styles(
+            &content.markup,
+            remote_images_allowed,
+            content.cids.clone(),
+            cid_base,
+        );
         Ok(ReadingMessage {
             headers,
             html,
             stylesheet,
-            text,
+            text: text.clone(),
             remote_images_blocked,
             remote_images_allowed,
-            references,
+            references: content.references.clone(),
         })
     }
 
@@ -139,6 +245,13 @@ impl MailSync {
 
     pub fn cached_inline_image(&self, id: &str, index: u32) -> Result<(String, Vec<u8>)> {
         let path = self.cached_path(id)?;
+        if let Some(image) = self
+            .reader_cache
+            .get(id, &path)
+            .and_then(|content| content.inline_images.get(&(index as usize)).cloned())
+        {
+            return Ok(image);
+        }
         let raw = self.blobs.read_eml(&path)?;
         let parsed = MessageParser::default()
             .parse(&raw)
@@ -452,6 +565,108 @@ fn sanitize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow_tests::Fixture;
+
+    #[tokio::test]
+    async fn reopens_cached_body_and_inline_images_with_current_headers_and_image_policy() {
+        let fixture = Fixture::new();
+        let (account, inbox) = fixture.account("generic");
+        let id = fixture.message(&account, &inbox, "Cached mail", false);
+        let mail = &fixture.sync;
+        let raw = concat!(
+            "Subject: Cached mail\r\nMIME-Version: 1.0\r\n",
+            "Content-Type: multipart/related; boundary=parts\r\n\r\n",
+            "--parts\r\nContent-Type: text/html; charset=utf-8\r\n\r\n",
+            "<p>Cached body</p><img src=\"cid:picture\"><img src=\"cid:vector\">",
+            "<img src=\"https://example.test/remote.png\">\r\n",
+            "--parts\r\nContent-Type: image/png\r\nContent-ID: <picture>\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\n",
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII=\r\n",
+            "--parts\r\nContent-Type: image/svg+xml\r\nContent-ID: <vector>\r\n\r\nimage\r\n",
+            "--parts--\r\n",
+        );
+        let blob = mail
+            .blobs
+            .store_eml(&account, &id, "2026-11", raw.as_bytes())
+            .unwrap();
+        mail.blobs.link_eml(&id, &blob).unwrap();
+        let windows_origin = "http://pipit-cid.localhost";
+        let first = mail.read_message(&id, false, windows_origin).await.unwrap();
+        assert!(first.text.contains("Cached body"));
+        assert!(first.html.contains(&format!("{windows_origin}/{id}/2")));
+        assert!(first.remote_images_blocked);
+        assert!(!first.html.contains("remote.png"));
+        let prepared = mail.reader_cache.get(&id, &blob.id).unwrap();
+        assert_eq!(prepared.inline_images.len(), 1);
+        let (mime, image) = mail.cached_inline_image(&id, 2).unwrap();
+        assert_eq!(mime, "image/png");
+        assert!(image.starts_with(b"\x89PNG"));
+        assert!(matches!(
+            mail.cached_inline_image(&id, 3),
+            Err(CoreError::InvalidInput(_))
+        ));
+
+        fixture
+            .database
+            .with_connection(|db| {
+                db.execute("UPDATE messages SET is_read=1 WHERE id=?1", [&id])?;
+                Ok(())
+            })
+            .unwrap();
+        let other_origin = "pipit-cid://localhost";
+        let reopened = mail.read_message(&id, true, other_origin).await.unwrap();
+        assert!(reopened.headers.summary.is_read);
+        assert!(reopened.html.contains(&format!("{other_origin}/{id}/2")));
+        assert!(reopened.html.contains("remote.png"));
+        assert!(!reopened.remote_images_blocked);
+        assert!(Arc::ptr_eq(
+            &prepared,
+            &mail.reader_cache.get(&id, &blob.id).unwrap()
+        ));
+        let blocked_again = mail.read_message(&id, false, windows_origin).await.unwrap();
+        assert!(!blocked_again.html.contains("remote.png"));
+        mail.trust_sender(&id).unwrap();
+        let trusted = mail.read_message(&id, false, windows_origin).await.unwrap();
+        assert!(trusted.remote_images_allowed);
+        assert!(trusted.html.contains("remote.png"));
+
+        let replacement = mail
+            .blobs
+            .store_eml(
+                &account,
+                &id,
+                "2026-12",
+                b"Subject: Replaced\r\n\r\nNew body",
+            )
+            .unwrap();
+        mail.blobs.link_eml(&id, &replacement).unwrap();
+        assert!(mail.cached_inline_image(&id, 2).is_err());
+        let current = mail.read_message(&id, false, windows_origin).await.unwrap();
+        assert!(current.text.contains("New body"));
+        assert!(mail.reader_cache.get(&id, &blob.id).is_none());
+    }
+
+    #[test]
+    fn reader_cache_evicts_least_recently_used_messages_within_its_limits() {
+        let cache = ReaderCache::default();
+        let raw = b"Subject: Example\r\n\r\nBody";
+        let content = Arc::new(ReaderContent::parse(raw).unwrap());
+        for index in 0..READER_CACHE_MESSAGES {
+            cache.insert(&index.to_string(), "path".into(), content.clone());
+        }
+        assert!(cache.get("0", "path").is_some());
+        cache.insert("extra", "path".into(), content);
+        assert!(cache.get("1", "path").is_none());
+        assert!(cache.get("0", "path").is_some());
+
+        let large = Arc::new(ReaderContent {
+            cache_bytes: READER_CACHE_BYTES,
+            ..ReaderContent::parse(raw).unwrap()
+        });
+        cache.insert("large", "path".into(), large);
+        assert_eq!(cache.0.lock().unwrap().len(), 1);
+        assert!(cache.get("large", "path").is_some());
+    }
 
     #[test]
     fn restricts_remote_and_active_content_and_keeps_inline_cid() {

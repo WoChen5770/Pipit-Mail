@@ -1,5 +1,11 @@
 import { useEffect, useId, useState } from "react";
-import { displayMoment, getTodoFields, nowSeconds, reminderStatus, todoOverdue, type ReminderMode, type Todo, type TodoDraft, type TodoSuggestion } from "../lib/todos";
+import {
+  DEFAULT_DEADLINE_TIME, displayMoment, draftFrom, getTodoFields, nowSeconds, reminderStatus, todoOverdue,
+  type ReminderMode, type Todo, type TodoDraft, type TodoFields as TodoValues,
+} from "../lib/todos";
+import type { EmailSummary } from "../lib/types";
+import { Button } from "./ui/button";
+import { Dialog } from "./ui/dialog";
 
 export function useTodoClock() {
   const [now, setNow] = useState(nowSeconds);
@@ -17,39 +23,88 @@ export function useTodoClock() {
   return now;
 }
 
-export function TodoFields({ draft, original, now, change, showError }: {
-  draft: TodoDraft; original: Todo | TodoSuggestion; now: number; change: (draft: TodoDraft) => void; showError: boolean;
+export function TodoFormDialog({ original, title, description, confirmLabel, close, save, restoreFocus }: {
+  original: EmailSummary | Todo;
+  title: string;
+  description?: string;
+  confirmLabel: string;
+  close: () => void;
+  save: (fields: TodoValues) => Promise<void>;
+  restoreFocus: () => void;
+}) {
+  const now = useTodoClock();
+  const [draft, setDraft] = useState(() => draftFrom(original));
+  const [attempted, setAttempted] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function submit() {
+    if (saving) return;
+    setAttempted(true);
+    setSaveError("");
+    const { fields, error } = getTodoFields(draft, original, nowSeconds());
+    if (error) return;
+    setSaving(true);
+    try {
+      await save(fields);
+    } catch (reason) {
+      setSaveError((reason as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <Dialog open title={title} description={description}
+    onOpenChange={(open) => { if (!open && !saving) close(); }}
+    onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(); }}>
+    <form aria-busy={saving} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <fieldset disabled={saving}><TodoFields draft={draft} original={original} now={now} change={setDraft} showError={attempted} /></fieldset>
+      {saveError && <p className="todo-overdue" role="alert">{saveError}</p>}
+      <div className="todo-dialog-actions">
+        <Button type="button" variant="outline" onClick={close} disabled={saving}>取消</Button>
+        <Button type="submit" disabled={saving}>{saving ? "正在保存…" : confirmLabel}</Button>
+      </div>
+    </form>
+  </Dialog>;
+}
+
+function TodoFields({ draft, original, now, change, showError }: {
+  draft: TodoDraft; original: EmailSummary | Todo; now: number; change: (draft: TodoDraft) => void; showError: boolean;
 }) {
   const titleId = useId();
+  const detailsId = useId();
   const dateId = useId();
   const timeId = useId();
   const reminderId = useId();
   const reminderDateId = useId();
   const reminderTimeId = useId();
   const { fields, error, effective, immediate } = getTodoFields(draft, original, now);
-  const status = "reminder_status" in original &&
-    (draft.reminder === "relative" ? fields.deadline_at === original.deadline_at : fields.custom_reminder_at === original.reminder_at)
-    && draft.reminder === original.reminder_mode ? reminderStatus(original.reminder_status) : null;
+  const previous = "reminder_mode" in original ? original : null;
+  const status = previous && draft.reminder === previous.reminder_mode &&
+    (draft.reminder === "relative" ? fields.deadline_at === previous.deadline_at : fields.custom_reminder_at === previous.reminder_at)
+    ? reminderStatus(previous.reminder_status) : null;
 
   return <div className="todo-fields">
-    <label htmlFor={titleId}>待办标题</label>
+    <label htmlFor={titleId}>标题</label>
     <input id={titleId} className="field-input" value={draft.title} onChange={(event) => change({ ...draft, title: event.target.value })} />
+    <label htmlFor={detailsId}>详情</label>
+    <textarea id={detailsId} className="field-input" rows={3} value={draft.details}
+      onChange={(event) => change({ ...draft, details: event.target.value })} />
     <div className="todo-date-fields">
       <label htmlFor={dateId}>截止日期<input id={dateId} className="field-input" type="date" value={draft.date} onChange={(event) => {
         const date = event.target.value;
-        change({ ...draft, date, time: date ? draft.time : "", reminder: !date && draft.reminder === "relative" ? "off" : draft.reminder });
+        change({ ...draft, date, time: date ? draft.time || DEFAULT_DEADLINE_TIME : "", reminder: !date && draft.reminder === "relative" ? "off" : draft.reminder });
       }} /></label>
-      <label htmlFor={timeId}>截止时刻<input id={timeId} className="field-input" type="time" value={draft.time} disabled={!draft.date} onChange={(event) => {
-        const time = event.target.value;
-        change({ ...draft, time, reminder: !time && draft.reminder === "relative" ? "off" : draft.reminder });
-      }} /></label>
+      <label htmlFor={timeId}>截止时刻<input id={timeId} className="field-input" type="time" value={draft.time} disabled={!draft.date}
+        onChange={(event) => change({ ...draft, time: event.target.value })}
+        onBlur={() => { if (draft.date && !draft.time) change({ ...draft, time: DEFAULT_DEADLINE_TIME }); }} /></label>
     </div>
     {todoOverdue(fields, now) && <p className="todo-overdue">逾期</p>}
-    <label htmlFor={reminderId}>提醒</label>
+    <label htmlFor={reminderId}>提醒时间</label>
     <select id={reminderId} className="field-input" value={draft.reminder} onChange={(event) =>
       change({ ...draft, reminder: event.target.value as ReminderMode, rearm: false })}>
       <option value="off">关闭</option>
-      <option value="relative" disabled={!draft.date || !draft.time}>提前 6 小时</option>
+      <option value="relative" disabled={!draft.date}>提前 6 小时</option>
       <option value="custom">自定义</option>
     </select>
     {draft.reminder === "custom" && <div className="todo-date-fields">

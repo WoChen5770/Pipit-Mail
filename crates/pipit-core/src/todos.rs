@@ -8,13 +8,12 @@ pub use reminders::{
 
 use crate::{database::Database, mailbox::EFFECTIVE_FOLDER, CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use serde::Serialize;
 pub use time::{ReminderMode, TodoFields, SIX_HOURS};
 use uuid::Uuid;
 
 const COLUMNS: &str = "id,message_id,source_subject,action_excerpt,title,deadline_date,deadline_at,
-    reminder_mode,reminder_at,reminder_status,created_at,completed_at";
+    reminder_mode,reminder_at,reminder_status,created_at,completed_at,details";
 
 #[derive(Debug, Serialize)]
 pub struct Todo {
@@ -23,6 +22,7 @@ pub struct Todo {
     pub source_subject: String,
     pub action_excerpt: String,
     pub title: String,
+    pub details: Option<String>,
     pub deadline_date: Option<String>,
     pub deadline_at: Option<i64>,
     pub reminder_mode: String,
@@ -32,25 +32,10 @@ pub struct Todo {
     pub completed_at: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct TodoSelection {
-    pub action_excerpt: String,
-    #[serde(flatten)]
-    pub fields: TodoFields,
-}
-
 #[derive(Debug, Serialize)]
 pub struct TodoSource {
     pub message_id: String,
     pub folder_id: String,
-}
-
-pub fn normalize_excerpt(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn fingerprint(value: &str) -> [u8; 32] {
-    Sha256::digest(normalize_excerpt(value).to_lowercase().as_bytes()).into()
 }
 
 fn todo_row(row: &Row<'_>) -> rusqlite::Result<Todo> {
@@ -60,6 +45,7 @@ fn todo_row(row: &Row<'_>) -> rusqlite::Result<Todo> {
         source_subject: row.get(2)?,
         action_excerpt: row.get(3)?,
         title: row.get(4)?,
+        details: row.get(12)?,
         deadline_date: row.get(5)?,
         deadline_at: row.get(6)?,
         reminder_mode: row.get(7)?,
@@ -90,54 +76,50 @@ pub fn list(database: &Database) -> Result<Vec<Todo>> {
     })
 }
 
-pub fn existing(database: &Database, message_id: &str, excerpts: &[&str]) -> Result<Vec<bool>> {
+pub fn count_pending(database: &Database) -> Result<i64> {
     database.with_connection(|db| {
-        let mut query = db.prepare("SELECT EXISTS(SELECT 1 FROM email_todos WHERE message_id=?1 AND action_fingerprint=?2)")?;
-        excerpts.iter().map(|excerpt| {
-            Ok(query.query_row(params![message_id, &fingerprint(excerpt)[..]], |row| row.get(0))?)
-        }).collect()
+        Ok(db.query_row(
+            "SELECT count(*) FROM email_todos WHERE completed_at IS NULL",
+            [],
+            |row| row.get(0),
+        )?)
     })
 }
 
-pub fn save_batch(
+pub fn save_for_message(
     database: &Database,
     message_id: &str,
-    selection: &[TodoSelection],
+    fields: &TodoFields,
     now: i64,
-) -> Result<()> {
+) -> Result<String> {
     database.with_connection(|db| {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let subject: Option<String> = tx.query_row(
-            "SELECT subject FROM messages WHERE id=?1 AND is_deleted=0",
+        // Keep legacy records and prefer a pending task when a message already has several.
+        let existing: Option<String> = tx.query_row(
+            "SELECT id FROM email_todos WHERE message_id=?1
+             ORDER BY completed_at IS NOT NULL, rowid LIMIT 1",
             [message_id], |row| row.get(0),
         ).optional()?;
-        for item in selection {
-            let excerpt = normalize_excerpt(&item.action_excerpt);
-            if excerpt.is_empty() || excerpt.len() > 65_536 {
-                return Err(CoreError::InvalidInput("行动原文无效".into()));
-            }
-            let key = fingerprint(&excerpt);
-            let added: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM email_todos WHERE message_id=?1 AND action_fingerprint=?2)",
-                params![message_id, &key[..]], |row| row.get(0),
-            )?;
-            if added {
-                continue;
-            }
-            let subject = subject.as_ref().ok_or_else(|| CoreError::NotFound("原邮件已不可用".into()))?;
-            let fields = &item.fields;
-            time::validate(fields)?;
-            let reminder = time::schedule(fields, None, now)?;
-            tx.execute(
-                "INSERT INTO email_todos (id,message_id,source_subject,action_excerpt,action_fingerprint,title,
-                    deadline_date,deadline_at,reminder_mode,reminder_at,created_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                params![Uuid::new_v4().to_string(), message_id, subject, excerpt, &key[..], fields.title.trim(),
-                    fields.deadline_date, fields.deadline_at, reminder.mode.as_str(), reminder.at, now],
-            )?;
+        if let Some(id) = existing {
+            tx.commit()?;
+            return Ok(id);
         }
+        let subject: String = tx.query_row(
+            "SELECT subject FROM messages WHERE id=?1 AND is_deleted=0",
+            [message_id], |row| row.get(0),
+        ).optional()?.ok_or_else(|| CoreError::NotFound("原邮件已不可用".into()))?;
+        time::validate(fields)?;
+        let reminder = time::schedule(fields, None, now)?;
+        let id = Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO email_todos (id,message_id,source_subject,action_excerpt,action_fingerprint,title,
+                deadline_date,deadline_at,reminder_mode,reminder_at,created_at,details)
+             VALUES (?1,?2,?3,'',X'',?4,?5,?6,?7,?8,?9,?10)",
+            params![id, message_id, subject, fields.title.trim(), fields.deadline_date, fields.deadline_at,
+                reminder.mode.as_str(), reminder.at, now, fields.normalized_details()],
+        )?;
         tx.commit()?;
-        Ok(())
+        Ok(id)
     })
 }
 
@@ -148,11 +130,12 @@ pub fn edit(database: &Database, id: &str, fields: &TodoFields, now: i64) -> Res
         let old = find(&tx, id)?;
         let reminder = time::schedule(fields, Some(&old), now)?;
         tx.execute(
-            "UPDATE email_todos SET title=?2,deadline_date=?3,deadline_at=?4,reminder_mode=?5,reminder_at=?6,
+            "UPDATE email_todos SET title=?2,deadline_date=?3,deadline_at=?4,reminder_mode=?5,reminder_at=?6,details=?8,
                 reminder_version=reminder_version+?7,
                 reminder_processed_at=CASE WHEN ?7 THEN NULL ELSE reminder_processed_at END,
                 reminder_status=CASE WHEN ?7 THEN NULL ELSE reminder_status END WHERE id=?1",
-            params![id, fields.title.trim(), fields.deadline_date, fields.deadline_at, reminder.mode.as_str(), reminder.at, reminder.replaced],
+            params![id, fields.title.trim(), fields.deadline_date, fields.deadline_at, reminder.mode.as_str(),
+                reminder.at, reminder.replaced, fields.normalized_details()],
         )?;
         tx.commit()?;
         Ok(())

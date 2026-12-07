@@ -1100,9 +1100,12 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 .email-ai-result-header { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .email-ai-result-header > svg { color: var(--primary); flex-shrink: 0; }
 .email-ai-result-header strong { white-space: nowrap; font-size: 12px; }
-.email-ai-result-header > button { width: 24px; height: 24px; flex-shrink: 0; }
+.email-ai-result-header > button { flex-shrink: 0; }
+.email-ai-result-header > .reader-tb-icon { width: 24px; height: 24px; }
 .email-ai-result-status { display: flex; align-items: center; gap: 7px; margin: 9px 0 2px; font-size: 12px; color: var(--muted-foreground); }
-.email-ai-result-text { margin: 10px 0 2px; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.75 var(--font-sans); color: var(--foreground); -webkit-user-select: text; user-select: text; }
+.email-ai-summary-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 10px 0 2px; font-size: 13px; line-height: 1.7; }
+.email-ai-summary-fields dt { color: var(--muted-foreground); }
+.email-ai-summary-fields dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .email-ai-result-error { margin-top: 8px; }
 .email-ai-result-error > p { margin: 0 0 8px; color: var(--destructive); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 
@@ -1129,7 +1132,7 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
   border: 0;
   background: var(--reader);
 }
-:is(.mail-frame, .draft-preview-frame)[data-ready="false"] { visibility: hidden; }
+.draft-preview-frame[data-ready="false"] { visibility: hidden; }
 .reader-pane:has(> .reader-header:active) .mail-frame { pointer-events: none; }
 
 .reader-attachments {
@@ -1988,7 +1991,9 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .email-ai-field-group { gap: 6px; }
 .email-ai-editor .field-input[aria-invalid="true"] { border-color: var(--destructive); }
 .email-ai-draft-models, .email-ai-editor-footer { padding-top: 14px; border-top: 1px solid var(--settings-card-border); }
+.email-ai-draft-choices { display: grid; gap: 6px; }
 .email-ai-draft-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; }
+.email-ai-draft-model-name { font-size: 13px; overflow-wrap: anywhere; }
 .email-ai-draft-row .email-ai-notice { grid-column: 1 / -1; }
 .email-ai-editor form > .email-ai-notice { margin-top: 12px; }
 .email-ai-editor-footer { margin-top: 16px; justify-content: flex-end; }
@@ -2260,9 +2265,9 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .todo-detail-fields dt { color: var(--muted-foreground); }
 .todo-detail-fields dd { overflow-wrap: anywhere; }
 .todo-detail-fields dd p + p { margin-top: 6px; }
+.todo-details-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .todo-detail-fields dd button { margin-top: 8px; }
-.todo-detail-fields blockquote,
-.todo-review-row blockquote {
+.todo-detail-fields blockquote {
   margin: 8px 0;
   padding: 0 10px;
   border-left: 2px solid var(--border);
@@ -2274,6 +2279,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .todo-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
 .todo-dialog-actions { justify-content: flex-end; }
 .todo-fields { display: grid; gap: 7px; font-size: 13px; }
+.todo-fields textarea { height: auto; min-width: 0; padding-block: 7px; resize: vertical; }
 .todo-fields input,
 .todo-fields select { min-width: 0; }
 .todo-fields input[type="date"],
@@ -2282,12 +2288,3 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .todo-date-fields label { display: grid; gap: 6px; min-width: 0; }
 .todo-checkbox-label { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .todo-checkbox-label strong { overflow-wrap: anywhere; }
-.todo-suggestion-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; }
-.todo-review { display: grid; gap: 10px; min-width: 0; margin-bottom: 12px; }
-.todo-review-row { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--field-radius); }
-.todo-review-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; font-size: 14px; }
-.todo-review-heading > span { flex: none; font-size: 12px; }
-.todo-review-row > p { font-size: 12px; overflow-wrap: anywhere; }
-.todo-review-edit { margin-top: 6px; font-size: 12px; }
-.todo-review-edit summary { width: fit-content; max-width: 100%; padding: 4px 0; cursor: pointer; color: var(--primary); }
-.todo-review-edit .todo-fields { margin-top: 6px; }

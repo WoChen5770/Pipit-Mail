@@ -1,4 +1,3 @@
-import type { TodoSuggestion } from "./todos";
 export type UiStyle = "warm_editorial" | "quiet_paper" | "floating_island" | "obsidian_precision";
 export type SidebarCountMode = "unread" | "all";
 export interface Preferences {
@@ -47,12 +46,18 @@ export type EmailTranslationProviderDraft =
 export interface EmailAiConnectionTest { model: string; endpoint_host: string }
 export interface EmailBodyTextEdit { index: number; source: string; text: string }
 export interface EmailTranslationUpdate { translated_subject: string | null; body_edits: EmailBodyTextEdit[] }
+export interface EmailSummary {
+  title: string;
+  details: string | null;
+  deadline_date: string | null;
+  deadline_at: number | null;
+  source_excerpted?: boolean;
+}
 export type EmailAiResult = {
   message_id: string; configuration_version: string; provider_id: string; provider_name: string; model: string; endpoint_host: string;
 } & (
   | ({ action: "translate" } & EmailTranslationUpdate)
-  | { action: "summarize"; text: string }
-  | { action: "suggest_todos"; suggestions: TodoSuggestion[] }
+  | ({ action: "summarize" } & EmailSummary)
 );
 export interface SearchRequest { query: string; account_id?: string; folder_id?: string; correspondence?: CorrespondenceScope; unread_only?: boolean; retained_read_ids?: string[]; starred_only?: boolean; offset?: number; limit?: number }
 export interface SearchPage { hits: { id: string; score: number; snippet: string }[]; total: number; rebuilding: boolean; indexing_error: string | null }

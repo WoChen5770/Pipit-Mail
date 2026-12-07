@@ -17,22 +17,11 @@ pub(super) struct EmailText {
     pub body: String,
 }
 
-pub(super) fn extract_email(raw: &[u8]) -> Result<EmailText> {
-    Ok(extract_email_with_date(raw)?.0)
-}
-
-pub(super) fn extract_email_with_date(
-    raw: &[u8],
-) -> Result<(EmailText, Option<mail_parser::DateTime>)> {
+pub(super) fn extract_email(raw: &[u8]) -> Result<(EmailText, Option<mail_parser::DateTime>)> {
     let message = parse_message(raw)?;
     let subject = message.subject().unwrap_or_default().trim().to_owned();
     let body = extract_body(&message)
         .ok_or_else(|| CoreError::InvalidInput("此邮件没有可供 AI 处理的正文".into()))?;
-    if subject.len().saturating_add(body.len()) > MAX_INPUT_BYTES {
-        return Err(CoreError::InvalidInput(
-            "邮件主题与正文超过 64 KiB，暂时无法处理此邮件".into(),
-        ));
-    }
     Ok((EmailText { subject, body }, message.date().copied()))
 }
 

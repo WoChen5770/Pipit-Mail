@@ -30,6 +30,7 @@ fn seed_mail(db: &Database) {
 fn fields(title: &str, mode: ReminderMode) -> TodoFields {
     TodoFields {
         title: title.into(),
+        details: None,
         deadline_date: None,
         deadline_at: None,
         reminder_mode: mode,
@@ -38,22 +39,32 @@ fn fields(title: &str, mode: ReminderMode) -> TodoFields {
     }
 }
 
-fn item(action: &str, fields: TodoFields) -> TodoSelection {
-    TodoSelection {
-        action_excerpt: action.into(),
-        fields,
-    }
+#[test]
+fn pending_count_tracks_creation_completion_restoration_and_deletion() {
+    let db = database();
+    assert_eq!(count_pending(&db).unwrap(), 0);
+    let input = fields("Pending todo", ReminderMode::Off);
+    let id = save_for_message(&db, "mail", &input, NOW).unwrap();
+    assert_eq!(save_for_message(&db, "mail", &input, NOW).unwrap(), id);
+    assert_eq!(count_pending(&db).unwrap(), 1);
+
+    set_completed(&db, &id, true, NOW).unwrap();
+    assert_eq!(count_pending(&db).unwrap(), 0);
+    set_completed(&db, &id, false, NOW).unwrap();
+    assert_eq!(count_pending(&db).unwrap(), 1);
+    delete(&db, &id).unwrap();
+    assert_eq!(count_pending(&db).unwrap(), 0);
 }
 
 #[test]
-fn upgrade_and_reopen_keep_todos_independent_of_mail_and_dedupe_across_completion() {
+fn creates_one_todo_per_mail_and_keeps_edits_and_link_across_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("mail.db");
     let db = Database::open(&file).unwrap();
     seed_mail(&db);
     db.with_connection(|db| {
         db.execute_batch(
-            "DROP TABLE email_todos; DELETE FROM schema_migrations WHERE version=17;",
+            "DROP TABLE email_todos; DELETE FROM schema_migrations WHERE version>=17;",
         )?;
         Ok(())
     })
@@ -62,36 +73,34 @@ fn upgrade_and_reopen_keep_todos_independent_of_mail_and_dedupe_across_completio
 
     let db = Database::open(&file).unwrap();
     assert!(list(&db).unwrap().is_empty());
-    save_batch(
-        &db,
-        "mail",
-        &[
-            item(
-                "Return   the contract",
-                fields("Contract", ReminderMode::Off),
-            ),
-            item("Submit invoice", fields("Invoice", ReminderMode::Off)),
-        ],
-        NOW,
-    )
-    .unwrap();
-    let id = list(&db)
-        .unwrap()
-        .into_iter()
-        .find(|todo| todo.title == "Contract")
-        .unwrap()
-        .id;
+    let original = TodoFields {
+        details: Some("Send a **signed PDF**.\nKeep a copy.".into()),
+        deadline_at: Some(NOW + SIX_HOURS + 100),
+        ..fields("Return the contract", ReminderMode::Relative)
+    };
+    let id = save_for_message(&db, "mail", &original, NOW).unwrap();
+    let saved = db
+        .with_connection(|connection| find(connection, &id))
+        .unwrap();
+    assert_eq!(saved.title, "Return the contract");
+    assert_eq!(
+        saved.details.as_deref(),
+        Some("Send a **signed PDF**.\nKeep a copy.")
+    );
+    assert_eq!(saved.deadline_at, Some(NOW + SIX_HOURS + 100));
+    assert_eq!(saved.reminder_at, Some(NOW + 100));
     edit(&db, &id, &fields("Updated", ReminderMode::Off), NOW).unwrap();
     set_completed(&db, &id, true, NOW).unwrap();
     assert_eq!(
-        existing(&db, "mail", &["RETURN the contract", "other"]).unwrap(),
-        vec![true, false]
+        save_for_message(
+            &db,
+            "mail",
+            &fields("Refreshed summary", ReminderMode::Off),
+            NOW + 20
+        )
+        .unwrap(),
+        id
     );
-    let retry = [item(
-        "return the contract",
-        fields("Discard", ReminderMode::Off),
-    )];
-    save_batch(&db, "mail", &retry, NOW + 20).unwrap();
     assert_eq!(source(&db, &id).unwrap().unwrap().folder_id, "inbox");
 
     db.with_connection(|db| {
@@ -116,26 +125,109 @@ fn upgrade_and_reopen_keep_todos_independent_of_mail_and_dedupe_across_completio
         Ok(())
     })
     .unwrap();
-    save_batch(&db, "mail", &retry, NOW + 25).unwrap();
+    assert_eq!(
+        save_for_message(
+            &db,
+            "mail",
+            &fields("Another summary", ReminderMode::Off),
+            NOW + 25
+        )
+        .unwrap(),
+        id
+    );
+    drop(db);
+
+    let db = Database::open(&file).unwrap();
+    let items = list(&db).unwrap();
+    assert_eq!(items.len(), 1);
+    let restored = items.iter().find(|todo| todo.id == id).unwrap();
+    assert_eq!(restored.title, "Updated");
+    assert_eq!(restored.completed_at, Some(NOW));
+    assert_eq!(restored.source_subject, "Original subject");
+    assert!(source(&db, &id).unwrap().is_none());
+    set_completed(&db, &id, false, NOW + 30).unwrap();
+    delete(&db, &id).unwrap();
+    assert!(list(&db).unwrap().is_empty());
+}
+
+#[test]
+fn upgrades_existing_todos_and_preserves_edited_details_across_reopen_and_deduplication() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("mail.db");
+    let db = Database::open(&file).unwrap();
+    seed_mail(&db);
+    let id = "legacy-contract";
+    db.with_connection(|db| {
+        db.execute_batch(
+            "ALTER TABLE email_todos DROP COLUMN details;
+             DELETE FROM schema_migrations WHERE version=18;",
+        )?;
+        db.execute(
+            "INSERT INTO email_todos (id,message_id,source_subject,action_excerpt,action_fingerprint,
+                title,reminder_mode,reminder_at,created_at,completed_at) VALUES
+                ('legacy-invoice','mail','Original subject','Submit the invoice',X'02','Invoice','off',NULL,?2,?2),
+                (?1,'mail','Original subject','Return the signed contract',X'01','Contract','custom',?3,?2,NULL)",
+            params![id, NOW, NOW + 300],
+        )?;
+        Ok(())
+    })
+    .unwrap();
     drop(db);
 
     let db = Database::open(&file).unwrap();
     let items = list(&db).unwrap();
     assert_eq!(items.len(), 2);
-    let restored = items.iter().find(|todo| todo.id == id).unwrap();
-    assert_eq!(restored.title, "Updated");
-    assert_eq!(restored.completed_at, Some(NOW));
-    assert_eq!(restored.source_subject, "Original subject");
-    assert_eq!(restored.action_excerpt, "Return the contract");
-    assert!(source(&db, &id).unwrap().is_none());
-    set_completed(&db, &id, false, NOW + 30).unwrap();
-    delete(&db, &id).unwrap();
-    assert_eq!(list(&db).unwrap().len(), 1);
+    let legacy = items.iter().find(|todo| todo.id == id).unwrap();
+    assert_eq!(legacy.title, "Contract");
+    assert_eq!(legacy.details, None);
+    assert_eq!(legacy.action_excerpt, "Return the signed contract");
+    assert_eq!(legacy.reminder_at, Some(NOW + 300));
+
+    let mut updated = fields("Return contract", ReminderMode::Custom);
+    updated.custom_reminder_at = legacy.reminder_at;
+    updated.details = Some(" Send the signed PDF.\nKeep a copy. ".into());
+    edit(&db, id, &updated, NOW + 10).unwrap();
+    drop(db);
+
+    let db = Database::open(&file).unwrap();
+    assert_eq!(
+        save_for_message(
+            &db,
+            "mail",
+            &fields("Refreshed summary", ReminderMode::Off),
+            NOW + 20
+        )
+        .unwrap(),
+        id
+    );
+    let items = list(&db).unwrap();
+    assert_eq!(items.len(), 2);
+    let item = items.iter().find(|todo| todo.id == id).unwrap();
+    assert_eq!(item.title, "Return contract");
+    assert_eq!(
+        item.details.as_deref(),
+        Some("Send the signed PDF.\nKeep a copy.")
+    );
+    assert_eq!(item.reminder_at, Some(NOW + 300));
+
+    updated.details = Some(" \n ".into());
+    edit(&db, id, &updated, NOW + 30).unwrap();
+    drop(db);
+    let db = Database::open(&file).unwrap();
+    let item = list(&db)
+        .unwrap()
+        .into_iter()
+        .find(|todo| todo.id == id)
+        .unwrap();
+    assert_eq!(item.details, None);
 }
 
 #[test]
-fn rolls_back_batch_when_a_later_insert_fails_and_retries_safely() {
-    let db = database();
+fn failed_insert_can_retry_and_concurrent_writes_return_the_same_todo() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("mail.db");
+    let db = Database::open(&file).unwrap();
+    seed_mail(&db);
     db.with_connection(|db| {
         db.execute_batch(
             "CREATE TRIGGER fail_todo BEFORE INSERT ON email_todos
@@ -144,23 +236,27 @@ fn rolls_back_batch_when_a_later_insert_fails_and_retries_safely() {
         Ok(())
     })
     .unwrap();
-    let batch = [
-        item("Return contract", fields("Contract", ReminderMode::Off)),
-        item("Submit invoice", fields("Invoice", ReminderMode::Off)),
-    ];
-    assert!(save_batch(&db, "mail", &batch, NOW).is_err());
+    let invoice = fields("Invoice", ReminderMode::Off);
+    assert!(save_for_message(&db, "mail", &invoice, NOW).is_err());
     assert!(list(&db).unwrap().is_empty());
     db.with_connection(|db| {
         db.execute_batch("DROP TRIGGER fail_todo")?;
         Ok(())
     })
     .unwrap();
-    std::thread::scope(|scope| {
-        let save = || save_batch(&db, "mail", &batch, NOW).unwrap();
-        scope.spawn(save);
-        scope.spawn(save);
+    let other = Database::open(&file).unwrap();
+    let id = std::thread::scope(|scope| {
+        let first = scope.spawn(|| save_for_message(&db, "mail", &invoice, NOW).unwrap());
+        let second = scope.spawn(|| {
+            save_for_message(&other, "mail", &fields("Changed", ReminderMode::Off), NOW).unwrap()
+        });
+        let id = first.join().unwrap();
+        assert_eq!(id, second.join().unwrap());
+        id
     });
-    assert_eq!(list(&db).unwrap().len(), 2);
+    let items = list(&db).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, id);
 }
 
 #[test]
@@ -196,6 +292,17 @@ fn custom(deadline_date: Option<&str>, deadline_at: Option<i64>, reminder: i64) 
     }
 }
 
+fn schedule_followup(db: &Database, message_id: &str, fields: TodoFields) -> String {
+    db.with_connection(|connection| {
+        connection.execute(
+            "INSERT INTO messages (id,account_id,subject,date) VALUES (?1,'account','Source email',0)",
+            [message_id],
+        )?;
+        Ok(())
+    }).unwrap();
+    save_for_message(db, message_id, &fields, NOW).unwrap()
+}
+
 fn claim(db: &Database, now: i64, catch_up_before: i64, today: &str) -> ReminderClaim {
     claim_on(
         db,
@@ -212,18 +319,10 @@ fn catch_up_uses_local_date_boundary_and_keeps_live_custom_followups() {
     let today = "2027-01-15";
     let tomorrow = "2027-01-16";
     let db = database();
-    save_batch(
-        &db,
-        "mail",
-        &[
-            item("date today", custom(Some(today), None, NOW + 11)),
-            item("no date", custom(None, None, NOW + 12)),
-            item("past exact", custom(None, Some(NOW + 20), NOW + 13)),
-            item("live followup", custom(Some(today), None, NOW + 60)),
-        ],
-        NOW,
-    )
-    .unwrap();
+    schedule_followup(&db, "date-today", custom(Some(today), None, NOW + 11));
+    schedule_followup(&db, "undated", custom(None, None, NOW + 12));
+    schedule_followup(&db, "past-exact", custom(None, Some(NOW + 20), NOW + 13));
+    schedule_followup(&db, "live-followup", custom(Some(today), None, NOW + 60));
     assert!(matches!(
         claim(&db, NOW + 30, NOW + 30, today),
         ReminderClaim::Ready(_)
@@ -245,16 +344,7 @@ fn catch_up_uses_local_date_boundary_and_keeps_live_custom_followups() {
         ReminderClaim::Idle
     ));
 
-    save_batch(
-        &db,
-        "mail",
-        &[item(
-            "missed after midnight",
-            custom(Some(today), None, NOW + 70),
-        )],
-        NOW,
-    )
-    .unwrap();
+    schedule_followup(&db, "missed-midnight", custom(Some(today), None, NOW + 70));
     assert!(matches!(
         claim(&db, NOW + 80, NOW + 80, tomorrow),
         ReminderClaim::Missed
@@ -268,9 +358,7 @@ fn claims_survive_restart_and_edits_or_completion_respect_current_schedule() {
     let db = Database::open(&file).unwrap();
     seed_mail(&db);
     let today = "2027-01-15";
-    let original = custom(None, None, NOW + 10);
-    save_batch(&db, "mail", &[item("follow up", original)], NOW).unwrap();
-    let id = list(&db).unwrap().remove(0).id;
+    let id = schedule_followup(&db, "followup", custom(None, None, NOW + 10));
     set_completed(&db, &id, true, NOW + 4).unwrap();
     assert_eq!(next_reminder(&db).unwrap(), None);
     set_completed(&db, &id, false, NOW + 5).unwrap();

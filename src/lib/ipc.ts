@@ -1,4 +1,4 @@
-import type { Todo, TodoFields, TodoSelection, TodoSource } from "./todos";
+import type { Todo, TodoFields, TodoSource } from "./todos";
 import { invoke, isTauri, type Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { DraftItemTarget, DraftListRequest, DraftMailbox, DraftPage, DraftPreview } from "./drafts";
@@ -22,11 +22,13 @@ interface Commands {
   save_email_translation_provider: { args: { draft: EmailTranslationProviderDraft }; result: EmailAiSettings };
   test_email_translation_connection: { args: { draft: EmailTranslationProviderDraft }; result: EmailAiConnectionTest };
   retry_email_ai_cleanup: { args: undefined; result: EmailAiSettings };
+  list_email_ai_models: { args: Pick<EmailAiProviderDraft, "id" | "endpoint" | "credential">; result: string[] };
   test_email_ai_connection: { args: { draft: EmailAiProviderDraft; model: string }; result: EmailAiConnectionTest };
-  run_email_ai: { args: { messageId: string; action: EmailAiAction | "suggest_todos"; configurationVersion: string; onBatch?: Channel<EmailTranslationUpdate> }; result: EmailAiResult };
+  run_email_ai: { args: { messageId: string; action: EmailAiAction; configurationVersion: string; onBatch?: Channel<EmailTranslationUpdate> }; result: EmailAiResult };
   take_todo_activation: { args: undefined; result: string | null };
   list_todos: { args: undefined; result: Todo[] };
-  save_email_todos: { args: { messageId: string; selection: TodoSelection[] }; result: void };
+  count_pending_todos: { args: undefined; result: number };
+  save_email_todo: { args: { messageId: string; fields: TodoFields }; result: string };
   edit_todo: { args: { id: string; fields: TodoFields }; result: void };
   set_todo_completed: { args: { id: string; completed: boolean }; result: void };
   delete_todo: { args: { id: string }; result: void };

@@ -216,7 +216,7 @@ impl StoredSettings {
                 &self.translation_version,
                 "邮件翻译",
             ),
-            EmailAiAction::Summarize | EmailAiAction::SuggestTodos => (
+            EmailAiAction::Summarize => (
                 self.summarization_enabled,
                 &self.summarization_version,
                 "邮件总结",
@@ -377,10 +377,10 @@ impl SettingsStore {
     fn effective_key(
         &self,
         previous: Option<&StoredProvider>,
-        draft: &ProviderDraft,
+        credential: &CredentialUpdate,
         endpoint: &Url,
     ) -> Result<Option<Secret>> {
-        match &draft.credential {
+        match credential {
             CredentialUpdate::Remove => Ok(None),
             CredentialUpdate::Replace { key } => Ok(Some(key.clone())),
             CredentialUpdate::Keep => {
@@ -423,6 +423,36 @@ impl SettingsStore {
         .ok_or_else(no_translation_key)
     }
 
+    fn draft_key(
+        &self,
+        current: &StoredSettings,
+        id: Option<&str>,
+        endpoint: &Url,
+        credential: &CredentialUpdate,
+    ) -> Result<Option<Secret>> {
+        let previous = id.map(|id| current.provider(id)).transpose()?;
+        self.secrets.retry_access();
+        self.effective_key(previous, credential, endpoint)
+    }
+
+    pub fn prepare_model_list(
+        &self,
+        id: Option<&str>,
+        address: &str,
+        credential: &CredentialUpdate,
+    ) -> Result<(Url, Option<Secret>)> {
+        credential.validate()?;
+        let mut endpoint = normalize_endpoint(address)?;
+        let current = self.lock()?;
+        let key = self.draft_key(&current, id, &endpoint, credential)?;
+        let prefix = endpoint
+            .path()
+            .strip_suffix("/chat/completions")
+            .expect("normalized chat endpoint");
+        endpoint.set_path(&format!("{prefix}/models"));
+        Ok((endpoint, key))
+    }
+
     pub fn prepare_draft(&self, draft: &ProviderDraft, model: &str) -> Result<PreparedRoute> {
         let endpoint = draft.validate()?;
         let model = model.trim();
@@ -432,13 +462,7 @@ impl SettingsStore {
             ));
         }
         let current = self.lock()?;
-        let previous = draft
-            .id
-            .as_deref()
-            .map(|id| current.provider(id))
-            .transpose()?;
-        self.secrets.retry_access();
-        let key = self.effective_key(previous, draft, &endpoint)?;
+        let key = self.draft_key(&current, draft.id.as_deref(), &endpoint, &draft.credential)?;
         Ok(PreparedRoute {
             service: TranslationService::AiModel,
             region: String::new(),
@@ -523,7 +547,7 @@ impl SettingsStore {
         self.secrets.retry_access();
         // Validate destination binding before touching the file or the credential store.
         if matches!(draft.credential, CredentialUpdate::Keep) {
-            self.effective_key(previous.as_ref(), &draft, &endpoint)?;
+            self.effective_key(previous.as_ref(), &draft.credential, &endpoint)?;
         }
         let new_ref = if let CredentialUpdate::Replace { key } = &draft.credential {
             Some(self.stage_credential(&mut current, key)?)
@@ -696,7 +720,7 @@ impl SettingsStore {
         current.check_action(action, version)?;
         let service = match action {
             EmailAiAction::Translate => current.translation_service,
-            EmailAiAction::Summarize | EmailAiAction::SuggestTodos => TranslationService::AiModel,
+            EmailAiAction::Summarize => TranslationService::AiModel,
         };
         if let Some(endpoint) = service.builtin_endpoint() {
             return Ok(PreparedRoute::translation(

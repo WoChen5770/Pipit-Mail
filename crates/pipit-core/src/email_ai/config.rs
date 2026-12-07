@@ -8,7 +8,6 @@ use url::{Host, Url};
 pub enum EmailAiAction {
     Translate,
     Summarize,
-    SuggestTodos,
 }
 
 pub(super) const AZURE_DEFAULT_ENDPOINT: &str =
@@ -150,7 +149,7 @@ pub enum CredentialUpdate {
 }
 
 impl CredentialUpdate {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         if let Self::Replace { key } = self {
             // Keep keys within both native stores' size limits; never echo invalid input.
             if key.expose().is_empty()
@@ -271,7 +270,7 @@ pub(super) fn validate_provider(
     let mut ids = HashSet::new();
     for entry in models {
         let model = entry.model.trim();
-        if model.is_empty() || model.len() > 256 || model.chars().any(char::is_control) {
+        if !valid_model_id(model) {
             return Err(CoreError::InvalidInput(
                 "模型 ID 不能为空，且须在 256 字节以内".into(),
             ));
@@ -283,6 +282,10 @@ pub(super) fn validate_provider(
         }
     }
     normalize_endpoint(endpoint)
+}
+
+pub(super) fn valid_model_id(model: &str) -> bool {
+    !model.is_empty() && model.len() <= 256 && !model.chars().any(char::is_control)
 }
 
 pub fn normalize_endpoint(value: &str) -> Result<Url> {

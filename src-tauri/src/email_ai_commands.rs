@@ -1,8 +1,9 @@
 use crate::AppState;
 use pipit_core::{
     email_ai::{
-        ConnectionTest, EmailAi, EmailAiAction, EmailAiResult, EmailAiSettings, FeatureSelection,
-        ProviderDraft, TranslationProviderDraft, TranslationService, TranslationUpdate,
+        ConnectionTest, CredentialUpdate, EmailAi, EmailAiAction, EmailAiResult, EmailAiSettings,
+        FeatureSelection, ProviderDraft, TranslationProviderDraft, TranslationService,
+        TranslationUpdate,
     },
     error::IpcError,
     events::{CoreEvent, EVENT_NAME},
@@ -110,6 +111,20 @@ pub async fn retry_email_ai_cleanup(
 ) -> Result<EmailAiSettings, IpcError> {
     update_settings(app, state, |ai| ai.retry_cleanup()).await
 }
+
+#[tauri::command]
+pub async fn list_email_ai_models(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    endpoint: String,
+    credential: CredentialUpdate,
+) -> Result<Vec<String>, IpcError> {
+    let email_ai = state.email_ai()?;
+    Ok(email_ai
+        .list_models(id.as_deref(), &endpoint, &credential)
+        .await?)
+}
+
 #[tauri::command]
 pub async fn test_email_ai_connection(
     state: State<'_, AppState>,

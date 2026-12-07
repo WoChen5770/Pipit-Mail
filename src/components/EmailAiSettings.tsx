@@ -276,7 +276,7 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
                   {feedback(testId)}
                 </li>;
               })}
-            </ul> : <p className="settings-help email-ai-provider-note">尚未添加模型，可在「编辑」中添加模型 ID。</p>}
+            </ul> : <p className="settings-help email-ai-provider-note">可在「编辑」中获取并选择模型。</p>}
             {deleting === provider.id && <div className="email-ai-delete" role="group" aria-label="确认删除服务商">
               <p>确定删除服务商「{provider.name}」及其模型配置？</p>
               {currentModel?.provider.id === provider.id && <p>{translationService !== "ai_model"

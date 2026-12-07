@@ -25,12 +25,22 @@ impl ReminderMode {
 #[derive(Debug, Deserialize)]
 pub struct TodoFields {
     pub title: String,
+    pub details: Option<String>,
     pub deadline_date: Option<String>,
     pub deadline_at: Option<i64>,
     pub reminder_mode: ReminderMode,
     pub custom_reminder_at: Option<i64>,
     #[serde(default)]
     pub rearm_reminder: bool,
+}
+
+impl TodoFields {
+    pub(super) fn normalized_details(&self) -> Option<&str> {
+        self.details
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
 }
 
 pub(super) struct Schedule {

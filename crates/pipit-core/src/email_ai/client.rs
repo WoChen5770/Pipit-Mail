@@ -1,8 +1,8 @@
 use super::{
-    config::{is_loopback, TargetLanguage, TranslationService},
+    config::{is_loopback, valid_model_id, TargetLanguage, TranslationService},
     store::PreparedRoute,
 };
-use crate::{CoreError, Result};
+use crate::{secrets::Secret, CoreError, Result};
 use futures_util::{stream, StreamExt};
 use reqwest::{
     header::{HeaderValue, AUTHORIZATION, USER_AGENT},
@@ -52,6 +52,16 @@ struct Choice {
 #[derive(Deserialize)]
 struct CompletionMessage {
     content: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ModelList {
+    data: Vec<ListedModel>,
+}
+
+#[derive(Deserialize)]
+struct ListedModel {
+    id: String,
 }
 
 #[derive(Serialize)]
@@ -135,11 +145,8 @@ impl ChatClient {
                 },
             ],
         };
-        let mut request = self.post(&model.endpoint).json(&body);
-        if let Some(key) = &model.key {
-            let value = Zeroizing::new(format!("Bearer {}", key.expose()));
-            request = request.header(AUTHORIZATION, credential_header(&value, model.service)?);
-        }
+        let request =
+            model_authorization(self.post(&model.endpoint).json(&body), model.key.as_ref())?;
         let bytes = self.send(request, model.service).await?;
         let completion: Completion =
             serde_json::from_slice(&bytes).map_err(|_| invalid_response())?;
@@ -169,6 +176,32 @@ impl ChatClient {
             .map(|content| content.trim().to_owned())
             .filter(|content| !content.is_empty())
             .ok_or_else(invalid_response)
+    }
+
+    pub async fn list_models(&self, endpoint: &Url, key: Option<&Secret>) -> Result<Vec<String>> {
+        let request = model_authorization(self.http_client(endpoint).get(endpoint.clone()), key)?;
+        let bytes = self
+            .send(request, TranslationService::AiModel)
+            .await
+            .map_err(|error| match error {
+                CoreError::InvalidInput(_) => CoreError::InvalidInput(
+                    "模型服务无法提供模型列表，请检查接口地址和服务商支持情况".into(),
+                ),
+                other => other,
+            })?;
+        let list: ModelList = serde_json::from_slice(&bytes)
+            .map_err(|_| CoreError::Network("模型服务未返回有效的模型列表，请重试".into()))?;
+        let mut ids: Vec<_> = list
+            .data
+            .into_iter()
+            .filter_map(|entry| {
+                let id = entry.id.trim();
+                valid_model_id(id).then(|| id.to_owned())
+            })
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
     }
 
     pub async fn translate_batch(
@@ -338,12 +371,15 @@ impl ChatClient {
     }
 
     fn post(&self, endpoint: &Url) -> RequestBuilder {
-        let client = if is_loopback(endpoint) {
+        self.http_client(endpoint).post(endpoint.clone())
+    }
+
+    fn http_client(&self, endpoint: &Url) -> &Client {
+        if is_loopback(endpoint) {
             &self.loopback
         } else {
             &self.remote
-        };
-        client.post(endpoint.clone())
+        }
     }
 
     async fn send(&self, request: RequestBuilder, service: TranslationService) -> Result<Vec<u8>> {
@@ -477,6 +513,19 @@ fn credential_header(value: &str, service: TranslationService) -> Result<HeaderV
     })?;
     header.set_sensitive(true);
     Ok(header)
+}
+
+fn model_authorization(request: RequestBuilder, key: Option<&Secret>) -> Result<RequestBuilder> {
+    match key {
+        Some(key) => {
+            let value = Zeroizing::new(format!("Bearer {}", key.expose()));
+            Ok(request.header(
+                AUTHORIZATION,
+                credential_header(&value, TranslationService::AiModel)?,
+            ))
+        }
+        None => Ok(request),
+    }
 }
 
 fn network_error(error: reqwest::Error, service: TranslationService) -> CoreError {

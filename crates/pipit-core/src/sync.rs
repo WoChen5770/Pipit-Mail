@@ -16,6 +16,7 @@ use crate::{
     mailbox::inbox_unread,
     protocol::{imap_request, ImapConnection},
     provider::AuthType,
+    reader::ReaderCache,
     CoreError, Result,
 };
 use async_imap::extensions::idle::IdleResponse;
@@ -92,6 +93,7 @@ pub struct MailSync {
     pub blobs: BlobStore,
     pub accounts: Arc<Accounts>,
     pub(crate) compose_assets_gate: std::sync::Mutex<()>,
+    pub(crate) reader_cache: ReaderCache,
     emit: Box<dyn Fn(CoreEvent) + Send + Sync>,
     workers: Mutex<HashMap<String, Worker>>,
     contact_worker: Mutex<Option<JoinHandle<()>>>,
@@ -114,6 +116,7 @@ impl MailSync {
             blobs,
             accounts,
             compose_assets_gate: std::sync::Mutex::new(()),
+            reader_cache: ReaderCache::default(),
             emit: Box::new(emit),
             workers: Mutex::new(HashMap::new()),
             contact_worker: Mutex::new(None),
@@ -419,22 +422,30 @@ impl MailSync {
 
     pub async fn raw_message(&self, id: &str) -> Result<Vec<u8>> {
         let source = self.source(id)?;
-        if let Some(path) = source.path {
-            return self.blobs.read_eml(&path);
+        self.read_raw_source(id, &source).await.map(|(raw, _)| raw)
+    }
+
+    pub(crate) async fn read_raw_source(
+        &self,
+        id: &str,
+        source: &Source,
+    ) -> Result<(Vec<u8>, String)> {
+        if let Some(path) = &source.path {
+            return Ok((self.blobs.read_eml(path)?, path.clone()));
         }
         self.foreground_fetches.fetch_add(1, Ordering::AcqRel);
         let _foreground = Foreground(&self.foreground_fetches);
         self.foreground_started.notify_waiters();
         let account = self.accounts.get(&source.account_id)?;
         let mut connection = self.accounts.imap(&account).await?;
-        let raw = self.fetch_raw(&mut connection, id, &source).await?;
+        let fetched = self.fetch_raw(&mut connection, id, source).await?;
         let _ = tokio::time::timeout(Duration::from_secs(2), connection.session.logout()).await;
         let _ = self.process_arrivals(&source.account_id);
         self.changed(&source.account_id);
-        Ok(raw)
+        Ok(fetched)
     }
 
-    fn source(&self, id: &str) -> Result<Source> {
+    pub(crate) fn source(&self, id: &str) -> Result<Source> {
         self.database.with_connection(|db| {
             db.query_row(
                 "SELECT account_id,date,eml_path FROM messages WHERE id=?1",
@@ -461,7 +472,7 @@ impl MailSync {
         connection: &mut ImapConnection,
         id: &str,
         source: &Source,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, String)> {
         let candidates = self.message_locations(id)?;
         for location in &candidates {
             let remote = imap_request(connection.session.examine(&location.name)).await?;
@@ -483,8 +494,8 @@ impl MailSync {
             })
             .await?;
             if let Some(raw) = raw {
-                self.cache_body(id, source, &raw).await?;
-                return Ok(raw);
+                let path = self.cache_body(id, source, &raw).await?;
+                return Ok((raw, path));
             }
         }
         Err(CoreError::NotFound(
@@ -492,7 +503,7 @@ impl MailSync {
         ))
     }
 
-    async fn cache_body(&self, id: &str, source: &Source, raw: &[u8]) -> Result<()> {
+    async fn cache_body(&self, id: &str, source: &Source, raw: &[u8]) -> Result<String> {
         let month = DateTime::from_timestamp(source.date, 0)
             .map(|date| date.format("%Y-%m").to_string())
             .unwrap_or_else(|| Utc::now().format("%Y-%m").to_string());
@@ -534,7 +545,7 @@ impl MailSync {
             self.changed(&account);
             self.wake(Some(&account)).await;
         }
-        Ok(())
+        Ok(blob.id)
     }
 
     async fn background_bodies(&self, account: &Account) {
@@ -594,10 +605,10 @@ impl MailSync {
     }
 }
 
-struct Source {
+pub(crate) struct Source {
     account_id: String,
     date: i64,
-    path: Option<String>,
+    pub(crate) path: Option<String>,
 }
 
 struct Foreground<'a>(&'a AtomicUsize);
