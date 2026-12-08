@@ -8,6 +8,7 @@ import { useEmailAiStore } from "./email-ai-store";
 const defaultPreferences: Preferences = {
   ui_style: "warm_editorial",
   show_list_avatars: true,
+  hidden_unified_views: [],
   sidebar_count_mode: "unread",
   group_matching_messages: false,
   full_sync_interval_minutes: 5,

@@ -112,11 +112,25 @@ pub enum SidebarCountMode {
     All,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnifiedView {
+    Inbox,
+    Starred,
+    Sent,
+    Drafts,
+    Contacts,
+    AiSummary,
+    Todos,
+    Attachments,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Preferences {
     pub ui_style: UiStyle,
     pub show_list_avatars: bool,
+    pub hidden_unified_views: Vec<UnifiedView>,
     pub sidebar_count_mode: SidebarCountMode,
     pub group_matching_messages: bool,
     pub full_sync_interval_minutes: u32,
@@ -173,6 +187,7 @@ impl Default for Preferences {
         Self {
             ui_style: UiStyle::WarmEditorial,
             show_list_avatars: true,
+            hidden_unified_views: Vec::new(),
             sidebar_count_mode: SidebarCountMode::Unread,
             group_matching_messages: false,
             full_sync_interval_minutes: 5,
@@ -288,6 +303,7 @@ mod tests {
         let mut preferences = paths.preferences().unwrap();
         preferences.ui_style = UiStyle::QuietPaper;
         preferences.show_list_avatars = false;
+        preferences.hidden_unified_views = vec![UnifiedView::Attachments, UnifiedView::AiSummary];
         preferences.load_remote_images = true;
         preferences.sidebar_count_mode = SidebarCountMode::All;
         preferences.group_matching_messages = true;
@@ -323,6 +339,7 @@ mod tests {
             let preferences = paths.preferences().unwrap();
             assert_eq!(preferences.ui_style, UiStyle::WarmEditorial);
             assert!(preferences.show_list_avatars);
+            assert!(preferences.hidden_unified_views.is_empty());
         }
     }
 }

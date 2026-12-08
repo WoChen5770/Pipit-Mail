@@ -1881,7 +1881,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
   pointer-events: auto;
   width: 100%;
   max-width: 1060px;
-  height: min(760px, calc(100vh - var(--window-titlebar-height, 0px) - 48px));
+  height: min(720px, calc(100vh - var(--window-titlebar-height, 0px) - 48px));
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 18px;
@@ -1894,10 +1894,10 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 .settings-close-btn {
   position: absolute;
-  right: 22px;
-  top: 20px;
-  width: 30px;
-  height: 30px;
+  right: 16px;
+  top: 18px;
+  width: 28px;
+  height: 28px;
   border-radius: 8px;
   display: grid;
   place-items: center;
@@ -1910,7 +1910,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
 
 .settings-layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); height: 100%; }
 .settings-nav {
-  padding: 22px 14px 18px;
+  padding: 20px 12px 14px;
   background: var(--sidebar);
   border-right: 1px solid var(--sidebar-border);
   display: flex;
@@ -1918,16 +1918,16 @@ input[type="checkbox"] { accent-color: var(--primary); }
   overflow: hidden;
 }
 .settings-nav-title {
-  padding: 0 10px 16px;
+  padding: 0 10px 12px;
   font-family: var(--heading-font);
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
   color: var(--foreground);
 }
 .settings-nav-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
-.settings-nav-group { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; }
+.settings-nav-group { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
 .settings-nav-group > span {
-  padding: 10px 10px 6px;
+  padding: 9px 10px 5px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -1938,10 +1938,10 @@ input[type="checkbox"] { accent-color: var(--primary); }
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 36px;
-  padding: 0 11px;
+  height: 33px;
+  padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: 8px;
   background: transparent;
   color: var(--nav-fg);
   text-align: left;
@@ -1961,7 +1961,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .settings-nav-group > button[aria-current="page"] svg { opacity: 1; color: var(--primary); }
 .settings-nav-foot {
   margin-top: auto;
-  padding: 12px 10px 0;
+  padding: 10px 10px 0;
   border-top: 1px solid var(--border);
   font-size: 11.5px;
   color: var(--muted-foreground);
@@ -1969,19 +1969,45 @@ input[type="checkbox"] { accent-color: var(--primary); }
   justify-content: space-between;
 }
 
-.settings-content { overflow: auto; padding: 28px 34px 36px; background: var(--reader); }
-.settings-section { display: flex; flex-direction: column; gap: 20px; }
-.settings-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-right: 36px; }
-.settings-section-heading h2 { margin: 0 0 5px; font-family: var(--heading-font); font-size: 22px; font-weight: 700; color: var(--foreground); }
-.settings-section-heading p, .settings-help { margin: 0; color: var(--muted-foreground); font-size: 13px; line-height: 1.6; }
+.settings-content {
+  overflow: auto;
+  padding: 26px 56px 32px 32px;
+  background: var(--reader);
+}
+.settings-tab-panel { width: 100%; max-width: 680px; margin: 0 auto; }
+.settings-section { display: flex; flex-direction: column; gap: 16px; }
+.settings-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 2px; }
+.settings-section-heading h2 { margin: 0 0 4px; font-family: var(--heading-font); font-size: 20px; line-height: 1.25; font-weight: 700; letter-spacing: -0.01em; color: var(--foreground); }
+.settings-section-heading p, .settings-help { margin: 0; color: var(--muted-foreground); font-size: 12.5px; line-height: 1.55; }
 
 .settings-card {
   background: var(--settings-card-bg);
   border: 1px solid var(--settings-card-border);
-  border-radius: 14px;
+  border-radius: 12px;
   overflow: hidden;
 }
-.settings-presets-card { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+.settings-presets-card { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+/* Card header shared by setting cards that carry a title and a description. */
+.settings-card-head {
+  display: grid;
+  gap: 3px;
+  padding: 13px 18px 12px;
+  border-bottom: 1px solid var(--settings-card-border);
+}
+.settings-card-head h3 { margin: 0; color: var(--foreground); font-size: 13.5px; font-weight: 650; }
+.settings-card-head .settings-help { font-size: 12px; }
+.settings-unified-views { container-type: inline-size; }
+.settings-unified-view-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--settings-card-border);
+}
+.settings-unified-view-options > .settings-toggle { background: var(--settings-card-bg); }
+@container (max-width: 320px) {
+  .settings-unified-view-options { grid-template-columns: minmax(0, 1fr); }
+}
+.settings-value { color: var(--muted-foreground); font-size: 13px; }
 .settings-card-title {
   display: flex;
   align-items: center;
@@ -1993,16 +2019,16 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 .settings-card-sub { font-size: 12px; font-weight: 450; color: var(--muted-foreground); }
 
-.theme-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.theme-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .theme-card {
   position: relative;
-  border-radius: 12px;
-  padding: 10px;
+  border-radius: 10px;
+  padding: 8px;
   background: var(--settings-preset-bg);
   border: 1.5px solid var(--settings-card-border);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   text-align: left;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
@@ -2013,10 +2039,10 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 .theme-card-check {
   position: absolute;
-  right: 8px;
-  top: 8px;
-  width: 18px;
-  height: 18px;
+  right: 7px;
+  top: 7px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: var(--primary);
   color: var(--primary-foreground);
@@ -2026,7 +2052,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 
 .theme-preview {
-  height: 68px;
+  height: 56px;
   border-radius: 8px;
   display: flex;
   overflow: hidden;
@@ -2080,30 +2106,30 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 .theme-card p { margin: 0; font-size: 10.5px; color: var(--muted-foreground); line-height: 1.4; letter-spacing: -0.01em; }
 
-.settings-card.settings-card-padded { padding: 18px 20px; display: grid; gap: 15px; }
+.settings-card.settings-card-padded { padding: 14px 18px; display: grid; gap: 12px; }
 .settings-toggle, .settings-field-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  min-height: 68px;
-  padding: 16px 20px;
+  min-height: 44px;
+  padding: 6px 18px;
   font-size: 13.5px;
 }
 .settings-card > :is(.settings-toggle, .settings-field-row) + :is(.settings-toggle, .settings-field-row) {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--settings-card-border);
 }
 .settings-toggle strong, .settings-field-row strong { display: block; font-weight: 580; color: var(--foreground); }
-.settings-toggle small, .settings-field-row small { display: block; margin-top: 3px; color: var(--muted-foreground); font-size: 12px; line-height: 1.5; }
+.settings-toggle small, .settings-field-row small { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; line-height: 1.5; }
 .settings-select { width: 164px; flex-shrink: 0; }
 .settings-toggle input[role="switch"] {
   appearance: none;
   position: relative;
-  width: 40px;
-  height: 22px;
+  width: 36px;
+  height: 20px;
   flex-shrink: 0;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--muted-foreground) 32%, var(--border));
+  background: color-mix(in srgb, var(--muted-foreground) 30%, var(--border));
   transition: background-color var(--menu-transition-duration) linear;
   cursor: pointer;
 }
@@ -2113,8 +2139,8 @@ input[type="checkbox"] { accent-color: var(--primary); }
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: #fffdf9;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
@@ -2125,16 +2151,15 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .settings-toggle input[role="switch"]:checked::before { opacity: 0; }
 .settings-toggle input[role="switch"]:checked::after { opacity: 1; }
 
-.settings-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; padding: 18px 20px; }
+.settings-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px 18px 12px; }
 .settings-form-grid .settings-help { grid-column: 1 / -1; }
 .email-ai-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .email-ai-settings, .email-ai-editor { min-width: 0; container-type: inline-size; overflow-wrap: anywhere; }
 .email-ai-settings > .settings-section-heading { flex-wrap: wrap; }
-.email-ai-features .settings-toggle { min-height: 50px; padding-block: 12px; }
 .email-ai-features .settings-field-row { flex-wrap: wrap; gap: 8px 16px; }
 .email-ai-features .settings-select { max-width: 100%; }
 .email-ai-feature-hint, .email-ai-provider-note, .email-ai-delete {
-  padding: 12px 20px;
+  padding: 10px 18px;
   border-top: 1px solid var(--settings-card-border);
 }
 .email-ai-feature-hint { background: var(--subtle-surface); color: var(--fg-secondary); }
@@ -2160,15 +2185,15 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 .email-ai-section-bar h3, .email-ai-provider-tools > span { display: inline-flex; align-items: center; gap: 7px; }
 .email-ai-section-bar h4 { flex: 1 1 10ch; min-width: 0; }
-.email-ai-current-model { padding: 12px 20px; }
+.email-ai-current-model { padding: 7px 18px; }
 .email-ai-current-model p { display: grid; gap: 2px; min-width: 0; flex: 1 1 10rem; margin: 0; font-size: 13px; }
 .email-ai-current-model strong { color: var(--fg-secondary); font-size: 12px; font-weight: 600; }
-.email-ai-provider-details { gap: 5px; padding: 14px 20px 10px; }
+.email-ai-provider-details { gap: 5px; padding: 12px 18px 9px; }
 .email-ai-endpoint { position: relative; }
 .email-ai-endpoint, .email-ai-provider-tools > span { margin: 0; color: var(--muted-foreground); font-size: 12px; }
 .email-ai-endpoint, .email-ai-model-row code { -webkit-user-select: text; user-select: text; }
-.email-ai-model-list { list-style: none; margin: 0; padding: 0 20px; border-top: 1px solid var(--settings-card-border); }
-.email-ai-model-row { padding: 8px 0; }
+.email-ai-model-list { list-style: none; margin: 0; padding: 0 18px; border-top: 1px solid var(--settings-card-border); }
+.email-ai-model-row { padding: 5px 0; }
 .email-ai-model-row + .email-ai-model-row { border-top: 1px solid var(--settings-card-border); }
 .email-ai-model-row code { min-width: 0; font: 13px/1.5 var(--font-mono, monospace); }
 .email-ai-model-choice { display: inline-flex; align-items: center; gap: 8px; min-width: 0; min-height: 34px; font-size: 13px; cursor: pointer; }
@@ -2216,7 +2241,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
   .settings-layout:has(.email-ai-settings) .settings-nav-foot { flex-wrap: wrap; padding: 6px 2px; }
   .settings-layout:has(.email-ai-settings) .settings-content { padding: 20px 12px; }
 }
-.settings-test { padding: 14px 20px; border-top: 1px solid var(--border); }
+.settings-test { padding: 8px 18px; border-top: 1px solid var(--settings-card-border); }
 .settings-test p { margin-top: 8px; font-size: 12px; color: var(--muted-foreground); }
 
 .account-settings-card {
@@ -2224,7 +2249,8 @@ input[type="checkbox"] { accent-color: var(--primary); }
   width: 100%;
   align-items: center;
   gap: 12px;
-  padding: 13px 16px;
+  min-height: 44px;
+  padding: 6px 18px;
   border: 1px solid var(--settings-card-border);
   border-radius: 12px;
   background: var(--settings-card-bg);
@@ -2238,7 +2264,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 11px 14px;
+  padding: 7px 14px;
   text-align: left;
   border-radius: inherit;
 }

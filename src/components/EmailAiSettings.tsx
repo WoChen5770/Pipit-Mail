@@ -244,9 +244,11 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
           onClick={clearSelection}>一键取消选择</Button>
       </div>}
       {feedback("selection")}
-      <section className="settings-card settings-card-padded email-ai-scheduling" aria-label="AI 调用调度">
-        <h3>AI 调用调度</h3>
-        <p className="settings-help">测试连接与手动操作优先。使用当前模型的翻译、摘要与总结共享调度。</p>
+      <section className="settings-card email-ai-scheduling" aria-label="AI 调用调度">
+        <div className="settings-card-head">
+          <h3>AI 调用调度</h3>
+          <p className="settings-help">测试连接与手动操作优先。使用当前模型的翻译、摘要与总结共享调度。</p>
+        </div>
         <div className="settings-field-row">
           <strong>调用方式</strong>
           <div className="email-ai-actions" role="radiogroup" aria-label="调用方式">
@@ -262,7 +264,7 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
           <Select className="settings-select" ariaLabel="并发数" align="end" value={String(settings.max_concurrency)}
             options={Array.from({ length: 9 }, (_, index) => String(index + 2)).map((value) => ({ value, label: value }))}
             disabled={disabled} onValueChange={(value) => selectScheduling({ max_concurrency: Number(value) })} />
-        </div> : <p className="settings-help">一次发送一个模型请求。</p>}
+        </div> : <div className="settings-field-row"><strong>执行方式</strong><span className="settings-value">一次发送一个模型请求</span></div>}
         {feedback("scheduling")}
       </section>
       {feedback("providers")}

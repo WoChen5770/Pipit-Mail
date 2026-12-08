@@ -1,19 +1,14 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { CircleAlert, ChevronRight, FileText, Folder as FolderIcon, Inbox, ListTodo, Paperclip, PenSquare, Plus, RefreshCw, Send, Settings, Sparkles, Star, UploadCloud, UsersRound, type LucideIcon } from "lucide-react";
+import { CircleAlert, ChevronRight, FileText, Folder as FolderIcon, PenSquare, Plus, RefreshCw, Settings } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import type { DraftMailbox } from "../lib/drafts";
 import { command, native } from "../lib/ipc";
 import { crossfadeSurface } from "../lib/surface-motion";
 import type { Account, Folder, SidebarCountMode, SidebarTotals } from "../lib/types";
-import { folderLabel, labels, useWorkspace, type View } from "../store";
+import { sidebarViews } from "../lib/unified-views";
+import { folderLabel, labels, useWorkspace } from "../store";
 import { FolderContextMenu, FolderEditor, type FolderEdit } from "./FolderActions";
 import { Button } from "./ui/button";
-
-const views: { id: Exclude<View, "correspondence">; icon: LucideIcon }[] = [
-  { id: "inbox", icon: Inbox }, { id: "starred", icon: Star }, { id: "sent", icon: Send },
-  { id: "drafts", icon: FileText }, { id: "outbox", icon: UploadCloud }, { id: "contacts", icon: UsersRound },
-  { id: "ai-summary", icon: Sparkles }, { id: "todos", icon: ListTodo }, { id: "attachments", icon: Paperclip },
-];
 
 const syncLabels: Record<string, string> = {
   waiting: "等待同步",
@@ -64,7 +59,7 @@ function FolderBranch({ node, depth, mode, countFor, primaryDraftId, onEdit }: {
   const primaryDraft = !!folder && folder.id === primaryDraftId;
   const draft = primaryDraft || folder?.role === "drafts";
   const label = primaryDraft ? labels.drafts : folder && !draft ? folderLabel(folder, node.name) : node.name;
-  const Icon = draft ? FileText : views.find((view) => view.id === folder?.role)?.icon ?? FolderIcon;
+  const Icon = draft ? FileText : sidebarViews.find((view) => view.id === folder?.role)?.icon ?? FolderIcon;
   const active = folder && (draft
     ? draftScope?.account_id === folder.account_id && draftScope.folder_id === (primaryDraft ? undefined : folder.id)
     : folder.id === folderId);
@@ -178,6 +173,9 @@ export function Sidebar({ width, pendingTodoCount, onCompose }: {
     }, () => {});
     return () => { current = false; };
   }, [accounts.length, folders.folders, revision, setDraftMailboxes]);
+  const visibleViews = sidebarViews.filter(({ id }) => id === "outbox"
+    ? folders.outbox_count > 0 : !preferences.hidden_unified_views.includes(id));
+  const showUnifiedViews = visibleViews.some(({ id }) => id !== "outbox");
   const inboxCount = mode === "all" ? totals?.inbox ?? 0 : folders.inbox_unread;
   const draftByAccount = new Map(draftMailboxes?.map((mailbox) => [mailbox.account_id, mailbox]));
   const countFor = (folder: Folder) => {
@@ -210,9 +208,9 @@ export function Sidebar({ width, pendingTodoCount, onCompose }: {
       <kbd>{/Mac/.test(navigator.platform) ? "⌘N" : "Ctrl N"}</kbd>
     </button>
     <div className="sidebar-scroll" data-crossfade-surface="sidebar">
-      <div className="section-label">统一视图</div>
-      <nav className="space-y-0.5" aria-label="统一视图">
-        {views.filter(({ id }) => id !== "outbox" || folders.outbox_count > 0).map(({ id, icon: Icon }) => {
+      {showUnifiedViews && <div className="section-label">统一视图</div>}
+      {visibleViews.length > 0 && <nav className="space-y-0.5" aria-label={showUnifiedViews ? "统一视图" : labels.outbox}>
+        {visibleViews.map(({ id, icon: Icon }) => {
           const active = (view === id && (id !== "drafts" || !draftScope?.account_id)) || (id === "contacts" && view === "correspondence");
           return <button key={id} onClick={() => setView(id, undefined, true)} aria-current={active ? "page" : undefined} className={"nav-item" + (active ? " active" : "")}>
             <Icon size={15.5} /><span className="truncate">{labels[id]}</span>
@@ -222,8 +220,8 @@ export function Sidebar({ width, pendingTodoCount, onCompose }: {
             {id === "todos" && pendingTodoCount != null && <span className="count" title={pendingTodoCount + " 项待处理"}>{pendingTodoCount}</span>}
           </button>;
         })}
-      </nav>
-      <div className="section-label mt-5">邮箱账户</div>
+      </nav>}
+      <div className={visibleViews.length > 0 ? "section-label mt-5" : "section-label"}>邮箱账户</div>
       {accounts.map((account) => {
         const accountFolders = folders.folders.filter((folder) => folder.account_id === account.id);
         const accountInbox = mode === "all" ? totals?.account_inboxes[account.id] ?? 0

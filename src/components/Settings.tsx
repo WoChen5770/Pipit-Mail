@@ -8,14 +8,16 @@ import { command, native } from "../lib/ipc";
 import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from "../lib/surface-motion";
 import { draftAutosaveIntervals } from "../lib/compose-policy";
 import type { Preferences, UiStyle } from "../lib/types";
+import { configurableUnifiedViews, type UnifiedView } from "../lib/unified-views";
+import { labels } from "../store";
 import { AccountSettingsList } from "./Accounts";
 import { Signatures } from "./Signatures";
 import { Rules } from "./Rules";
 import { EmailAiSettings, type EmailAiSettingsPage } from "./EmailAiSettings";
 
-type Tab = "appearance" | "reading" | "compose" | "sync" | "accounts" | "signatures" | "rules" | EmailAiSettingsPage;
+type Tab = "appearance" | "reading" | "sync" | "accounts" | "signatures" | "rules" | EmailAiSettingsPage;
 const groups: { label: string; tabs: { id: Tab; label: string; icon: typeof Palette }[] }[] = [
-  { label: "界面与习惯", tabs: [{ id: "appearance", label: "外观与主题", icon: Palette }, { id: "reading", label: "阅读与列表", icon: Mail }, { id: "compose", label: "撰写与草稿", icon: PenLine }, { id: "sync", label: "同步与通知", icon: BellRing }] },
+  { label: "界面与习惯", tabs: [{ id: "appearance", label: "外观与主题", icon: Palette }, { id: "reading", label: "阅读与草稿", icon: Mail }, { id: "sync", label: "同步与通知", icon: BellRing }] },
   { label: "邮箱与自动化", tabs: [{ id: "accounts", label: "邮箱账户", icon: User }, { id: "signatures", label: "邮件签名", icon: PenLine }, { id: "rules", label: "收信规则", icon: Filter }] },
   { label: "邮件工具", tabs: [
     { id: "models", label: "模型配置", icon: Bot },
@@ -52,6 +54,10 @@ export function Settings() {
     finally { setTestingNotification(false); }
   };
   const update = (patch: Partial<Preferences>) => { void updatePreferences({ ...useAppStore.getState().preferences, ...patch }).catch(() => {}); };
+  const setUnifiedViewVisible = (id: UnifiedView, visible: boolean) => {
+    const hidden = useAppStore.getState().preferences.hidden_unified_views;
+    update({ hidden_unified_views: visible ? hidden.filter((entry) => entry !== id) : [...hidden, id] });
+  };
   const switchTab = (next: Tab) => {
     if (next === tab) cancelPendingCrossfade("settings");
     else crossfadeSurface("settings", () => setTab(next));
@@ -106,14 +112,25 @@ export function Settings() {
             </div>
             <Toggle label="列表显示发件人头像" description="在邮件列表左侧展示发件人首字柔色头像" checked={preferences.show_list_avatars} onChange={(checked) => update({ show_list_avatars: checked })} />
           </div>
+          <section className="settings-card settings-unified-views" aria-labelledby="settings-unified-views-title">
+            <div className="settings-card-head">
+              <h3 id="settings-unified-views-title">统一视图</h3>
+              <p className="settings-help">选择主界面侧栏显示的入口。</p>
+            </div>
+            <div className="settings-unified-view-options">
+              {configurableUnifiedViews.map(({ id }) => <Toggle key={id} label={labels[id]}
+                checked={!preferences.hidden_unified_views.includes(id)} onChange={(visible) => setUnifiedViewVisible(id, visible)} />)}
+            </div>
+          </section>
         </section>}
-        {tab === "reading" && <section className="settings-section"><div className="settings-section-heading"><div><h2>阅读与列表</h2><p>专注正文，控制邮件如何呈现。</p></div></div><div className="settings-card"><Toggle label="自动聚合相关邮件" description="合并相同发件人和主题的邮件，以及两人持续往来回复的对话邮件。" checked={preferences.group_matching_messages} onChange={(checked) => update({ group_matching_messages: checked })} /><Toggle label="默认加载远程图片" description="开启后，打开邮件时会连接图片所在的网站。" checked={preferences.load_remote_images} onChange={(checked) => update({ load_remote_images: checked })} /></div></section>}
-        {tab === "sync" && <section className="settings-section"><div className="settings-section-heading"><div><h2>同步与通知</h2><p>保持邮件及时更新，也保留安静时刻。</p></div></div><div className="settings-card settings-form-grid"><div className="field-label"><span>所有文件夹检查间隔</span><Select ariaLabel="所有文件夹检查间隔" value={String(preferences.full_sync_interval_minutes)} onValueChange={(value) => update({ full_sync_interval_minutes: Number(value) })} options={intervalChoices(folderSyncMinutes, preferences.full_sync_interval_minutes).map((minutes) => ({ value: String(minutes), label: `${minutes} 分钟` }))} /></div><div className="field-label"><span>备用轮询间隔</span><Select ariaLabel="备用轮询间隔" value={String(preferences.fallback_poll_interval_seconds)} onValueChange={(value) => update({ fallback_poll_interval_seconds: Number(value) })} options={intervalChoices(inboxPollSeconds, preferences.fallback_poll_interval_seconds).map((seconds) => ({ value: String(seconds), label: seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒` }))} /></div><p className="settings-help">收件箱优先使用 IMAP IDLE 接收变化。服务器无法使用 IDLE 时，按备用间隔检查。</p></div><div className="settings-card"><Toggle label="关闭窗口时留在系统托盘" checked={preferences.close_to_tray} onChange={(checked) => update({ close_to_tray: checked })} /><Toggle label="静音所有新邮件通知" checked={preferences.notifications_muted} onChange={(checked) => update({ notifications_muted: checked })} />{native && navigator.platform.startsWith("Mac") && <div className="settings-test"><Button type="button" variant="outline" size="sm" disabled={testingNotification} onClick={() => void testNotification()}>{testingNotification ? "正在测试…" : "发送测试通知"}</Button>{notificationNotice && <p role="status">{notificationNotice}</p>}</div>}</div></section>}
-        {tab === "accounts" && <AccountSettingsList />}
-        {tab === "compose" && <section className="settings-section">
-          <div className="settings-section-heading"><div><h2>撰写与草稿</h2><p>选择撰写时的草稿保存方式。</p></div></div>
+        {tab === "reading" && <section className="settings-section">
+          <div className="settings-section-heading"><div><h2>阅读与草稿</h2><p>控制邮件如何呈现，以及撰写时的草稿保存方式。</p></div></div>
           <div className="settings-card">
-            <Toggle label="是否定时保存草稿" description="开启并设置间隔后，只对本次编辑过标题或正文的邮件定时保存。" checked={preferences.draft_autosave_enabled} onChange={(checked) => update({ draft_autosave_enabled: checked })} />
+            <Toggle label="自动聚合相关邮件" description="合并相同发件人和主题的邮件，以及两人持续往来回复的对话邮件。" checked={preferences.group_matching_messages} onChange={(checked) => update({ group_matching_messages: checked })} />
+            <Toggle label="默认加载远程图片" description="开启后，打开邮件时会连接图片所在的网站。" checked={preferences.load_remote_images} onChange={(checked) => update({ load_remote_images: checked })} />
+          </div>
+          <div className="settings-card">
+            <Toggle label="定时保存草稿" description="开启并设置间隔后，只对本次编辑过标题或正文的邮件定时保存。" checked={preferences.draft_autosave_enabled} onChange={(checked) => update({ draft_autosave_enabled: checked })} />
             <div className="settings-field-row">
               <span><strong>定时间隔</strong><small>{preferences.draft_autosave_enabled && preferences.draft_autosave_interval_seconds === null ? "请选择定时间隔" : "没有新的修改时，不会重复保存。"}</small></span>
               <Select className="settings-select" ariaLabel="定时间隔" disabled={!preferences.draft_autosave_enabled} value={String(preferences.draft_autosave_interval_seconds ?? "unset")}
@@ -122,6 +139,8 @@ export function Settings() {
             </div>
           </div>
         </section>}
+        {tab === "sync" && <section className="settings-section"><div className="settings-section-heading"><div><h2>同步与通知</h2><p>保持邮件及时更新，也保留安静时刻。</p></div></div><div className="settings-card settings-form-grid"><div className="field-label"><span>所有文件夹检查间隔</span><Select ariaLabel="所有文件夹检查间隔" value={String(preferences.full_sync_interval_minutes)} onValueChange={(value) => update({ full_sync_interval_minutes: Number(value) })} options={intervalChoices(folderSyncMinutes, preferences.full_sync_interval_minutes).map((minutes) => ({ value: String(minutes), label: `${minutes} 分钟` }))} /></div><div className="field-label"><span>备用轮询间隔</span><Select ariaLabel="备用轮询间隔" value={String(preferences.fallback_poll_interval_seconds)} onValueChange={(value) => update({ fallback_poll_interval_seconds: Number(value) })} options={intervalChoices(inboxPollSeconds, preferences.fallback_poll_interval_seconds).map((seconds) => ({ value: String(seconds), label: seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒` }))} /></div><p className="settings-help">收件箱优先使用 IMAP IDLE 接收变化。服务器无法使用 IDLE 时，按备用间隔检查。</p></div><div className="settings-card"><Toggle label="关闭窗口时留在系统托盘" checked={preferences.close_to_tray} onChange={(checked) => update({ close_to_tray: checked })} /><Toggle label="静音所有新邮件通知" checked={preferences.notifications_muted} onChange={(checked) => update({ notifications_muted: checked })} />{native && navigator.platform.startsWith("Mac") && <div className="settings-test"><Button type="button" variant="outline" size="sm" disabled={testingNotification} onClick={() => void testNotification()}>{testingNotification ? "正在测试…" : "发送测试通知"}</Button>{notificationNotice && <p role="status">{notificationNotice}</p>}</div>}</div></section>}
+        {tab === "accounts" && <AccountSettingsList />}
         {tab === "signatures" && <Signatures />}
         {tab === "rules" && <Rules />}
         {emailPage && <EmailAiSettings page={emailPage} />}

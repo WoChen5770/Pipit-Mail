@@ -20,6 +20,17 @@ const tlsLabels = { tls: "TLS", starttls: "STARTTLS" };
 const providerLabels: Record<Provider, string> = {
   qq: "QQ 邮箱", generic: "企业邮箱 / IMAP", gmail: "Gmail", outlook: "Outlook / Microsoft 365",
 };
+const accountColors = [
+  "#286557", "#297a95", "#315eb0", "#6651b2", "#934392", "#ab3b63", "#b3443e",
+  "#b85e2b", "#966217", "#6d761f", "#4e7c39", "#2f815f", "#5f6e88", "#84583c",
+];
+
+function randomAccountColor(accounts: Account[]) {
+  const used = new Set(accounts.map(({ color }) => color.toLowerCase()));
+  const unused = accountColors.filter((color) => !used.has(color));
+  const choices = unused.length > 0 ? unused : accountColors;
+  return choices[Math.floor(Math.random() * choices.length)];
+}
 
 function endpointLabel(endpoint: Endpoint) {
   return endpoint.host + ":" + endpoint.port + " · " + tlsLabels[endpoint.tls];
@@ -118,7 +129,7 @@ export function AccountDetails({ original, setup, onBack }: Props) {
   const [settings, setSettings] = useState<AccountSettings>(() => original ?? {
     ...manual,
     display_name: "", email: setup!.match.email, provider: "generic", auth_type: "password",
-    sync_window_days: 90, color: "#286557", enabled: true, muted: false,
+    sync_window_days: 90, color: randomAccountColor(useAppStore.getState().accounts), enabled: true, muted: false,
     ...(profile && configuredSettings(profile)),
   });
   const [confirmed, setConfirmed] = useState<Partial<Record<Protocol, boolean>>>({});
