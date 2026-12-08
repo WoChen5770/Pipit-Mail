@@ -1,5 +1,6 @@
 use crate::{
     database::Database,
+    email_ai::enqueue_auto_arrival,
     events::{CoreEvent, MailNotice},
     mailbox::{decode_addresses, update_unread, MailAddress},
     sync::{enqueue_mutation, MailSync, Mutation},
@@ -337,53 +338,67 @@ fn evaluate(db: &Connection, rules: &[Rule], candidate: &Candidate) -> Result<Op
 
 impl MailSync {
     pub(crate) fn process_arrivals(&self, account_id: &str) -> Result<()> {
-        let (messages, updated) = self.database.with_connection(|db| {
-            let transaction = db.transaction()?;
-            let rules = read_rules(&transaction, true)?;
-            let candidates = {
-                let mut statement = transaction.prepare(&format!(
-                    "{CANDIDATES}
+        let intake = self.auto_digest_intake.lock().unwrap().clone();
+        let process = |auto_since| {
+            self.database.with_connection(|db| {
+                let transaction = db.transaction()?;
+                let rules = read_rules(&transaction, true)?;
+                let candidates = {
+                    let mut statement = transaction.prepare(&format!(
+                        "{CANDIDATES}
                     AND f.role='inbox' AND m.account_id=?1 AND m.is_arrival=1 AND m.rule_evaluated=0
                     ORDER BY m.eml_path IS NULL,m.date DESC LIMIT 200"
-                ))?;
-                let rows = statement.query_map([account_id], read_candidate)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            let account_muted = transaction.query_row(
-                "SELECT muted FROM accounts WHERE id=?1",
-                [account_id],
-                |row| row.get::<_, bool>(0),
-            )?;
-            let mut messages = Vec::new();
-            let mut updated = false;
-            for candidate in candidates {
-                let Some(outcome) = evaluate(&transaction, &rules, &candidate)? else {
-                    continue;
+                    ))?;
+                    let rows = statement.query_map([account_id], read_candidate)?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
                 };
-                updated |= outcome.updated;
-                transaction.execute(
-                    "UPDATE messages SET rule_evaluated=1,is_arrival=0 WHERE id=?1",
-                    [&candidate.id],
+                let account_muted = transaction.query_row(
+                    "SELECT muted FROM accounts WHERE id=?1",
+                    [account_id],
+                    |row| row.get::<_, bool>(0),
                 )?;
-                if !account_muted && !outcome.muted {
-                    messages.push(MailNotice {
-                        account_id: candidate.account,
-                        message_id: candidate.id,
-                        subject: candidate.subject,
-                        sender: if candidate.sender.is_empty() {
-                            candidate.sender_address
-                        } else {
-                            candidate.sender
-                        },
-                    });
+                let mut messages = Vec::new();
+                let mut updated = false;
+                for candidate in candidates {
+                    let Some(outcome) = evaluate(&transaction, &rules, &candidate)? else {
+                        continue;
+                    };
+                    updated |= outcome.updated;
+                    transaction.execute(
+                        "UPDATE messages SET rule_evaluated=1,is_arrival=0 WHERE id=?1",
+                        [&candidate.id],
+                    )?;
+                    if let Some(since) = auto_since {
+                        enqueue_auto_arrival(&transaction, &candidate.id, since)?;
+                    }
+                    if !account_muted && !outcome.muted {
+                        messages.push(MailNotice {
+                            account_id: candidate.account,
+                            message_id: candidate.id,
+                            subject: candidate.subject,
+                            sender: if candidate.sender.is_empty() {
+                                candidate.sender_address
+                            } else {
+                                candidate.sender
+                            },
+                        });
+                    }
                 }
+                if updated {
+                    update_unread(&transaction, account_id)?;
+                }
+                transaction.commit()?;
+                Ok((messages, updated))
+            })
+        };
+        let (messages, updated) = match intake {
+            Some(intake) => {
+                let result = intake.with_since(process)?;
+                intake.wake();
+                result
             }
-            if updated {
-                update_unread(&transaction, account_id)?;
-            }
-            transaction.commit()?;
-            Ok((messages, updated))
-        })?;
+            None => process(None)?,
+        };
         if updated {
             self.changed(account_id);
         }

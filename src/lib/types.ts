@@ -27,9 +27,14 @@ export interface EmailAiModel { model: string; enabled: boolean }
 export interface EmailAiProvider { id: string; name: string; endpoint: string; models: EmailAiModel[]; has_api_key: boolean }
 export interface EmailAiModelSelection { id: string; model: string }
 export interface EmailAiFeatures { translation_enabled: boolean; summarization_enabled: boolean; target_language: TargetLanguage }
+export interface AiScheduling { request_mode: "concurrent" | "queue"; max_concurrency: number }
+export type DigestDateRange = { type: "date_range"; start_date: string; end_date: string };
+export type AutoDigestScope = { type: "new_only" } | { type: "recent_days"; days: 1 | 3 | 7 } | DigestDateRange;
+export interface AutoDigestSelection { enabled: boolean; scope: AutoDigestScope; confirmed?: boolean }
+export interface AutoDigestPreview { pending: number; without_body: number }
 export type EmailTranslationService = "ai_model" | "microsoft" | "yandex" | "azure" | "deepl";
 export interface EmailTranslationProvider { name: string; endpoint: string; region: string; has_api_key: boolean }
-export interface EmailAiSettings extends EmailAiFeatures {
+export interface EmailAiSettings extends EmailAiFeatures, AiScheduling {
   providers: EmailAiProvider[];
   translation_service: EmailTranslationService;
   azure_translation: EmailTranslationProvider;
@@ -37,6 +42,10 @@ export interface EmailAiSettings extends EmailAiFeatures {
   translation_version: string;
   summarization_version: string;
   cleanup_pending: number;
+  auto_digest_enabled: boolean;
+  auto_digest_scope: AutoDigestScope;
+  auto_digest_since: number | null;
+  auto_digest_error: string | null;
 }
 export type ModelCredentialUpdate = { mode: "keep" } | { mode: "replace"; key: string } | { mode: "remove" };
 export interface EmailAiProviderDraft extends Omit<EmailAiProvider, "id" | "has_api_key"> { id: string | null; credential: ModelCredentialUpdate }
@@ -47,12 +56,37 @@ export interface EmailAiConnectionTest { model: string; endpoint_host: string }
 export interface EmailBodyTextEdit { index: number; source: string; text: string }
 export interface EmailTranslationUpdate { translated_subject: string | null; body_edits: EmailBodyTextEdit[] }
 export interface EmailSummary {
+  category: DigestCategory;
   title: string;
   details: string | null;
   deadline_date: string | null;
   deadline_at: number | null;
   source_excerpted?: boolean;
 }
+export type DigestCategory = "important" | "personal" | "notification" | "newsletter" | "promotion" | "other";
+export interface StoredEmailDigest extends EmailSummary {
+  message_id: string;
+  target_language: TargetLanguage;
+  created_at: number;
+  updated_at: number;
+  todo_id: string | null;
+}
+export type SummaryWindow = { type: "today" } | { type: "recent_days"; days: 3 | 7 } | DigestDateRange;
+export interface SummaryFilter { window: SummaryWindow; unread_only: boolean; account_id: string | null }
+export interface SummaryItem {
+  message_id: string;
+  account_id: string;
+  sender_name: string;
+  sender_address: string;
+  subject: string;
+  date: number;
+  is_read: boolean;
+  digest: EmailSummary | null;
+  todo_id: string | null;
+}
+export type SummaryProgress =
+  | { type: "started"; total: number }
+  | { type: "item"; message_id: string; completed: number; total: number; digest: EmailSummary | null; error: IpcError | null };
 export type EmailAiResult = {
   message_id: string; configuration_version: string; provider_id: string; provider_name: string; model: string; endpoint_host: string;
 } & (
@@ -205,4 +239,6 @@ export type CoreEvent =
   | { type: "unread_changed"; count: number }
   | { type: "preferences_changed" }
   | { type: "email_ai_settings_changed" }
+  | { type: "email_ai_digest_changed"; message_id: string }
+  | { type: "email_ai_digest_cache_cleared" }
   | { type: "new_mail"; messages: { message_id: string; account_id: string; subject: string; sender: string }[] };

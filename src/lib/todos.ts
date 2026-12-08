@@ -4,7 +4,8 @@ export type ReminderMode = "off" | "relative" | "custom";
 export type ReminderStatus = "processed" | "missed" | "denied" | "failed";
 
 type Deadline = Pick<EmailSummary, "deadline_date" | "deadline_at">;
-export type Todo = EmailSummary & {
+export type TodoContent = Pick<EmailSummary, "title" | "details" | "deadline_date" | "deadline_at">;
+export type Todo = TodoContent & {
   id: string;
   message_id: string;
   source_subject: string;
@@ -16,7 +17,7 @@ export type Todo = EmailSummary & {
   completed_at: number | null;
 };
 
-export type TodoFields = EmailSummary & {
+export type TodoFields = TodoContent & {
   reminder_mode: ReminderMode;
   custom_reminder_at: number | null;
   rearm_reminder: boolean;
@@ -63,7 +64,7 @@ function inputTime(date: string, time: string, previous?: number | null) {
   return Number.isFinite(value) && localDate(value) === date && localTime(value) === time ? value : null;
 }
 
-export function draftFrom(item: EmailSummary | Todo, now = nowSeconds()): TodoDraft {
+export function draftFrom(item: TodoContent | Todo, now = nowSeconds()): TodoDraft {
   const exact = item.deadline_at;
   const date = exact == null ? item.deadline_date ?? "" : localDate(exact);
   const previous = "reminder_mode" in item ? item : null;
@@ -81,7 +82,7 @@ export function draftFrom(item: EmailSummary | Todo, now = nowSeconds()): TodoDr
   };
 }
 
-export function getTodoFields(draft: TodoDraft, original: EmailSummary | Todo, now: number) {
+export function getTodoFields(draft: TodoDraft, original: TodoContent | Todo, now: number) {
   const previous = "reminder_mode" in original ? original : null;
   const title = draft.title.trim();
   const time = draft.time || (draft.date ? DEFAULT_DEADLINE_TIME : "");

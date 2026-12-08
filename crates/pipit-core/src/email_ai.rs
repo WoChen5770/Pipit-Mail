@@ -1,17 +1,29 @@
+mod automatic;
 mod client;
 mod config;
+mod date_windows;
+mod digest_requests;
+mod digests;
 mod message;
+mod scheduler;
 mod store;
 mod summary;
 mod translation;
+mod workspace;
 
-use crate::{secrets::SecretStore, sync::MailSync, CoreError, Result};
+use crate::{events::CoreEvent, secrets::SecretStore, sync::MailSync, CoreError, Result};
+pub use automatic::ScopePreview;
+pub(crate) use automatic::{enqueue_auto_arrival, AutoDigestIntake};
 use client::{ChatClient, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT};
 pub use config::{
-    normalize_endpoint, CredentialUpdate, EmailAiAction, EmailAiSettings, FeatureSelection,
-    ProviderConfig, ProviderDraft, ProviderModel, TargetLanguage, TranslationProviderConfig,
-    TranslationProviderDraft, TranslationService,
+    normalize_endpoint, AutoDigestScope, AutoDigestSelection, CredentialUpdate, EmailAiAction,
+    EmailAiSettings, FeatureSelection, ProviderConfig, ProviderDraft, ProviderModel, RequestMode,
+    SchedulingSelection, TargetLanguage, TranslationProviderConfig, TranslationProviderDraft,
+    TranslationService,
 };
+use digest_requests::{DigestOptions, DigestRequests};
+pub use digests::StoredDigest;
+use scheduler::{AiScheduler, Priority};
 use serde::Serialize;
 use std::{
     collections::HashSet,
@@ -19,8 +31,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 use store::SettingsStore;
-pub use summary::EmailSummary;
+pub use summary::{DigestCategory, EmailSummary};
 pub use translation::{BodyTextEdit, TranslationUpdate};
+pub use workspace::{SummaryFilter, SummaryItem, SummaryProgress, SummaryRunResult, SummaryWindow};
 
 #[derive(Debug, Serialize)]
 pub struct ConnectionTest {
@@ -28,7 +41,7 @@ pub struct ConnectionTest {
     pub endpoint_host: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct EmailAiResult {
     pub message_id: String,
     pub action: EmailAiAction,
@@ -41,7 +54,7 @@ pub struct EmailAiResult {
     pub output: EmailAiOutput,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum EmailAiOutput {
     Translation {
@@ -70,18 +83,32 @@ impl Drop for RequestGuard {
     }
 }
 
+#[derive(Clone)]
 pub struct EmailAi {
-    settings: SettingsStore,
+    settings: Arc<SettingsStore>,
     client: ChatClient,
     requests: Arc<Mutex<HashSet<RequestKey>>>,
+    scheduler: AiScheduler,
+    digests: Arc<DigestRequests>,
+    automatic: Arc<automatic::AutoDigestWorker>,
+    summary_runs: Arc<workspace::SummaryRuns>,
 }
 
 impl EmailAi {
     pub fn open(path: PathBuf, secrets: Arc<dyn SecretStore>) -> Result<Self> {
+        let settings = SettingsStore::open(path, secrets)?;
+        let current = settings.get()?;
         Ok(Self {
-            settings: SettingsStore::open(path, secrets)?,
+            settings: Arc::new(settings),
             client: ChatClient::new(REQUEST_TIMEOUT, MAX_RESPONSE_BYTES)?,
             requests: Arc::default(),
+            scheduler: AiScheduler::new(match current.request_mode {
+                RequestMode::Concurrent => current.max_concurrency,
+                RequestMode::Queue => 1,
+            }),
+            digests: Arc::default(),
+            automatic: Arc::default(),
+            summary_runs: Arc::default(),
         })
     }
     pub fn settings(&self) -> Result<EmailAiSettings> {
@@ -99,6 +126,10 @@ impl EmailAi {
     pub fn select_features(&self, selection: FeatureSelection) -> Result<EmailAiSettings> {
         self.settings.select(selection)
     }
+    pub fn select_scheduling(&self, selection: SchedulingSelection) -> Result<EmailAiSettings> {
+        self.settings
+            .select_scheduling(selection, |limit| self.scheduler.set_limit(limit))
+    }
     pub fn select_translation_service(
         &self,
         service: TranslationService,
@@ -113,6 +144,21 @@ impl EmailAi {
     }
     pub fn retry_cleanup(&self) -> Result<EmailAiSettings> {
         self.settings.retry_cleanup()
+    }
+
+    pub fn get_digest(&self, mail: &MailSync, message_id: &str) -> Result<Option<StoredDigest>> {
+        config::validate_id(message_id)?;
+        digests::get(&mail.database, message_id)
+    }
+
+    pub fn digest_count(&self, mail: &MailSync) -> Result<u64> {
+        digests::count(&mail.database)
+    }
+
+    pub fn clear_digests(&self, mail: &MailSync) -> Result<usize> {
+        let cleared = digests::clear(&mail.database)?;
+        mail.emit(CoreEvent::EmailAiDigestCacheCleared);
+        Ok(cleared)
     }
 
     pub async fn list_models(
@@ -135,6 +181,7 @@ impl EmailAi {
             subject: "连接测试".into(),
             body: "这是一段用于验证模型连接的固定样例，与任何邮箱或邮件无关。".into(),
         };
+        let _slot = self.scheduler.acquire(Priority::ConnectionTest).await;
         self.client
             .complete(
                 &model,
@@ -167,7 +214,7 @@ impl EmailAi {
 
     pub async fn generate(
         &self,
-        mail: &MailSync,
+        mail: &Arc<MailSync>,
         message_id: &str,
         action: EmailAiAction,
         version: &str,
@@ -178,7 +225,7 @@ impl EmailAi {
 
     pub async fn generate_with_progress(
         &self,
-        mail: &MailSync,
+        mail: &Arc<MailSync>,
         message_id: &str,
         action: EmailAiAction,
         version: &str,
@@ -186,6 +233,24 @@ impl EmailAi {
     ) -> Result<EmailAiResult> {
         config::validate_id(message_id)?;
         self.settings.check_version(action, version)?;
+        if action == EmailAiAction::Summarize {
+            return self
+                .request_digest(
+                    mail,
+                    message_id,
+                    version,
+                    DigestOptions {
+                        priority: Priority::Foreground,
+                        fetch_missing: false,
+                        inbox_only: false,
+                        regenerate: true,
+                        background_since: None,
+                    },
+                )
+                .result()
+                .await
+                .map_err(|error| error.to_core());
+        }
         let key = RequestKey {
             message_id: message_id.into(),
             action,
@@ -212,36 +277,21 @@ impl EmailAi {
             CoreError::NotFound("无法读取本地邮件原文，请重新打开邮件后重试".into())
         })?;
         let model = self.settings.prepare_action(action, version)?;
-        let output = match action {
-            EmailAiAction::Translate => {
-                let TranslationUpdate {
-                    translated_subject,
-                    body_edits,
-                } = translation::translate(
-                    &self.client,
-                    &model,
-                    &raw,
-                    || self.settings.check_version(action, version),
-                    on_batch,
-                )
-                .await?;
-                EmailAiOutput::Translation {
-                    translated_subject,
-                    body_edits,
-                }
-            }
-            EmailAiAction::Summarize => {
-                let (email, sent) = message::extract_email(&raw)?;
-                let excerpt = summary::excerpt_for_model(&email)?;
-                let instruction = summary::summary_instruction(model.language);
-                self.settings.check_version(action, version)?;
-                let completion = self
-                    .client
-                    .complete(&model, &instruction, excerpt.as_ref().unwrap_or(&email))
-                    .await?;
-                self.settings.check_version(action, version)?;
-                EmailAiOutput::Summary(summary::parse_summary(completion, &email, sent)?)
-            }
+        let TranslationUpdate {
+            translated_subject,
+            body_edits,
+        } = translation::translate(
+            &self.client,
+            &self.scheduler,
+            &model,
+            &raw,
+            || self.settings.check_version(action, version),
+            on_batch,
+        )
+        .await?;
+        let output = EmailAiOutput::Translation {
+            translated_subject,
+            body_edits,
         };
         self.settings.check_version(action, version)?;
         Ok(EmailAiResult {

@@ -22,6 +22,7 @@ pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 pub(super) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const PIPIT_USER_AGENT: &str = concat!("PipitMail/", env!("CARGO_PKG_VERSION"));
 
+#[derive(Clone)]
 pub(super) struct ChatClient {
     remote: Client,
     loopback: Client,
@@ -413,9 +414,20 @@ impl ChatClient {
                     )))
                 }
                 StatusCode::TOO_MANY_REQUESTS => {
+                    if service == TranslationService::AiModel
+                        && model_quota_exhausted(&mut response).await
+                    {
+                        return Err(model_quota_error());
+                    }
                     return Err(CoreError::Network(format!(
                         "{label}服务请求过于频繁或额度不足，请稍后重试"
-                    )))
+                    )));
+                }
+                status
+                    if service == TranslationService::AiModel
+                        && matches!(status.as_u16(), 402 | 456) =>
+                {
+                    return Err(model_quota_error());
                 }
                 status if service == TranslationService::DeepL && status.as_u16() == 456 => {
                     return Err(CoreError::InvalidInput(
@@ -463,6 +475,38 @@ impl ChatClient {
         .await
         .map_err(|_| timeout_error(service))?
     }
+}
+
+fn model_quota_error() -> CoreError {
+    CoreError::InvalidInput("模型服务额度已用完，请检查余额或配额后重试".into())
+}
+
+async fn model_quota_exhausted(response: &mut reqwest::Response) -> bool {
+    const ERROR_LIMIT: usize = 16 * 1024;
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if chunk.len() > ERROR_LIMIT - bytes.len() {
+            return false;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    ["code", "type"].into_iter().any(|field| {
+        matches!(
+            payload
+                .get("error")
+                .and_then(|error| error.get(field))
+                .and_then(|value| value.as_str()),
+            Some(
+                "insufficient_quota"
+                    | "quota_exceeded"
+                    | "billing_hard_limit_reached"
+                    | "credits_exhausted"
+            )
+        )
+    })
 }
 
 fn microsoft_target_language(language: TargetLanguage) -> &'static str {

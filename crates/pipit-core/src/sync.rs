@@ -94,6 +94,7 @@ pub struct MailSync {
     pub accounts: Arc<Accounts>,
     pub(crate) compose_assets_gate: std::sync::Mutex<()>,
     pub(crate) reader_cache: ReaderCache,
+    pub(crate) auto_digest_intake: std::sync::Mutex<Option<crate::email_ai::AutoDigestIntake>>,
     emit: Box<dyn Fn(CoreEvent) + Send + Sync>,
     workers: Mutex<HashMap<String, Worker>>,
     contact_worker: Mutex<Option<JoinHandle<()>>>,
@@ -117,6 +118,7 @@ impl MailSync {
             accounts,
             compose_assets_gate: std::sync::Mutex::new(()),
             reader_cache: ReaderCache::default(),
+            auto_digest_intake: std::sync::Mutex::new(None),
             emit: Box::new(emit),
             workers: Mutex::new(HashMap::new()),
             contact_worker: Mutex::new(None),
@@ -263,11 +265,18 @@ impl MailSync {
     }
 
     pub fn changed(&self, account_id: &str) {
+        self.wake_auto_digests();
         self.emit(CoreEvent::MailChanged {
             account_id: account_id.into(),
         });
         if let Ok(count) = self.database.with_connection(|db| inbox_unread(db)) {
             self.emit(CoreEvent::UnreadChanged { count });
+        }
+    }
+
+    pub(crate) fn wake_auto_digests(&self) {
+        if let Some(intake) = self.auto_digest_intake.lock().unwrap().as_ref() {
+            intake.wake();
         }
     }
 

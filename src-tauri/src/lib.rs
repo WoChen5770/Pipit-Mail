@@ -47,10 +47,13 @@ impl AppState {
             IpcError::from(pipit_core::CoreError::Internal("AI 设置锁不可用".into()))
         })?;
         if current.is_none() {
-            *current = Some(std::sync::Arc::new(EmailAi::open(
+            let ai = EmailAi::open(
                 self.paths.root.join("email-ai-providers.toml"),
                 self.model_secrets.clone(),
-            )?));
+            )?;
+            ai.attach_auto_digests(&self.mail);
+            tauri::async_runtime::spawn(ai.clone().run_auto_digests(self.mail.clone()));
+            *current = Some(std::sync::Arc::new(ai));
         }
         Ok(current.as_ref().unwrap().clone())
     }
@@ -217,6 +220,7 @@ pub fn run() {
             }
             desktop::setup(app.handle())?;
             desktop::start_todo_reminders(app.handle());
+            let _ = app.state::<AppState>().email_ai();
             tauri::async_runtime::spawn(async move {
                 let _ = mail.start().await;
             });
@@ -231,6 +235,19 @@ pub fn run() {
             email_ai_commands::delete_email_ai_provider,
             email_ai_commands::select_email_ai_model,
             email_ai_commands::select_email_ai_features,
+            email_ai_commands::select_email_ai_scheduling,
+            email_ai_commands::select_auto_digest_scope,
+            email_ai_commands::resume_auto_digests,
+            email_ai_commands::preview_auto_digest_scope,
+            email_ai_commands::get_email_ai_digest,
+            email_ai_commands::count_email_ai_digests,
+            email_ai_commands::clear_email_ai_digests,
+            email_ai_commands::query_email_summary,
+            email_ai_commands::get_email_summary_source,
+            email_ai_commands::run_email_summary,
+            email_ai_commands::cancel_email_summary,
+            email_ai_commands::regenerate_email_summary_item,
+            email_ai_commands::generate_email_summary_overview,
             email_ai_commands::select_email_translation_service,
             email_ai_commands::save_email_translation_provider,
             email_ai_commands::test_email_translation_connection,

@@ -4,6 +4,7 @@ import { Composer, Outbox, type ComposeRequest } from "./components/Composer";
 import { Contacts } from "./components/Contacts";
 import { AccountDialog } from "./components/Accounts";
 import { Drafts } from "./components/Drafts";
+import { EmailSummaryWorkspace } from "./components/EmailSummaryWorkspace";
 import { changeMail } from "./components/MailActions";
 import { ArrowLeft } from "lucide-react";
 import { Reader } from "./components/Reader";
@@ -135,7 +136,7 @@ export function App() {
   useAppLifecycle();
   const pendingTodoCount = useMailEvents();
   const { error, setError, preferences, updatePreferences, accounts, setAccountForm } = useAppStore();
-  const { view, draftScope, selectedMessageId, selection, clearSelection, setView, todoSource, returnToTodo } = useWorkspace();
+  const { view, draftScope, selectedMessageId, selection, clearSelection, setView, todoSource, returnToTodo, summarySource, returnToSummary } = useWorkspace();
   const [composeRequest, setComposeRequest] = useState<ComposeRequest | null>(null);
   const composeVersion = useRef(0);
   const pendingDraftOpens = useRef(new Set<string>());
@@ -154,7 +155,7 @@ export function App() {
   }, [accounts, draftScope, setView]);
   const uiStyle = preferences.ui_style;
   const layoutGaps = uiStyle === "floating_island" ? 40 : 2;
-  const utilityView = view === "outbox" || view === "attachments" || view === "contacts" || view === "todos";
+  const utilityView = view === "outbox" || view === "attachments" || view === "contacts" || view === "todos" || view === "ai-summary";
   const sidebarMax = utilityView ? 340 : Math.max(MIN_SIDEBAR, Math.min(340, windowWidth - MIN_LIST - MIN_READER - layoutGaps));
   const sidebarWidth = Math.max(MIN_SIDEBAR, Math.min(sidebarMax, sidebar ?? preferences.sidebar_width));
   const listMax = Math.max(MIN_LIST, Math.min(600, windowWidth - sidebarWidth - MIN_READER - layoutGaps));
@@ -207,7 +208,7 @@ export function App() {
         searchInput.current.select();
       }
       if (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable]")) return;
-      if (view === "todos") return;
+      if (view === "todos" || view === "ai-summary") return;
       if (event.key === "Escape" && selection.length) clearSelection();
       if (event.key === "Delete" && view !== "drafts" && (selection.length || selectedMessageId)) {
         event.preventDefault();
@@ -221,7 +222,17 @@ export function App() {
     <Sidebar width={sidebarWidth} pendingTodoCount={pendingTodoCount} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
     <div className="workspace-content" data-crossfade-surface="workspace">
-      {view === "todos" ? <>
+      {view === "ai-summary" ? <div className="ai-summary-workspace">
+        <EmailSummaryWorkspace sourceOpen={Boolean(summarySource)} />
+        {summarySource && <div className="todo-source-reader ai-summary-source-reader" key={summarySource.messageId}>
+          <div className="todo-back-bar" data-tauri-drag-region>
+            <Button autoFocus variant="ghost" size="sm" onClick={returnToSummary}><ArrowLeft />返回 AI 总结</Button>
+          </div>
+          <Reader id={summarySource.messageId} effectiveFolderId={summarySource.folderId} uiStyle={uiStyle}
+            onReply={(kind, message) => compose({ kind, message })}
+            renderAttachments={(id) => <MessageAttachments key={id} messageId={id} />} />
+        </div>}
+      </div> : view === "todos" ? <>
         <Todos searchInput={searchInput} />
         {todoSource && <div className="todo-source-reader" key={todoSource.todoId}>
           <div className="todo-back-bar" data-tauri-drag-region>

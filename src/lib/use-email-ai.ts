@@ -1,9 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
-import { CommandError, command } from "./ipc";
+import { CommandError, command, onCoreEvent } from "./ipc";
 import { useEmailAiStore } from "./email-ai-store";
 import { EmailAiRequestContext, emailAiRoutes, sameEmailAiRoute, type EmailAiTicket } from "./email-ai-context";
-import type { EmailAiAction, EmailAiResult, EmailTranslationUpdate } from "./types";
+import type { EmailAiAction, EmailAiResult, EmailTranslationUpdate, StoredEmailDigest } from "./types";
 
 export type EmailAiViewResult = { ticket: EmailAiTicket } & (
   | { status: "loading"; translation?: EmailTranslationUpdate }
@@ -17,6 +17,8 @@ export function useEmailAiReader(messageId: string | null) {
   const context = useRef(new EmailAiRequestContext());
   const activeId = useRef(messageId);
   const [results, setResults] = useState<Results>({});
+  const [stored, setStored] = useState<{ id: string; digest: StoredEmailDigest | null } | null>(null);
+  const refreshDigest = useRef<(() => void) | null>(null);
   const routes = useMemo(() => emailAiRoutes(settings), [settings]);
   const synchronize = (id: string | null, current = emailAiRoutes(useEmailAiStore.getState().settings)) => {
     const changed = context.current.synchronize(id, current);
@@ -34,6 +36,35 @@ export function useEmailAiReader(messageId: string | null) {
     activeId.current = null;
     context.current.synchronize(null, { translate: null, summarize: null });
   }, []);
+  useEffect(() => {
+    if (!messageId) return;
+    let live = true;
+    let generation = 0;
+    let release: (() => void) | undefined;
+    const load = () => {
+      const ticket = ++generation;
+      void command("get_email_ai_digest", { messageId }).then((digest) => {
+        if (live && ticket === generation) setStored({ id: messageId, digest: digest ?? null });
+      }).catch(() => {
+        if (live && ticket === generation) setStored({ id: messageId, digest: null });
+      });
+    };
+    refreshDigest.current = load;
+    load();
+    void onCoreEvent((event) => {
+      if (event.type === "email_ai_digest_cache_cleared") {
+        setStored({ id: messageId, digest: null });
+        load();
+      } else if (event.type === "todos_changed" || (event.type === "email_ai_digest_changed" && event.message_id === messageId)) {
+        load();
+      }
+    }).then((stop) => { if (live) { release = stop; load(); } else stop(); }).catch(() => {});
+    return () => {
+      live = false;
+      refreshDigest.current = null;
+      release?.();
+    };
+  }, [messageId]);
 
   const run = async (action: EmailAiAction) => {
     const expected = routes[action];
@@ -75,6 +106,7 @@ export function useEmailAiReader(messageId: string | null) {
     if (result.status === "success" && (!result.output || !context.current.matches(ticket, result.output))) {
       result = { ticket, status: "error", error: "AI 结果与当前邮件或设置不匹配，请重试", retryable: true };
     }
+    if (action === "summarize" && result.status === "success") refreshDigest.current?.();
     setResults((previous) => ({ ...previous, [action]: result }));
   };
   const view = (action: EmailAiAction) => {
@@ -88,5 +120,12 @@ export function useEmailAiReader(messageId: string | null) {
     context.current.dismiss(action);
     setResults((previous) => { const next = { ...previous }; delete next[action]; return next; });
   };
-  return { translate: view("translate"), summarize: view("summarize"), run, dismiss };
+  return {
+    translate: view("translate"),
+    summarize: view("summarize"),
+    digest: stored?.id === messageId ? stored.digest : null,
+    digestReady: stored?.id === messageId,
+    run,
+    dismiss,
+  };
 }

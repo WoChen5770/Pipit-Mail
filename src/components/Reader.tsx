@@ -82,7 +82,8 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const lightCanvas = id !== null && lightFor === id;
   const [originalFor, setOriginalFor] = useState<EmailAiTicket | null>(null);
   const [invalidTranslation, setInvalidTranslation] = useState<EmailAiTicket | null>(null);
-  const [closedSummary, setClosedSummary] = useState<EmailAiTicket | null>(null);
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
+  useLayoutEffect(() => { setSummaryExpanded(false); }, [id]);
   const bodyId = useId();
   const [frameBody, setFrameBody] = useState<{ id: string | null; html: string; text: MailBodyText } | null>(null);
   const [skeletonFor, setSkeletonFor] = useState<string | null>(null);
@@ -154,8 +155,12 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const emailAi = useEmailAiReader(active?.headers.id ?? null);
   const translation = emailAi.translate?.result;
   const summary = emailAi.summarize?.result;
-  const shownSummary = summary?.ticket !== closedSummary ? summary : undefined;
-  const summaryLabel = shownSummary ? "收起总结" : summary ? "展开总结" : "总结";
+  const digest = emailAi.digest;
+  const summaryPending = summary?.status === "loading";
+  const summaryError = summary?.status === "error" ? summary.error : null;
+  const hasSummary = Boolean(digest || summaryPending || summaryError);
+  const shownSummary = Boolean(emailAi.summarize && summaryExpanded && hasSummary);
+  const summaryLabel = shownSummary ? "收起摘要" : digest ? "查看摘要" : "AI 摘要";
   const translated = translation?.status === "success" && translation.output.action === "translate" ? translation.output : undefined;
   const validTranslation = translation?.ticket !== invalidTranslation;
   const completedTranslation = validTranslation && translated?.body_edits.length ? translated : undefined;
@@ -230,7 +235,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const matchedAliases = active?.headers.matched_aliases?.map((alias) => alias.email).join("、");
   const sender = headers?.sender_name || headers?.sender_address || "未知发件人";
   const timestamp = headers ? new Date(headers.date * 1000) : null;
-  const locationLabel = currentFolder && (view === "folder" || view === "correspondence" || view === "todos") ? folderLabel(currentFolder) : labels[view];
+  const locationLabel = currentFolder && (view === "folder" || view === "correspondence" || view === "todos" || view === "ai-summary") ? folderLabel(currentFolder) : labels[view];
   const tagText = account ? `${account.display_name} · ${locationLabel}` : null;
   const toolbarMeta = active?.headers ?? headers;
   const toolbarId = toolbarMeta?.id ?? id;
@@ -260,15 +265,16 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
           {translation?.status === "loading" ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Languages size={14} aria-hidden="true" />}
         </button>}
         {emailAi.summarize && <button
-          type="button" className={"reader-tb-btn reader-tb-icon" + (shownSummary ? " is-active" : "")}
-          aria-label="总结" aria-expanded={Boolean(shownSummary)}
-          title={summaryLabel}
+          type="button" className={"reader-tb-btn reader-ai-digest" + (hasSummary ? " is-active" : "")}
+          aria-label={summaryLabel} aria-expanded={shownSummary}
+          disabled={!emailAi.digestReady} title={summaryLabel}
           onClick={() => {
-            if (summary) setClosedSummary(shownSummary ? summary.ticket : null);
-            else void emailAi.run("summarize");
+            setSummaryExpanded(!shownSummary);
+            if (!shownSummary && !digest && !summaryPending) void emailAi.run("summarize");
           }}
         >
-          {summary?.status === "loading" ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
+          {summaryPending ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
+          <span>{summaryLabel}</span>
         </button>}
         <button type="button" className="reader-tb-btn reader-tb-icon" title={archived ? "邮件已归档" : "归档（E）"} aria-label="归档" disabled={archived || !toolbarId} onClick={() => void changeMail([toolbarId], { type: "archive" })}><Archive size={14} /></button>
         <button type="button" className="reader-tb-btn reader-tb-icon" title={toolbarRead ? "标为未读" : "标为已读"} aria-label={toolbarRead ? "标为未读" : "标为已读"} disabled={!toolbarMeta} onClick={() => { const action = { type: "read" as const, value: !toolbarRead }; void changeMail([toolbarId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === toolbarId ? { ...current, headers: { ...current.headers, is_read: action.value } } : current); }); }}>{toolbarRead ? <Mail size={14} /> : <MailOpen size={14} />}</button>
@@ -312,8 +318,8 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
           <time className="reader-time" dateTime={timestamp.toISOString()}>{timestamp.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</time>
         </div>
         {groupNavigation}
-        {shownSummary && <EmailAiSummaryCard key={shownSummary.ticket.generation} result={shownSummary}
-          retry={() => void emailAi.run("summarize")} close={() => setClosedSummary(shownSummary.ticket)} />}
+        {shownSummary && <EmailAiSummaryCard key={headers.id} messageId={headers.id} digest={digest}
+          pending={summaryPending} error={summaryError} retry={() => void emailAi.run("summarize")} close={() => setSummaryExpanded(false)} />}
       </header>}
       {error && !active ? <div className="empty-state" role="alert">
         <p>{error}</p>

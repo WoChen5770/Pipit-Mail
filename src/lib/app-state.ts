@@ -29,6 +29,7 @@ interface AppStore {
   preferences: Preferences;
   error: string | null;
   settingsOpen: boolean;
+  settingsMailPage: "summary" | null;
   accounts: Account[];
   aliases: AccountAlias[];
   accountForm: "new" | Account | null;
@@ -36,12 +37,12 @@ interface AppStore {
   refreshAccounts: () => Promise<void>;
   setBootstrap: (bootstrap: Bootstrap) => void;
   setError: (error: string | null) => void;
-  setSettingsOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, page?: "summary") => void;
   updatePreferences: (preferences: Preferences) => Promise<void>;
 }
 
 export const useAppStore = create<AppStore>((set) => ({
-  bootstrap: null, preferences: defaultPreferences, error: null, settingsOpen: false, accounts: [], aliases: [], accountForm: null,
+  bootstrap: null, preferences: defaultPreferences, error: null, settingsOpen: false, settingsMailPage: null, accounts: [], aliases: [], accountForm: null,
   setAccountForm: (accountForm) => set({ accountForm }),
   refreshAccounts: async () => {
     if (!native) return;
@@ -50,7 +51,7 @@ export const useAppStore = create<AppStore>((set) => ({
   },
   setBootstrap: (bootstrap) => set({ bootstrap, preferences: bootstrap.preferences }),
   setError: (error) => set({ error }),
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setSettingsOpen: (settingsOpen, settingsMailPage) => set({ settingsOpen, settingsMailPage: settingsMailPage ?? null }),
   updatePreferences: async (preferences) => {
     const previous = useAppStore.getState().preferences;
     set({ preferences });

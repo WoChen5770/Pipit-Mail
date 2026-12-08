@@ -2,6 +2,7 @@ use super::{
     client::{ChatClient, MAX_RESPONSE_BYTES},
     config::TranslationService,
     message,
+    scheduler::{AiScheduler, Priority},
     store::PreparedRoute,
 };
 use crate::{CoreError, Result};
@@ -15,7 +16,7 @@ const BATCH_ITEMS: usize = 24;
 const MAX_SEGMENTS: usize = 512;
 const TRANSLATION_TIMEOUT: Duration = Duration::from_secs(120);
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BodyTextEdit {
     pub index: usize,
     pub source: String,
@@ -232,6 +233,7 @@ fn parse_batch(content: String, expected: usize) -> Result<Vec<String>> {
 
 pub(super) async fn translate(
     client: &ChatClient,
+    scheduler: &AiScheduler,
     route: &PreparedRoute,
     raw: &[u8],
     check_version: impl Fn() -> Result<()>,
@@ -252,6 +254,8 @@ pub(super) async fn translate(
             check_version()?;
             let (batch, next) = rest.split_at(take_batch(rest));
             let translated = if route.service == TranslationService::AiModel {
+                let _slot = scheduler.acquire(Priority::Foreground).await;
+                check_version()?;
                 let response = client.complete(route, &instruction, batch).await?;
                 parse_batch(response, batch.len())?
             } else {

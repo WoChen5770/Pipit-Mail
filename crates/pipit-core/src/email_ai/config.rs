@@ -79,6 +79,19 @@ pub enum TargetLanguage {
 }
 
 impl TargetLanguage {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::SimplifiedChinese => "zh_cn",
+            Self::TraditionalChinese => "zh_tw",
+            Self::English => "en",
+            Self::Japanese => "ja",
+            Self::Korean => "ko",
+            Self::French => "fr",
+            Self::German => "de",
+            Self::Spanish => "es",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::SimplifiedChinese => "简体中文",
@@ -120,6 +133,81 @@ pub struct EmailAiSettings {
     pub translation_version: String,
     pub summarization_version: String,
     pub cleanup_pending: usize,
+    pub request_mode: RequestMode,
+    pub max_concurrency: usize,
+    pub auto_digest_enabled: bool,
+    pub auto_digest_scope: AutoDigestScope,
+    pub auto_digest_since: Option<i64>,
+    pub auto_digest_error: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestMode {
+    #[default]
+    Concurrent,
+    Queue,
+}
+
+pub(super) fn default_concurrency() -> usize {
+    3
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct SchedulingSelection {
+    pub request_mode: RequestMode,
+    pub max_concurrency: usize,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AutoDigestScope {
+    #[default]
+    NewOnly,
+    RecentDays {
+        days: u8,
+    },
+    DateRange {
+        start_date: String,
+        end_date: String,
+    },
+}
+
+impl AutoDigestScope {
+    pub(super) fn validate(&self) -> Result<()> {
+        match self {
+            Self::NewOnly | Self::RecentDays { days: 1 | 3 | 7 } => Ok(()),
+            Self::RecentDays { .. } => {
+                Err(CoreError::InvalidInput("请选择最近 1、3 或 7 天".into()))
+            }
+            Self::DateRange {
+                start_date,
+                end_date,
+            } => {
+                let start = parse_calendar_date(start_date)?;
+                let end = parse_calendar_date(end_date)?;
+                if start > end {
+                    return Err(CoreError::InvalidInput("开始日期不能晚于结束日期".into()));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+pub(super) fn parse_calendar_date(value: &str) -> Result<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .ok()
+        .filter(|date| date.format("%Y-%m-%d").to_string() == value && value.len() == 10)
+        .ok_or_else(|| CoreError::InvalidInput("请输入有效日期".into()))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AutoDigestSelection {
+    pub enabled: bool,
+    pub scope: AutoDigestScope,
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

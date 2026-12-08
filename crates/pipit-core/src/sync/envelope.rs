@@ -685,6 +685,8 @@ fn import(
         .or(metadata.date)
         .unwrap_or_else(|| Utc::now().timestamp());
     let flags = fetch_flags(item);
+    let arrival_at =
+        (folder.inbox && unchanged && uid > folder.last_uid).then(|| Utc::now().timestamp_millis());
     let existing: Option<String> = db.query_row("SELECT id FROM messages m WHERE m.account_id=?1 AND (
         (?2 IS NOT NULL AND m.provider_message_id=?2) OR (?3 IS NOT NULL AND m.message_id_header=?3 AND
             (m.move_to=?4 OR (m.date=?5 AND ?6 AND EXISTS (SELECT 1 FROM message_folders mf
@@ -693,8 +695,12 @@ fn import(
         params![account.id, provider_id, metadata.message_id, folder.id, date, reset && !folder.drafts, validity], |row| row.get(0)).optional()?;
     let id = if let Some(id) = existing {
         update_flags(db, &id, &flags)?;
-        if folder.inbox && unchanged && uid > folder.last_uid {
-            db.execute("UPDATE messages SET is_arrival=1 WHERE id=?1 AND rule_evaluated=0 AND move_to IS NULL", [&id])?;
+        if let Some(arrived_at) = arrival_at {
+            db.execute(
+                "UPDATE messages SET is_arrival=1,ai_arrived_at=COALESCE(ai_arrived_at,?2)
+                WHERE id=?1 AND rule_evaluated=0 AND move_to IS NULL",
+                params![id, arrived_at],
+            )?;
         }
         id
     } else {
@@ -702,12 +708,12 @@ fn import(
         let recipients =
             |list: &[MailAddress]| serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
         db.execute("INSERT INTO messages(id,account_id,provider_message_id,message_id_header,subject,
-            sender_name,sender_address,to_json,cc_json,bcc_json,reply_to_json,date,is_read,is_starred,is_arrival)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+            sender_name,sender_address,to_json,cc_json,bcc_json,reply_to_json,date,is_read,is_starred,is_arrival,ai_arrived_at)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![id, account.id, provider_id, metadata.message_id, metadata.subject,
                 metadata.sender.name, metadata.sender.address, recipients(&metadata.to),
                 recipients(&metadata.cc), recipients(&metadata.bcc), recipients(&metadata.reply_to),
-                date, flags.read, flags.starred, folder.inbox && unchanged && uid > folder.last_uid])?;
+                date, flags.read, flags.starred, arrival_at.is_some(), arrival_at])?;
         id
     };
     let mut evidence = Evidence::default();

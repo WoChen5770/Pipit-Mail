@@ -40,6 +40,10 @@ pub enum CoreEvent {
     },
     PreferencesChanged,
     EmailAiSettingsChanged,
+    EmailAiDigestChanged {
+        message_id: String,
+    },
+    EmailAiDigestCacheCleared,
     NewMail {
         messages: Vec<MailNotice>,
     },

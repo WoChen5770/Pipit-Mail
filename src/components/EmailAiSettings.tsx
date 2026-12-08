@@ -3,16 +3,17 @@ import { KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
 import { command } from "../lib/ipc";
 import { useEmailAiStore } from "../lib/email-ai-store";
 import { builtinTranslationProvider, dedicatedTranslationProvider, selectedEmailAiModel } from "../lib/email-ai-context";
-import type { EmailAiFeatures, EmailAiModelSelection, EmailAiProvider, EmailTranslationProviderDraft, EmailTranslationService, TargetLanguage } from "../lib/types";
+import type { AiScheduling, EmailAiFeatures, EmailAiModelSelection, EmailAiProvider, EmailTranslationProviderDraft, EmailTranslationService, TargetLanguage } from "../lib/types";
+import { EmailAutoDigestSettings, EmailDigestCacheSettings } from "./EmailAutoDigestSettings";
 import { EmailAiProviderEditor, providerDraft, testProviderModel } from "./EmailAiProviderEditor";
 import { EmailTranslationProviderEditor } from "./EmailTranslationProviderEditor";
 import { Button } from "./ui/button";
 import { Select } from "./ui/select";
 
 const pages = {
-  models: { title: "模型配置", description: "管理模型服务商。所选模型用于邮件总结，也可用于邮件翻译。" },
+  models: { title: "模型配置", description: "管理用于摘要、总结和邮件翻译的模型服务商。" },
   translation: { title: "邮件翻译", description: "在阅读器中点击翻译时，会将当前邮件的主题和可读正文发送给所选翻译服务。" },
-  summary: { title: "邮件总结", description: "在阅读器中点击总结时，会将当前邮件的主题和可读正文发送给所选模型。" },
+  summary: { title: "摘要总结", description: "生成邮件摘要时，应用将邮件主题和可读正文发送给当前模型。AI 总结的全局总览只使用已有摘要的分类、标题和截止时间。" },
 };
 export type EmailAiSettingsPage = keyof typeof pages;
 
@@ -97,6 +98,12 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
       const { translation_enabled, summarization_enabled, target_language } = useEmailAiStore.getState().settings;
       const selection = { translation_enabled, summarization_enabled, target_language, ...patch };
       accept(await command("select_email_ai_features", { selection }));
+    });
+  };
+  const selectScheduling = (patch: Partial<AiScheduling>) => {
+    void run("scheduling", "scheduling", async () => {
+      const { request_mode, max_concurrency } = useEmailAiStore.getState().settings;
+      accept(await command("select_email_ai_scheduling", { selection: { request_mode, max_concurrency, ...patch } }));
     });
   };
   const chooseModel = async (id: string, model: string) => {
@@ -199,7 +206,7 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
         <span>{currentModel ? <>{currentModel.provider.name} · <code>{currentModel.model}</code></> : "未选择"}</span>
       </div>}
       <div className="settings-field-row">
-        <span><strong>目标语言</strong><small>{page === "translation" ? "与邮件总结共用此语言。" : "与邮件翻译共用此语言。"}</small></span>
+        <span><strong>目标语言</strong><small>{page === "translation" ? "与摘要总结共用此语言。" : "与邮件翻译共用此语言。"}</small></span>
         <Select className="settings-select" ariaLabel="目标语言" align="end" value={settings.target_language}
           options={languageOptions} disabled={disabled} onValueChange={(value) => selectFeatures({ target_language: value as TargetLanguage })} />
       </div>
@@ -211,6 +218,10 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
         </p>}
       {feedback(page)}
     </section>}
+    {page === "summary" && <>
+      <EmailAutoDigestSettings disabled={disabled} canEnable={hasSelection && settings.summarization_enabled} />
+      <EmailDigestCacheSettings disabled={disabled} />
+    </>}
 
     {page !== "summary" && settings.cleanup_pending > 0 && <div className="settings-card settings-card-padded">
       <div className="email-ai-section-bar">
@@ -233,6 +244,27 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
           onClick={clearSelection}>一键取消选择</Button>
       </div>}
       {feedback("selection")}
+      <section className="settings-card settings-card-padded email-ai-scheduling" aria-label="AI 调用调度">
+        <h3>AI 调用调度</h3>
+        <p className="settings-help">测试连接与手动操作优先。使用当前模型的翻译、摘要与总结共享调度。</p>
+        <div className="settings-field-row">
+          <strong>调用方式</strong>
+          <div className="email-ai-actions" role="radiogroup" aria-label="调用方式">
+            {(["concurrent", "queue"] as const).map((mode) => <label key={mode} className="email-ai-model-choice">
+              <input type="radio" name={`${hintId}-request-mode`} checked={settings.request_mode === mode}
+                disabled={disabled} onChange={() => selectScheduling({ request_mode: mode })} />
+              {mode === "concurrent" ? "并发" : "排队"}
+            </label>)}
+          </div>
+        </div>
+        {settings.request_mode === "concurrent" ? <div className="settings-field-row">
+          <strong>并发数</strong>
+          <Select className="settings-select" ariaLabel="并发数" align="end" value={String(settings.max_concurrency)}
+            options={Array.from({ length: 9 }, (_, index) => String(index + 2)).map((value) => ({ value, label: value }))}
+            disabled={disabled} onValueChange={(value) => selectScheduling({ max_concurrency: Number(value) })} />
+        </div> : <p className="settings-help">一次发送一个模型请求。</p>}
+        {feedback("scheduling")}
+      </section>
       {feedback("providers")}
       {ready && !providers.length && <div className="settings-card settings-card-padded">
         <p className="settings-help">尚未添加服务商。可接入兼容 Chat Completions 的远程服务或本机服务。</p>
@@ -280,7 +312,7 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
             {deleting === provider.id && <div className="email-ai-delete" role="group" aria-label="确认删除服务商">
               <p>确定删除服务商「{provider.name}」及其模型配置？</p>
               {currentModel?.provider.id === provider.id && <p>{translationService !== "ai_model"
-                ? "删除后将取消当前模型并关闭邮件总结。" : "删除后将取消当前模型并关闭邮件翻译和总结。"}</p>}
+                ? "删除后将取消当前模型并关闭摘要总结。" : "删除后将取消当前模型并关闭邮件翻译和摘要总结。"}</p>}
               <div className="email-ai-actions">
                 <Button type="button" size="sm" variant="outline" autoFocus disabled={Boolean(busy)} onClick={() => {
                   setDeleting(null);

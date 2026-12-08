@@ -1,4 +1,5 @@
 use super::*;
+mod summary_feature;
 use crate::{
     error::IpcError,
     secrets::{MemorySecretStore, Secret, SecretKind, SecretStore},
@@ -1851,7 +1852,7 @@ async fn summarizes_a_long_forward_with_one_bounded_request_and_keeps_the_deadli
          最初的材料清单。\r\n截止日期：2026-11-01"
     );
     let (_mail_temp, mail, id) = cached_mail(raw.as_bytes());
-    let reply = r#"{"title":"回传签字合同","details":"回传签字版 PDF","deadline_excerpt":"12月15日17：30北京时间前"}"#;
+    let reply = r#"{"category":"important","title":"回传签字合同","details":"回传签字版 PDF","deadline_excerpt":"12月15日17：30北京时间前"}"#;
     let (endpoint, request, server) =
         mock_service("200 OK", completion(reply), "", ready(()), true).await;
     ai.save_provider(draft(None, &endpoint, CredentialUpdate::Remove))
@@ -1912,9 +1913,10 @@ async fn generating_and_refreshing_summary_each_send_one_model_request_and_save_
     let (captured, mut requests) = mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         let mut responses = [
-            r#"{"title":"Return the signed contract","details":"Send the PDF"}"#,
-            r#"{"title":"Return the signed contract","details":"Send the PDF","deadline_excerpt":"11月20日16：00"}"#,
-            r#"{"title":"Return the contract as a PDF","details":null,"deadline_excerpt":null}"#,
+            r#"{"category":"important","title":"Return the signed contract","details":"Send the PDF"}"#,
+            r#"{"category":"important","title":"Return the signed contract","details":"Send the PDF","deadline_excerpt":"11月20日16：00"}"#,
+            r#"{"category":"important","title":"Return the contract as a PDF","details":null,"deadline_excerpt":null}"#,
+            r#"{"category":"invalid","title":"Do not replace","details":null,"deadline_excerpt":null}"#,
         ]
         .into_iter();
         loop {
@@ -1945,7 +1947,7 @@ async fn generating_and_refreshing_summary_each_send_one_model_request_and_save_
         .unwrap()
         .unwrap_err()
         .into();
-    assert_eq!(error.message, "模型返回的总结格式有误，请重试");
+    assert_eq!(error.message, "模型返回的摘要格式有误，请重试");
     assert!(todos::list(&mail.database).unwrap().is_empty());
     requests.try_recv().unwrap();
     assert!(matches!(
@@ -1968,7 +1970,7 @@ async fn generating_and_refreshing_summary_each_send_one_model_request_and_save_
         let request = requests.try_recv().unwrap();
         assert_eq!(request.path, "/custom/v1/chat/completions");
         let prompt = request.body["messages"][0]["content"].as_str().unwrap();
-        for field in ["title", "details", "deadline_excerpt"] {
+        for field in ["category", "title", "details", "deadline_excerpt"] {
             assert!(prompt.contains(field), "{field}");
         }
         let EmailAiOutput::Summary(summary) = result.output else {
@@ -1979,6 +1981,7 @@ async fn generating_and_refreshing_summary_each_send_one_model_request_and_save_
         assert_eq!(summary.deadline_date, None);
         assert_eq!(summary.deadline_at, Some(deadline));
         assert!(!summary.source_excerpted);
+        assert_eq!(ai.get_digest(&mail, &id).unwrap().unwrap().summary, summary);
         let fields = TodoFields {
             title: summary.title,
             details: summary.details,
@@ -2007,6 +2010,11 @@ async fn generating_and_refreshing_summary_each_send_one_model_request_and_save_
             Err(mpsc::error::TryRecvError::Empty)
         ));
     }
+    assert!(generate().await.is_err());
+    assert_eq!(
+        ai.get_digest(&mail, &id).unwrap().unwrap().summary.title,
+        "Return the contract as a PDF"
+    );
     server.abort();
 }
 
@@ -2026,6 +2034,7 @@ async fn email_actions_send_only_original_mail_to_the_selected_model() {
     let summary_response = serde_json::json!({
         "title": "Reply Friday",
         "details": summary_text,
+        "category": "important",
         "deadline_excerpt": null,
     });
     let (summary_endpoint, mut summary_request, summary_server) = mock_service(
@@ -2233,9 +2242,9 @@ async fn switching_providers_rejects_in_flight_results_and_allows_a_fresh_reques
         let ai = Arc::new(ai);
         let response = match action {
             EmailAiAction::Translate => completion(r#"["Translated subject", "Translated body"]"#),
-            EmailAiAction::Summarize => {
-                completion(r#"{"title":"Summary","details":null,"deadline_excerpt":null}"#)
-            }
+            EmailAiAction::Summarize => completion(
+                r#"{"category":"important","title":"Summary","details":null,"deadline_excerpt":null}"#,
+            ),
         };
         let (release, gate) = oneshot::channel();
         let (old_url, captured, old_server) = mock_service(
@@ -2274,11 +2283,17 @@ async fn switching_providers_rejects_in_flight_results_and_allows_a_fresh_reques
             .unwrap()
             .unwrap();
         assert_eq!(request.header("Authorization"), Some("Bearer old-key"));
-        let duplicate = ai
-            .generate(&mail, &id, action, old_version)
-            .await
-            .unwrap_err();
-        assert!(duplicate.to_string().contains("正在进行"));
+        let mut duplicate = std::pin::pin!(ai.generate(&mail, &id, action, old_version));
+        match action {
+            EmailAiAction::Translate => {
+                assert!((&mut duplicate)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("正在进行"));
+            }
+            EmailAiAction::Summarize => assert!(futures_util::poll!(&mut duplicate).is_pending()),
+        }
 
         // Keep the model string identical across providers so the ticket must track its destination.
         let switched = match action {
@@ -2315,6 +2330,13 @@ async fn switching_providers_rejects_in_flight_results_and_allows_a_fresh_reques
         );
 
         release.send(()).unwrap();
+        if action == EmailAiAction::Summarize {
+            assert!(duplicate
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("设置已改变"));
+        }
         assert!(running
             .await
             .unwrap()

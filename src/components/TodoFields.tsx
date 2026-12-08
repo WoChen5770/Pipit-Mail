@@ -1,9 +1,8 @@
 import { useEffect, useId, useState } from "react";
 import {
   DEFAULT_DEADLINE_TIME, displayMoment, draftFrom, getTodoFields, nowSeconds, reminderStatus, todoOverdue,
-  type ReminderMode, type Todo, type TodoDraft, type TodoFields as TodoValues,
+  type ReminderMode, type Todo, type TodoContent, type TodoDraft, type TodoFields as TodoValues,
 } from "../lib/todos";
-import type { EmailSummary } from "../lib/types";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 
@@ -24,7 +23,7 @@ export function useTodoClock() {
 }
 
 export function TodoFormDialog({ original, title, description, confirmLabel, close, save, restoreFocus }: {
-  original: EmailSummary | Todo;
+  original: TodoContent | Todo;
   title: string;
   description?: string;
   confirmLabel: string;
@@ -69,7 +68,7 @@ export function TodoFormDialog({ original, title, description, confirmLabel, clo
 }
 
 function TodoFields({ draft, original, now, change, showError }: {
-  draft: TodoDraft; original: EmailSummary | Todo; now: number; change: (draft: TodoDraft) => void; showError: boolean;
+  draft: TodoDraft; original: TodoContent | Todo; now: number; change: (draft: TodoDraft) => void; showError: boolean;
 }) {
   const titleId = useId();
   const detailsId = useId();

@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
+use tokio::sync::watch;
 use url::Url;
 
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
@@ -60,6 +61,18 @@ struct StoredSettings {
     translation_version: String,
     summarization_version: String,
     pending_cleanup: Vec<String>,
+    #[serde(default)]
+    request_mode: RequestMode,
+    #[serde(default = "default_concurrency")]
+    max_concurrency: usize,
+    #[serde(default)]
+    auto_digest_enabled: bool,
+    #[serde(default)]
+    auto_digest_scope: AutoDigestScope,
+    #[serde(default)]
+    auto_digest_since: Option<i64>,
+    #[serde(default)]
+    auto_digest_error: Option<String>,
 }
 
 impl Default for StoredSettings {
@@ -76,6 +89,12 @@ impl Default for StoredSettings {
             translation_version: "initial".into(),
             summarization_version: "initial".into(),
             pending_cleanup: vec![],
+            request_mode: RequestMode::default(),
+            max_concurrency: default_concurrency(),
+            auto_digest_enabled: false,
+            auto_digest_scope: AutoDigestScope::default(),
+            auto_digest_since: None,
+            auto_digest_error: None,
         }
     }
 }
@@ -102,6 +121,12 @@ impl StoredSettings {
             translation_version: self.translation_version.clone(),
             summarization_version: self.summarization_version.clone(),
             cleanup_pending: self.pending_cleanup.len(),
+            request_mode: self.request_mode,
+            max_concurrency: self.max_concurrency,
+            auto_digest_enabled: self.auto_digest_enabled,
+            auto_digest_scope: self.auto_digest_scope.clone(),
+            auto_digest_since: self.auto_digest_since,
+            auto_digest_error: self.auto_digest_error.clone(),
         }
     }
 
@@ -194,6 +219,11 @@ impl StoredSettings {
         if !model_available {
             self.summarization_enabled = false;
         }
+        if !self.summarization_enabled {
+            self.auto_digest_enabled = false;
+            self.auto_digest_since = None;
+            self.auto_digest_error = None;
+        }
         let language_changed = self.target_language != previous.target_language;
         if self.translation_enabled != previous.translation_enabled
             || language_changed
@@ -219,7 +249,7 @@ impl StoredSettings {
             EmailAiAction::Summarize => (
                 self.summarization_enabled,
                 &self.summarization_version,
-                "邮件总结",
+                "摘要总结",
             ),
         };
         if current_version != version {
@@ -239,9 +269,13 @@ impl StoredSettings {
         }
         if (self.translation_enabled && !self.translation_available())
             || (self.summarization_enabled && self.active_model().is_none())
+            || (self.auto_digest_enabled
+                && (!self.summarization_enabled || self.auto_digest_since.is_none()))
+            || !(2..=10).contains(&self.max_concurrency)
         {
             return Err(storage_error());
         }
+        self.auto_digest_scope.validate()?;
         let mut ids = HashSet::new();
         let mut credentials = HashSet::new();
         let mut selected_count = 0;
@@ -339,6 +373,7 @@ pub(super) struct SettingsStore {
     path: PathBuf,
     secrets: Arc<dyn SecretStore>,
     current: Mutex<StoredSettings>,
+    changed: watch::Sender<()>,
 }
 
 impl SettingsStore {
@@ -361,6 +396,7 @@ impl SettingsStore {
             path,
             secrets,
             current: Mutex::new(current),
+            changed: watch::channel(()).0,
         })
     }
 
@@ -372,6 +408,18 @@ impl SettingsStore {
 
     pub fn get(&self) -> Result<EmailAiSettings> {
         Ok(self.lock()?.public())
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
+    pub fn with_auto_digest_since<T>(
+        &self,
+        apply: impl FnOnce(Option<i64>) -> Result<T>,
+    ) -> Result<T> {
+        let settings = self.lock()?;
+        apply(settings.auto_digest_since)
     }
 
     fn effective_key(
@@ -708,6 +756,76 @@ impl SettingsStore {
         Ok(current.public())
     }
 
+    pub fn select_scheduling(
+        &self,
+        selection: SchedulingSelection,
+        apply_limit: impl FnOnce(usize),
+    ) -> Result<EmailAiSettings> {
+        if !(2..=10).contains(&selection.max_concurrency) {
+            return Err(CoreError::InvalidInput("并发数必须在 2 到 10 之间".into()));
+        }
+        let mut current = self.lock()?;
+        let mut next = current.clone();
+        next.request_mode = selection.request_mode;
+        next.max_concurrency = selection.max_concurrency;
+        self.commit(&mut current, next)?;
+        apply_limit(match current.request_mode {
+            RequestMode::Concurrent => current.max_concurrency,
+            RequestMode::Queue => 1,
+        });
+        Ok(current.public())
+    }
+
+    pub fn select_auto_digest(
+        &self,
+        selection: AutoDigestSelection,
+        now: i64,
+    ) -> Result<EmailAiSettings> {
+        selection.scope.validate()?;
+        let mut current = self.lock()?;
+        if selection.enabled && !current.summarization_enabled {
+            return Err(CoreError::InvalidInput(
+                "请先启用「摘要总结」并选择模型".into(),
+            ));
+        }
+        if selection.enabled && selection.scope != AutoDigestScope::NewOnly && !selection.confirmed
+        {
+            return Err(CoreError::InvalidInput(
+                "请确认历史邮件范围及 Token 消耗".into(),
+            ));
+        }
+        let mut next = current.clone();
+        next.auto_digest_enabled = selection.enabled;
+        next.auto_digest_scope = selection.scope;
+        next.auto_digest_since = selection.enabled.then(|| {
+            current
+                .auto_digest_since
+                .map_or(now, |previous| now.max(previous.saturating_add(1)))
+        });
+        next.auto_digest_error = None;
+        self.commit(&mut current, next)?;
+        Ok(current.public())
+    }
+
+    pub fn set_auto_digest_error(
+        &self,
+        since: i64,
+        version: &str,
+        error: Option<String>,
+    ) -> Result<bool> {
+        let mut current = self.lock()?;
+        if current.auto_digest_since != Some(since)
+            || current.summarization_version != version
+            || current.auto_digest_error == error
+        {
+            return Ok(false);
+        }
+        let mut next = current.clone();
+        next.auto_digest_error = error;
+        self.commit(&mut current, next)?;
+        Ok(true)
+    }
+
     pub fn retry_cleanup(&self) -> Result<EmailAiSettings> {
         let mut current = self.lock()?;
         self.secrets.retry_access();
@@ -761,10 +879,28 @@ impl SettingsStore {
         self.lock()?.check_action(action, version)
     }
 
+    pub fn with_version<T>(
+        &self,
+        action: EmailAiAction,
+        version: &str,
+        background_since: Option<i64>,
+        apply: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let current = self.lock()?;
+        current.check_action(action, version)?;
+        if let Some(since) = background_since {
+            if current.auto_digest_since != Some(since) || current.auto_digest_error.is_some() {
+                return Err(CoreError::InvalidInput("后台自动摘要已停止".into()));
+            }
+        }
+        apply()
+    }
+
     fn commit(&self, current: &mut StoredSettings, mut next: StoredSettings) -> Result<()> {
         next.update_features(current);
         write_atomic(&self.path, &next)?;
         *current = next;
+        self.changed.send_replace(());
         Ok(())
     }
 

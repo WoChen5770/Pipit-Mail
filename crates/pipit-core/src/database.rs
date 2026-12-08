@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/016_saved_and_mail_contacts.sql"),
     include_str!("../migrations/017_email_todos.sql"),
     include_str!("../migrations/018_email_todo_details.sql"),
+    include_str!("../migrations/019_email_ai_digests.sql"),
 ];
 
 pub struct Database {
@@ -29,6 +30,15 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_migrations(path, MIGRATIONS)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_through(path: impl AsRef<Path>, version: usize) -> Result<Self> {
+        Self::open_with_migrations(path, &MIGRATIONS[..version])
+    }
+
+    fn open_with_migrations(path: impl AsRef<Path>, migrations: &[&str]) -> Result<Self> {
         let mut connection = Connection::open(path)?;
         crate::contacts::register_functions(&connection)?;
         connection.busy_timeout(Duration::from_secs(5))?;
@@ -41,12 +51,12 @@ impl Database {
             [],
             |row| row.get(0),
         )?;
-        if version > MIGRATIONS.len() {
+        if version > migrations.len() {
             return Err(CoreError::Storage(
                 "邮件数据库由较新的 Pipit Mail 创建，请升级应用".into(),
             ));
         }
-        for (index, migration) in MIGRATIONS.iter().enumerate().skip(version) {
+        for (index, migration) in migrations.iter().enumerate().skip(version) {
             let transaction = connection.transaction()?;
             transaction.execute_batch(migration)?;
             transaction.execute(

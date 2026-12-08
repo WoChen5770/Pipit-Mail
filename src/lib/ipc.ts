@@ -5,6 +5,7 @@ import type { DraftItemTarget, DraftListRequest, DraftMailbox, DraftPage, DraftP
 import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals } from "./types";
 import type { AccountSignature, AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, DraftEditSession, DraftEditor, Outgoing, Rule, RuleResult } from "./types";
 import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationProviderDraft, EmailTranslationService, EmailTranslationUpdate } from "./types";
+import type { AiScheduling, AutoDigestPreview, AutoDigestScope, AutoDigestSelection, EmailSummary, StoredEmailDigest, SummaryFilter, SummaryItem, SummaryProgress } from "./types";
 import type { Contact, ContactDirectoryPage, ContactDirectoryQuery, ContactHistory, ContactSuggestionQuery, ContactSuggestions, CorrespondenceScope, MessageContact } from "./types";
 import type { AccountAlias, RecipientMatches } from "./types";
 
@@ -18,6 +19,19 @@ interface Commands {
   delete_email_ai_provider: { args: { id: string }; result: EmailAiSettings };
   select_email_ai_model: { args: { selection: EmailAiModelSelection | null }; result: EmailAiSettings };
   select_email_ai_features: { args: { selection: EmailAiFeatures }; result: EmailAiSettings };
+  select_email_ai_scheduling: { args: { selection: AiScheduling }; result: EmailAiSettings };
+  select_auto_digest_scope: { args: { selection: AutoDigestSelection }; result: EmailAiSettings };
+  resume_auto_digests: { args: undefined; result: EmailAiSettings };
+  preview_auto_digest_scope: { args: { scope: AutoDigestScope }; result: AutoDigestPreview };
+  get_email_ai_digest: { args: { messageId: string }; result: StoredEmailDigest | null };
+  count_email_ai_digests: { args: undefined; result: number };
+  clear_email_ai_digests: { args: undefined; result: number };
+  query_email_summary: { args: { filter: SummaryFilter }; result: SummaryItem[] };
+  get_email_summary_source: { args: { messageId: string }; result: string };
+  run_email_summary: { args: { filter: SummaryFilter; runId: string; configurationVersion: string; regenerate: boolean; onProgress: Channel<SummaryProgress> }; result: { cancelled: boolean } };
+  cancel_email_summary: { args: { runId: string }; result: void };
+  regenerate_email_summary_item: { args: { messageId: string; configurationVersion: string }; result: EmailSummary };
+  generate_email_summary_overview: { args: { filter: SummaryFilter; runId: string; configurationVersion: string; onStarted: Channel<null> }; result: string | null };
   select_email_translation_service: { args: { service: EmailTranslationService }; result: EmailAiSettings };
   save_email_translation_provider: { args: { draft: EmailTranslationProviderDraft }; result: EmailAiSettings };
   test_email_translation_connection: { args: { draft: EmailTranslationProviderDraft }; result: EmailAiConnectionTest };

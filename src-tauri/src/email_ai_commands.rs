@@ -1,8 +1,10 @@
 use crate::AppState;
 use pipit_core::{
     email_ai::{
-        ConnectionTest, CredentialUpdate, EmailAi, EmailAiAction, EmailAiResult, EmailAiSettings,
-        FeatureSelection, ProviderDraft, TranslationProviderDraft, TranslationService,
+        AutoDigestScope, AutoDigestSelection, ConnectionTest, CredentialUpdate, EmailAi,
+        EmailAiAction, EmailAiResult, EmailAiSettings, EmailSummary, FeatureSelection,
+        ProviderDraft, SchedulingSelection, ScopePreview, StoredDigest, SummaryFilter, SummaryItem,
+        SummaryProgress, SummaryRunResult, TranslationProviderDraft, TranslationService,
         TranslationUpdate,
     },
     error::IpcError,
@@ -10,7 +12,10 @@ use pipit_core::{
     CoreError,
 };
 use serde::Deserialize;
-use tauri::{ipc::JavaScriptChannelId, AppHandle, Emitter, State, Webview};
+use tauri::{
+    ipc::{Channel, JavaScriptChannelId},
+    AppHandle, Emitter, State, Webview,
+};
 
 #[derive(Deserialize)]
 pub struct ModelSelection {
@@ -76,6 +81,150 @@ pub async fn select_email_ai_features(
     selection: FeatureSelection,
 ) -> Result<EmailAiSettings, IpcError> {
     update_settings(app, state, move |ai| ai.select_features(selection)).await
+}
+
+#[tauri::command]
+pub async fn select_email_ai_scheduling(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    selection: SchedulingSelection,
+) -> Result<EmailAiSettings, IpcError> {
+    update_settings(app, state, move |ai| ai.select_scheduling(selection)).await
+}
+
+#[tauri::command]
+pub async fn select_auto_digest_scope(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    selection: AutoDigestSelection,
+) -> Result<EmailAiSettings, IpcError> {
+    let mail = state.mail.clone();
+    update_settings(app, state, move |ai| {
+        ai.select_auto_digest(&mail, selection)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn resume_auto_digests(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<EmailAiSettings, IpcError> {
+    update_settings(app, state, EmailAi::resume_auto_digests).await
+}
+
+#[tauri::command]
+pub async fn preview_auto_digest_scope(
+    state: State<'_, AppState>,
+    scope: AutoDigestScope,
+) -> Result<ScopePreview, IpcError> {
+    Ok(state
+        .email_ai()?
+        .preview_auto_digest_scope(&state.mail, &scope)?)
+}
+
+#[tauri::command]
+pub async fn get_email_ai_digest(
+    state: State<'_, AppState>,
+    message_id: String,
+) -> Result<Option<StoredDigest>, IpcError> {
+    Ok(state.email_ai()?.get_digest(&state.mail, &message_id)?)
+}
+
+#[tauri::command]
+pub async fn count_email_ai_digests(state: State<'_, AppState>) -> Result<u64, IpcError> {
+    Ok(state.email_ai()?.digest_count(&state.mail)?)
+}
+
+#[tauri::command]
+pub async fn clear_email_ai_digests(state: State<'_, AppState>) -> Result<usize, IpcError> {
+    Ok(state.email_ai()?.clear_digests(&state.mail)?)
+}
+
+#[tauri::command]
+pub async fn query_email_summary(
+    state: State<'_, AppState>,
+    filter: SummaryFilter,
+) -> Result<Vec<SummaryItem>, IpcError> {
+    Ok(state.email_ai()?.query_summary(&state.mail, &filter)?)
+}
+
+#[tauri::command]
+pub async fn get_email_summary_source(
+    state: State<'_, AppState>,
+    message_id: String,
+) -> Result<String, IpcError> {
+    Ok(state
+        .email_ai()?
+        .summary_source_folder(&state.mail, &message_id)?)
+}
+
+#[tauri::command]
+pub async fn run_email_summary(
+    state: State<'_, AppState>,
+    filter: SummaryFilter,
+    run_id: String,
+    configuration_version: String,
+    regenerate: bool,
+    on_progress: Channel<SummaryProgress>,
+) -> Result<SummaryRunResult, IpcError> {
+    Ok(state
+        .email_ai()?
+        .run_summary(
+            &state.mail,
+            &filter,
+            &run_id,
+            &configuration_version,
+            regenerate,
+            |update| {
+                on_progress
+                    .send(update)
+                    .map_err(|_| CoreError::Internal("无法显示摘要进度，请重试".into()))
+            },
+        )
+        .await?)
+}
+
+#[tauri::command]
+pub fn cancel_email_summary(state: State<'_, AppState>, run_id: String) -> Result<(), IpcError> {
+    state.email_ai()?.cancel_summary(&run_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn regenerate_email_summary_item(
+    state: State<'_, AppState>,
+    message_id: String,
+    configuration_version: String,
+) -> Result<EmailSummary, IpcError> {
+    Ok(state
+        .email_ai()?
+        .regenerate_summary_item(&state.mail, &message_id, &configuration_version)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn generate_email_summary_overview(
+    state: State<'_, AppState>,
+    filter: SummaryFilter,
+    run_id: String,
+    configuration_version: String,
+    on_started: Channel<()>,
+) -> Result<Option<String>, IpcError> {
+    Ok(state
+        .email_ai()?
+        .generate_summary_overview(
+            &state.mail,
+            &filter,
+            &run_id,
+            &configuration_version,
+            || {
+                on_started
+                    .send(())
+                    .map_err(|_| CoreError::Internal("无法显示总览进度，请重试".into()))
+            },
+        )
+        .await?)
 }
 
 #[tauri::command]

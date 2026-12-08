@@ -4,11 +4,11 @@ import type { DraftMailbox, DraftScope } from "./lib/drafts";
 import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from "./lib/surface-motion";
 import type { ContactDirectoryFilters, CoreEvent, CorrespondenceDirection, CorrespondenceScope, Folder, FolderList, MailFilter, MailView, SelectableMessage } from "./lib/types";
 
-export type View = MailView | "outbox" | "attachments" | "contacts" | "correspondence" | "todos";
+export type View = MailView | "outbox" | "attachments" | "contacts" | "correspondence" | "todos" | "ai-summary";
 export const labels: Record<View, string> = {
   inbox: "收件箱", starred: "星标邮件", drafts: "草稿", sent: "已发送",
   outbox: "发件箱", attachments: "附件中心", contacts: "联系人", folder: "文件夹",
-  correspondence: "联系人往来", todos: "待办事项",
+  correspondence: "联系人往来", todos: "待办事项", "ai-summary": "AI 总结",
 };
 
 const folderRoles: Record<string, string> = {
@@ -39,11 +39,14 @@ type WorkspaceState = {
   contactDirectory: ContactDirectoryFilters;
   correspondence: CorrespondenceScope | null;
   todoSource: (TodoSource & { todoId: string }) | null;
+  summarySource: { messageId: string; folderId: string } | null;
   todoActivation: TodoActivation | null;
   openTodo: (id: string) => void;
   clearTodoActivation: (activation: TodoActivation) => void;
   openTodoSource: (todoId: string, source: TodoSource) => void;
   returnToTodo: () => void;
+  openSummarySource: (messageId: string, folderId: string) => void;
+  returnToSummary: () => void;
   setView: (view: Exclude<View, "correspondence">, folderId?: string, animate?: boolean) => void;
   setDraftView: (accountId: string, animate?: boolean) => void;
   setDraftMailboxes: (mailboxes: DraftMailbox[]) => void;
@@ -67,7 +70,7 @@ type WorkspaceState = {
 
 const emptyMailView = {
   folderId: null, draftScope: null, selectedMessageId: null,
-  selectedContactId: null, search: "", filter: "all", todoSource: null, todoActivation: null,
+  selectedContactId: null, search: "", filter: "all", todoSource: null, todoActivation: null, summarySource: null,
 } as const;
 const defaultContactDirectory: ContactDirectoryFilters = { query: "", source: "saved", sort: "recent", order: "desc" };
 
@@ -102,6 +105,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   contactDirectory: defaultContactDirectory,
   correspondence: null,
   todoSource: null,
+  summarySource: null,
   todoActivation: null,
   openTodo: (id) => {
     cancelSurfaceCrossfade();
@@ -111,6 +115,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   openTodoSource: (todoId, source) => set((state) => state.view === "todos"
     ? { todoSource: { ...source, todoId }, folderId: source.folder_id } : state),
   returnToTodo: () => set({ todoSource: null, folderId: null }),
+  openSummarySource: (messageId, folderId) => set((state) => state.view === "ai-summary"
+    ? { summarySource: { messageId, folderId }, folderId } : state),
+  returnToSummary: () => set({ summarySource: null, folderId: null }),
   setView: (view, folderId, animate = false) => {
     const state = get();
     const { folders, draftMailboxes } = state;

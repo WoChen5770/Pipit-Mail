@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BellRing, Bot, Check, FileText, Filter, Languages, Mail, Palette, PenLine, User } from "lucide-react";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
@@ -20,7 +20,7 @@ const groups: { label: string; tabs: { id: Tab; label: string; icon: typeof Pale
   { label: "邮件工具", tabs: [
     { id: "models", label: "模型配置", icon: Bot },
     { id: "translation", label: "邮件翻译", icon: Languages },
-    { id: "summary", label: "邮件总结", icon: FileText },
+    { id: "summary", label: "摘要总结", icon: FileText },
   ] },
 ];
 const themes: { value: UiStyle; name: string; description: string; default?: boolean }[] = [
@@ -37,8 +37,11 @@ function Toggle({ label, description, checked, onChange }: { label: string; desc
 }
 
 export function Settings() {
-  const { settingsOpen, setSettingsOpen, preferences, updatePreferences } = useAppStore();
+  const { settingsOpen, settingsMailPage, setSettingsOpen, preferences, updatePreferences } = useAppStore();
   const [tab, setTab] = useState<Tab>("appearance");
+  useEffect(() => {
+    if (settingsMailPage) setTab(settingsMailPage);
+  }, [settingsMailPage]);
   const emailPage = tab === "models" || tab === "translation" || tab === "summary" ? tab : null;
   const [testingNotification, setTestingNotification] = useState(false);
   const [notificationNotice, setNotificationNotice] = useState("");

@@ -60,15 +60,8 @@ fn pending_count_tracks_creation_completion_restoration_and_deletion() {
 fn creates_one_todo_per_mail_and_keeps_edits_and_link_across_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("mail.db");
-    let db = Database::open(&file).unwrap();
+    let db = Database::open_through(&file, 16).unwrap();
     seed_mail(&db);
-    db.with_connection(|db| {
-        db.execute_batch(
-            "DROP TABLE email_todos; DELETE FROM schema_migrations WHERE version>=17;",
-        )?;
-        Ok(())
-    })
-    .unwrap();
     drop(db);
 
     let db = Database::open(&file).unwrap();
@@ -154,14 +147,10 @@ fn creates_one_todo_per_mail_and_keeps_edits_and_link_across_reopen() {
 fn upgrades_existing_todos_and_preserves_edited_details_across_reopen_and_deduplication() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("mail.db");
-    let db = Database::open(&file).unwrap();
+    let db = Database::open_through(&file, 17).unwrap();
     seed_mail(&db);
     let id = "legacy-contract";
     db.with_connection(|db| {
-        db.execute_batch(
-            "ALTER TABLE email_todos DROP COLUMN details;
-             DELETE FROM schema_migrations WHERE version=18;",
-        )?;
         db.execute(
             "INSERT INTO email_todos (id,message_id,source_subject,action_excerpt,action_fingerprint,
                 title,reminder_mode,reminder_at,created_at,completed_at) VALUES

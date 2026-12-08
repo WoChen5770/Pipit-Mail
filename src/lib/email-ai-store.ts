@@ -8,6 +8,8 @@ const defaults: EmailAiSettings = {
   azure_translation: { name: "Azure Translator", endpoint: "https://api.cognitive.microsofttranslator.com/translate", region: "", has_api_key: false },
   deepl_translation: { name: "DeepL", endpoint: "https://api.deepl.com/v2/translate", region: "", has_api_key: false },
   translation_version: "initial", summarization_version: "initial", cleanup_pending: 0,
+  request_mode: "concurrent", max_concurrency: 3, auto_digest_enabled: false,
+  auto_digest_scope: { type: "new_only" }, auto_digest_since: null, auto_digest_error: null,
 };
 let refreshGeneration = 0;
 
