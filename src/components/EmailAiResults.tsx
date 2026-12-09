@@ -10,9 +10,9 @@ import { useWorkspace } from "../store";
 import { TodoFormDialog } from "./TodoFields";
 import { Button } from "./ui/button";
 
-export function EmailAiSummaryCard({ messageId, digest, pending, error, retry, close }: {
+export function EmailAiSummaryCard({ messageId, digest, pending, error, retry, showBody }: {
   messageId: string; digest: StoredEmailDigest | null; pending: boolean; error: string | null;
-  retry: () => void; close: () => void;
+  retry: () => void; showBody: () => void;
 }) {
   const openSettings = useAppStore((state) => state.setSettingsOpen);
   const [confirming, setConfirming] = useState(false);
@@ -39,7 +39,7 @@ export function EmailAiSummaryCard({ messageId, digest, pending, error, retry, c
           }}>
           <ListTodo aria-hidden="true" />{digest.todo_id ? "查看待办" : "生成待办"}
         </Button>}
-        <button type="button" className="reader-tb-btn reader-tb-icon ml-auto" aria-label="收起摘要卡片" onClick={close}><X size={13} /></button>
+        <button type="button" className="reader-tb-btn ml-auto" onClick={showBody}>显示正文</button>
       </header>
       {pending && <p role="status" className="email-ai-result-status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />正在生成摘要…</p>}
       {digest?.source_excerpted && <p className="email-ai-result-status">邮件较长，已根据正文片段生成摘要。</p>}

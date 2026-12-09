@@ -470,11 +470,11 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
     </div>
     {(actionIds.length > 0 || selecting) && <div className="mail-selection-bar" role="group" aria-label="已选邮件操作">
       <span className="mail-selection-total" aria-live="polite">{selecting ? "正在选择…" : "已选 " + formatCount(actionIds.length) + " 封"}</span>
-      <Button type="button" size="sm" variant="ghost" disabled={selectionBusy} onClick={() => void selectMatchingMessages()}>全选</Button>
-      <Button type="button" size="sm" variant="ghost" disabled={selectionBusy} onClick={() => void markSelectedRead()}>
+      <Button type="button" size="sm" variant="outline" disabled={selectionBusy} onClick={() => void selectMatchingMessages()}>全选</Button>
+      <Button type="button" size="sm" variant="outline" disabled={selectionBusy} onClick={() => void markSelectedRead()}>
         {markingRead ? "正在更新…" : allRead ? "标为未读" : "标为已读"}
       </Button>
-      <Button type="button" size="sm" variant="ghost" disabled={selectionBusy || folder?.role === "archive" || folder?.role === "all"} onClick={() => void changeMail(actionIds, { type: "archive" })}><Archive />归档</Button>
+      <Button type="button" size="sm" variant="outline" disabled={selectionBusy || folder?.role === "archive" || folder?.role === "all"} onClick={() => void changeMail(actionIds, { type: "archive" })}><Archive />归档</Button>
       <MailActions ids={actionIds} isRead={allRead} isStarred={selected.every((row) => row.is_starred)} accountId={selectedAccount} disabled={selectionBusy} />
       <Button type="button" size="icon" variant="ghost" aria-label="清除选择" onClick={clearSelection}><X /></Button>
     </div>}

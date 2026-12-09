@@ -11,6 +11,7 @@ const defaultPreferences: Preferences = {
   hidden_unified_views: [],
   sidebar_count_mode: "unread",
   group_matching_messages: false,
+  reader_default_content: "body",
   full_sync_interval_minutes: 5,
   fallback_poll_interval_seconds: 45,
   draft_autosave_enabled: false,

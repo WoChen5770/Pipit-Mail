@@ -2,12 +2,14 @@ import type { UnifiedView } from "./unified-views";
 
 export type UiStyle = "warm_editorial" | "quiet_paper" | "floating_island" | "obsidian_precision";
 export type SidebarCountMode = "unread" | "all";
+export type ReaderContent = "body" | "summary";
 export interface Preferences {
   ui_style: UiStyle;
   show_list_avatars: boolean;
   hidden_unified_views: UnifiedView[];
   sidebar_count_mode: SidebarCountMode;
   group_matching_messages: boolean;
+  reader_default_content: ReaderContent;
   full_sync_interval_minutes: number;
   fallback_poll_interval_seconds: number;
   draft_autosave_enabled: boolean;

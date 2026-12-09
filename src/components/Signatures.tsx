@@ -5,6 +5,7 @@ import { command, native } from "../lib/ipc";
 import { crossfadeSurface } from "../lib/surface-motion";
 import type { Account, AccountSignature } from "../lib/types";
 import { Button } from "./ui/button";
+import { Dialog } from "./ui/dialog";
 
 const Editor = lazy(() => import("./Editor").then(({ Editor }) => ({ default: Editor })));
 
@@ -119,6 +120,7 @@ function AccountSignatureEditor({ accountId, signature, onCancel, onSave }: {
   accountId: string; signature?: AccountSignature; onCancel: () => void; onSave: (signature: AccountSignature | null) => void;
 }) {
   const [html, setHtml] = useState(signature?.html ?? "");
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -136,13 +138,24 @@ function AccountSignatureEditor({ accountId, signature, onCancel, onSave }: {
   }
 
   return <form aria-label="编辑专用签名" className="space-y-3 border-t border-border px-3.5 py-3"
-    onSubmit={(event) => { event.preventDefault(); void save(html); }}>
+    onSubmit={(event) => {
+      event.preventDefault();
+      if (signature && !html.trim()) setConfirmRemove(true);
+      else void save(html);
+    }}>
     <SignatureBody html={html} onChange={setHtml} label="专用签名正文" />
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     <div className="flex flex-wrap items-center justify-end gap-2">
       {signature && <Button type="button" variant="ghost" size="sm" className="mr-auto" disabled={busy}
-        onClick={() => void save("")}>跟随全局</Button>}
+        onClick={() => setConfirmRemove(true)}>跟随全局</Button>}
       <EditorActions busy={busy} onCancel={onCancel} />
     </div>
+    {confirmRemove && <Dialog open title="移除专用签名" description="此账户将改用全局签名。"
+      onOpenChange={(open) => { if (!open) setConfirmRemove(false); }}>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" onClick={() => setConfirmRemove(false)}>取消</Button>
+        <Button type="button" variant="destructive" onClick={() => { setConfirmRemove(false); void save(""); }}>确认移除</Button>
+      </div>
+    </Dialog>}
   </form>;
 }

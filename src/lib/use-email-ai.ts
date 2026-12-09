@@ -18,7 +18,7 @@ export function useEmailAiReader(messageId: string | null) {
   const activeId = useRef(messageId);
   const [results, setResults] = useState<Results>({});
   const [stored, setStored] = useState<{ id: string; digest: StoredEmailDigest | null } | null>(null);
-  const refreshDigest = useRef<(() => void) | null>(null);
+  const refreshDigest = useRef<(() => Promise<void>) | null>(null);
   const routes = useMemo(() => emailAiRoutes(settings), [settings]);
   const synchronize = (id: string | null, current = emailAiRoutes(useEmailAiStore.getState().settings)) => {
     const changed = context.current.synchronize(id, current);
@@ -43,22 +43,22 @@ export function useEmailAiReader(messageId: string | null) {
     let release: (() => void) | undefined;
     const load = () => {
       const ticket = ++generation;
-      void command("get_email_ai_digest", { messageId }).then((digest) => {
+      return command("get_email_ai_digest", { messageId }).then((digest) => {
         if (live && ticket === generation) setStored({ id: messageId, digest: digest ?? null });
       }).catch(() => {
         if (live && ticket === generation) setStored({ id: messageId, digest: null });
       });
     };
     refreshDigest.current = load;
-    load();
+    void load();
     void onCoreEvent((event) => {
       if (event.type === "email_ai_digest_cache_cleared") {
         setStored({ id: messageId, digest: null });
-        load();
+        void load();
       } else if (event.type === "todos_changed" || (event.type === "email_ai_digest_changed" && event.message_id === messageId)) {
-        load();
+        void load();
       }
-    }).then((stop) => { if (live) { release = stop; load(); } else stop(); }).catch(() => {});
+    }).then((stop) => { if (live) { release = stop; void load(); } else stop(); }).catch(() => {});
     return () => {
       live = false;
       refreshDigest.current = null;
@@ -95,6 +95,9 @@ export function useEmailAiReader(messageId: string | null) {
         });
       }) : undefined;
       const output = await command("run_email_ai", { messageId: ticket.messageId, action, configurationVersion: ticket.version, onBatch });
+      if (action === "summarize" && activeId.current === ticket.messageId && context.current.isPending(ticket)) {
+        await refreshDigest.current?.();
+      }
       result = { ticket, status: "success", output };
     } catch (error) {
       result = { ticket, status: "error", error: (error as Error).message, retryable: error instanceof CommandError && error.retryable };
@@ -106,7 +109,6 @@ export function useEmailAiReader(messageId: string | null) {
     if (result.status === "success" && (!result.output || !context.current.matches(ticket, result.output))) {
       result = { ticket, status: "error", error: "AI 结果与当前邮件或设置不匹配，请重试", retryable: true };
     }
-    if (action === "summarize" && result.status === "success") refreshDigest.current?.();
     setResults((previous) => ({ ...previous, [action]: result }));
   };
   const view = (action: EmailAiAction) => {

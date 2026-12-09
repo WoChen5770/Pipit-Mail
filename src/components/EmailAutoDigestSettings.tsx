@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { useAppStore } from "../lib/app-state";
 import { dateRangeError, todayRange } from "../lib/email-ai-summary";
 import { useEmailAiStore } from "../lib/email-ai-store";
 import { command, onCoreEvent } from "../lib/ipc";
-import type { AutoDigestPreview, AutoDigestScope, AutoDigestSelection, DigestDateRange } from "../lib/types";
+import type { AutoDigestPreview, AutoDigestScope, AutoDigestSelection, DigestDateRange, ReaderContent } from "../lib/types";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Select } from "./ui/select";
@@ -13,6 +14,10 @@ const scopes = [
   { value: "3", label: "最近 3 天" },
   { value: "7", label: "最近 7 天" },
   { value: "date_range", label: "自定义日期段" },
+];
+const readerOptions: { value: ReaderContent; label: string }[] = [
+  { value: "summary", label: "摘要" },
+  { value: "body", label: "正文" },
 ];
 
 export function DigestDateInputs({ range, onChange, disabled }: {
@@ -30,6 +35,8 @@ export function DigestDateInputs({ range, onChange, disabled }: {
 
 export function EmailAutoDigestSettings({ disabled, canEnable }: { disabled: boolean; canEnable: boolean }) {
   const { settings, accept, refresh } = useEmailAiStore();
+  const readerContent = useAppStore((state) => state.preferences.reader_default_content);
+  const readerContentLabelId = useId();
   const savedScope = settings.auto_digest_scope;
   const savedEnabled = settings.auto_digest_enabled;
   const [draft, setDraft] = useState<AutoDigestSelection | null>(null);
@@ -95,6 +102,17 @@ export function EmailAutoDigestSettings({ disabled, canEnable }: { disabled: boo
           else setDraft(null);
         }} />
     </label>
+    <div className="settings-field-row email-reader-default">
+      <strong id={readerContentLabelId}>默认显示</strong>
+      <div className="email-ai-actions" role="radiogroup" aria-labelledby={readerContentLabelId}>
+        {readerOptions.map(({ value, label }) => <label key={value} className="email-ai-model-choice">
+          <input type="radio" name={readerContentLabelId} value={value} checked={readerContent === value} onChange={() => {
+            const { preferences, updatePreferences } = useAppStore.getState();
+            void updatePreferences({ ...preferences, reader_default_content: value }).catch(() => {});
+          }} />{label}
+        </label>)}
+      </div>
+    </div>
     <div className="settings-field-row">
       <strong>自动摘要范围</strong>
       <Select className="settings-select" ariaLabel="自动摘要范围" align="end"

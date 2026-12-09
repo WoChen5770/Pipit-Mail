@@ -112,6 +112,14 @@ pub enum SidebarCountMode {
     All,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderContent {
+    #[default]
+    Body,
+    Summary,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum UnifiedView {
@@ -133,6 +141,7 @@ pub struct Preferences {
     pub hidden_unified_views: Vec<UnifiedView>,
     pub sidebar_count_mode: SidebarCountMode,
     pub group_matching_messages: bool,
+    pub reader_default_content: ReaderContent,
     pub full_sync_interval_minutes: u32,
     pub fallback_poll_interval_seconds: u32,
     pub draft_autosave_enabled: bool,
@@ -190,6 +199,7 @@ impl Default for Preferences {
             hidden_unified_views: Vec::new(),
             sidebar_count_mode: SidebarCountMode::Unread,
             group_matching_messages: false,
+            reader_default_content: ReaderContent::Body,
             full_sync_interval_minutes: 5,
             fallback_poll_interval_seconds: 45,
             draft_autosave_enabled: false,
@@ -307,6 +317,7 @@ mod tests {
         preferences.load_remote_images = true;
         preferences.sidebar_count_mode = SidebarCountMode::All;
         preferences.group_matching_messages = true;
+        preferences.reader_default_content = ReaderContent::Summary;
         preferences.full_sync_interval_minutes = 10;
         preferences.fallback_poll_interval_seconds = 60;
         paths.save_preferences(&preferences).unwrap();
@@ -340,6 +351,7 @@ mod tests {
             assert_eq!(preferences.ui_style, UiStyle::WarmEditorial);
             assert!(preferences.show_list_avatars);
             assert!(preferences.hidden_unified_views.is_empty());
+            assert_eq!(preferences.reader_default_content, ReaderContent::Body);
         }
     }
 }

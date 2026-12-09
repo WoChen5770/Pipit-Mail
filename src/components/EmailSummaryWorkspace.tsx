@@ -10,7 +10,7 @@ import type { Account, DigestCategory, Mutation, SummaryFilter, SummaryItem, Sum
 import { useEmailSummary } from "../lib/use-email-summary";
 import { useWorkspace } from "../store";
 import { DigestDateInputs } from "./EmailAutoDigestSettings";
-import { changeMail } from "./MailActions";
+import { changeMail, type MailDeletionDetails } from "./MailActions";
 import { TodoFormDialog } from "./TodoFields";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
@@ -33,6 +33,7 @@ export function EmailSummaryWorkspace({ sourceOpen }: { sourceOpen: boolean }) {
   const [customRange, setCustomRange] = useState(todayRange);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [accountId, setAccountId] = useState<string | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<DigestCategory | null>(null);
   const activeAccount = enabledAccounts.some((account) => account.id === accountId) ? accountId : null;
   const [collapsed, setCollapsed] = useState<ReadonlySet<DigestCategory>>(new Set());
   const scroller = useRef<HTMLDivElement>(null);
@@ -101,44 +102,48 @@ export function EmailSummaryWorkspace({ sourceOpen }: { sourceOpen: boolean }) {
     </header>
     <div ref={scroller} className="ai-summary-scroll">
       {!rangeProblem && <SummaryRange key={JSON.stringify(filter)} filter={filter} accounts={enabledAccounts}
-        collapsed={collapsed} toggleCategory={toggleCategory} openSource={openSource} />}
+        collapsed={collapsed} toggleCategory={toggleCategory} openSource={openSource}
+        categoryFilter={categoryFilter} onCategoryChange={(category) => {
+          setCategoryFilter(category);
+          if (category && collapsed.has(category)) toggleCategory(category);
+        }} />}
     </div>
   </main>;
 }
 
-function SummaryRange({ filter, accounts, collapsed, toggleCategory, openSource }: {
+function SummaryRange({ filter, accounts, collapsed, toggleCategory, openSource, categoryFilter, onCategoryChange }: {
   filter: SummaryFilter;
   accounts: Account[];
   collapsed: ReadonlySet<DigestCategory>;
   toggleCategory: (category: DigestCategory) => void;
   openSource: (item: SummaryItem, button: HTMLButtonElement) => void;
+  categoryFilter: DigestCategory | null;
+  onCategoryChange: (category: DigestCategory | null) => void;
 }) {
   const { settings, loaded } = useEmailAiStore();
   const openSettings = useAppStore((state) => state.setSettingsOpen);
   const summary = useEmailSummary(filter);
   const [regenerate, setRegenerate] = useState(false);
   const [todo, setTodo] = useState<{ item: DigestedItem; button: HTMLButtonElement } | null>(null);
-  const [deletion, setDeletion] = useState<{ category: DigestCategory; items: DigestedItem[] } | null>(null);
   const [mutating, setMutating] = useState(false);
   const canGenerate = settings.summarization_enabled && Boolean(selectedEmailAiModel(settings.providers));
   const items = summary.items ?? [];
   const groups = groupDigests(items);
   const missing = items.filter((item) => !item.digest);
   const digestedCount = items.length - missing.length;
+  const visibleCategories = categoryFilter ? [categoryFilter] : digestCategoryOrder;
   const workRunning = Boolean(summary.progress?.running);
 
-  const mutate = async (ids: string[], action: Mutation) => {
+  const mutate = async (ids: string[], action: Mutation, deletion?: MailDeletionDetails) => {
     if (!ids.length || mutating) return false;
     setMutating(true);
     try {
-      if (!await changeMail(ids, action)) return false;
-      const selected = new Set(ids);
-      summary.changeItems((items) => items.flatMap((item) => {
-        if (!selected.has(item.message_id)) return [item];
-        if (action.type === "delete") return [];
-        if (action.type === "read") return filter.unread_only && action.value ? [] : [{ ...item, is_read: action.value }];
-        return [item];
-      }));
+      if (!await changeMail(ids, action, deletion)) return false;
+      if (action.type === "read") {
+        const selected = new Set(ids);
+        summary.changeItems((items) => items.flatMap((item) => !selected.has(item.message_id)
+          ? [item] : filter.unread_only && action.value ? [] : [{ ...item, is_read: action.value }]));
+      }
       void summary.refresh();
       return true;
     } finally { setMutating(false); }
@@ -191,12 +196,17 @@ function SummaryRange({ filter, accounts, collapsed, toggleCategory, openSource 
       {summary.overview.error && <p role="alert" className="text-destructive">{summary.overview.error}</p>}
       {summary.overview.text && <p className="select-text">{summary.overview.text}</p>}
     </section>}
-    {items.length > 0 && <ul className="ai-summary-totals" aria-label="摘要分类统计">
-      {digestCategoryOrder.map((category) => <li key={category} className="digest-category" data-category={category}>
+    <div className="ai-summary-totals" role="group" aria-label="摘要分类筛选">
+      <button type="button" className="digest-category" aria-pressed={categoryFilter === null} onClick={() => onCategoryChange(null)}>
+        全部 <strong>{digestedCount}</strong>
+      </button>
+      {digestCategoryOrder.map((category) => <button type="button" key={category} className="digest-category" data-category={category}
+        aria-pressed={categoryFilter === category} onClick={() => onCategoryChange(category)}>
         {digestCategories[category]} <strong>{groups.get(category)?.length ?? 0}</strong>
-      </li>)}
-    </ul>}
-    {digestCategoryOrder.map((category) => {
+      </button>)}
+    </div>
+    {categoryFilter && !groups.get(categoryFilter)?.length && <p role="status" className="ai-summary-status">当前范围没有「{digestCategories[categoryFilter]}」类摘要。</p>}
+    {visibleCategories.map((category) => {
       const cards = groups.get(category) ?? [];
       if (!cards.length) return null;
       const unread = cards.filter((item) => !item.is_read);
@@ -208,19 +218,26 @@ function SummaryRange({ filter, accounts, collapsed, toggleCategory, openSource 
             {digestCategories[category]} <span>{cards.length}</span>
           </button></h2>
           <div className="ai-summary-actions">
-            {unread.length > 0 && <Button size="sm" variant="ghost" disabled={mutating}
+            {unread.length > 0 && <Button size="sm" variant="outline" disabled={mutating}
               onClick={() => void mutate(unread.map((item) => item.message_id), { type: "read", value: true })}>全部标为已读</Button>}
-            <Button size="sm" variant="ghost" disabled={mutating} onClick={() => setDeletion({ category, items: cards })}>批量删除</Button>
+            <Button size="sm" variant="outline" className="text-destructive" disabled={mutating} onClick={() => {
+              const items = cards.map((item) => ({
+                id: item.message_id, subject: subjectOf(item), detail: `${senderOf(item)} · ${timeFormat.format(item.date * 1000)}`,
+              }));
+              void mutate(items.map(({ id }) => id), { type: "delete" }, { category: { label: digestCategories[category], items } });
+            }}>批量删除</Button>
           </div>
         </header>
         {open && <div className="ai-summary-cards">{cards.map((item) => <DigestCard key={item.message_id} item={item}
           account={accounts.length > 1 ? accounts.find((account) => account.id === item.account_id) : undefined}
           canGenerate={canGenerate} error={summary.failures.get(item.message_id)} regenerating={summary.regenerating.has(item.message_id)}
           mutating={mutating} openTodo={openTodo} openSource={openSource}
-          regenerate={() => void summary.regenerateItem(item.message_id)} mutate={(action) => void mutate([item.message_id], action)} />)}</div>}
+          regenerate={() => void summary.regenerateItem(item.message_id)}
+          changeRead={() => void mutate([item.message_id], { type: "read", value: !item.is_read })}
+          remove={() => void mutate([item.message_id], { type: "delete" }, { subject: subjectOf(item) })} />)}</div>}
       </section>;
     })}
-    {missing.some((item) => summary.failures.has(item.message_id)) && <section className="ai-summary-category" aria-label="未生成的摘要">
+    {!categoryFilter && missing.some((item) => summary.failures.has(item.message_id)) && <section className="ai-summary-category" aria-label="未生成的摘要">
       <h2>未生成的摘要</h2>
       {missing.filter((item) => summary.failures.has(item.message_id)).map((item) => <div className="ai-summary-status" key={item.message_id}>
         <div><strong>{subjectOf(item)}</strong><p role="alert">{summary.failures.get(item.message_id)}</p></div>
@@ -243,17 +260,16 @@ function SummaryRange({ filter, accounts, collapsed, toggleCategory, openSource 
         setTodo(null);
         void summary.refresh();
       }} />}
-    {deletion && <CategoryDeleteDialog {...deletion} busy={mutating} close={() => setDeletion(null)}
-      remove={async (ids) => { if (await mutate(ids, { type: "delete" })) setDeletion(null); }} />}
   </div>;
 }
 
-function DigestCard({ item, account, canGenerate, regenerating, mutating, error, openTodo, openSource, regenerate, mutate }: {
+function DigestCard({ item, account, canGenerate, regenerating, mutating, error, openTodo, openSource, regenerate, changeRead, remove }: {
   item: DigestedItem; account?: Account; canGenerate: boolean; regenerating: boolean; mutating: boolean; error?: string;
   openTodo: (item: DigestedItem, button: HTMLButtonElement) => void;
   openSource: (item: DigestedItem, button: HTMLButtonElement) => void;
   regenerate: () => void;
-  mutate: (action: Mutation) => void;
+  changeRead: () => void;
+  remove: () => void;
 }) {
   const { digest } = item;
   const received = new Date(item.date * 1000);
@@ -264,55 +280,31 @@ function DigestCard({ item, account, canGenerate, regenerating, mutating, error,
       <span title={item.sender_address}>{senderOf(item)}</span>
       <time dateTime={received.toISOString()}>{timeFormat.format(received)}</time>
     </div>
-    <h3>{digest.title}</h3>
-    <p className="ai-summary-subject">原主题 · {subjectOf(item)}</p>
+    <h3><button type="button" className="ai-summary-title-button"
+      onClick={(event) => openSource(item, event.currentTarget)}>{digest.title}</button></h3>
+    <p className="ai-summary-subject">原主题 · <button type="button" className="ai-summary-title-button"
+      onClick={(event) => openSource(item, event.currentTarget)}>{subjectOf(item)}</button></p>
     {digest.details && <p className="ai-summary-details">{summaryTextNodes(digest.details)}</p>}
     {(digest.deadline_date || digest.deadline_at !== null) && <p className="ai-summary-deadline">
       <Clock size={14} aria-hidden="true" />{displayDeadline(digest)}
     </p>}
     {error && <p role="alert" className="email-ai-notice">{error}</p>}
     <div className="ai-summary-actions">
-      <Button size="sm" variant={item.todo_id ? "ghost" : "outline"} onClick={(event) => openTodo(item, event.currentTarget)}>
+      <Button size="sm" variant="outline" onClick={(event) => openTodo(item, event.currentTarget)}>
         <ListTodo aria-hidden="true" />{item.todo_id ? "已在待办" : "加入待办"}
       </Button>
-      <Button size="sm" variant="ghost" disabled={mutating} onClick={() => mutate({ type: "read", value: !item.is_read })}>
+      <Button size="sm" variant="outline" disabled={mutating} onClick={changeRead}>
         <MailOpen aria-hidden="true" />{item.is_read ? "标为未读" : "标为已读"}
       </Button>
-      <Button size="sm" variant="ghost" onClick={(event) => openSource(item, event.currentTarget)}>
+      <Button size="sm" variant="outline" onClick={(event) => openSource(item, event.currentTarget)}>
         <ArrowUpRight aria-hidden="true" />查看原文
       </Button>
-      <Button size="sm" variant="ghost" disabled={!canGenerate || regenerating} onClick={regenerate}>
+      <Button size="sm" variant="outline" disabled={!canGenerate || regenerating} onClick={regenerate}>
         <RefreshCw aria-hidden="true" className={regenerating ? "animate-spin" : undefined} />{regenerating ? "正在生成" : "重新生成"}
       </Button>
-      <Button size="sm" variant="ghost" className="text-destructive" disabled={mutating} onClick={() => mutate({ type: "delete" })}>
+      <Button size="sm" variant="outline" className="text-destructive" disabled={mutating} onClick={remove}>
         <Trash2 aria-hidden="true" />删除
       </Button>
     </div>
   </article>;
-}
-
-function CategoryDeleteDialog({ category, items, busy, close, remove }: {
-  category: DigestCategory; items: DigestedItem[]; busy: boolean; close: () => void; remove: (ids: string[]) => void;
-}) {
-  const [checked, setChecked] = useState(() => new Set(items.map((item) => item.message_id)));
-  return <Dialog open wide onOpenChange={(open) => { if (!open && !busy) close(); }}
-    title={`批量删除 · ${digestCategories[category]}`} description="勾选要移到废纸篓的邮件。">
-    <ul className="ai-summary-delete-list">
-      {items.map((item) => <li key={item.message_id}>
-        <label>
-          <input type="checkbox" checked={checked.has(item.message_id)} disabled={busy} onChange={(event) => {
-            const next = new Set(checked);
-            if (event.target.checked) next.add(item.message_id);
-            else next.delete(item.message_id);
-            setChecked(next);
-          }} />
-          <span><strong>{subjectOf(item)}</strong><small>{senderOf(item)} · {timeFormat.format(item.date * 1000)}</small></span>
-        </label>
-      </li>)}
-    </ul>
-    <div className="ai-summary-actions justify-end">
-      <Button variant="outline" disabled={busy} onClick={close}>取消</Button>
-      <Button variant="destructive" disabled={busy || checked.size === 0} onClick={() => remove([...checked])}>删除 {checked.size} 封邮件</Button>
-    </div>
-  </Dialog>;
 }

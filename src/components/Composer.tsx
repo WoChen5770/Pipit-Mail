@@ -204,6 +204,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
   const [actionBusy, setActionBusy] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [closeError, setCloseError] = useState("");
+  const [attachmentToRemove, setAttachmentToRemove] = useState<{ id: string; filename: string } | null>(null);
   const autosaveDelay = draftAutosaveDelay(useAppStore((state) => state.preferences));
   const input = draft.recipient_input ?? emptyRecipientInput;
   const [showCc, setShowCc] = useState(() => Boolean(draft.cc.length || input.cc));
@@ -543,7 +544,8 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
           return <span className={"address-chip" + (asset ? "" : " text-destructive")} key={id} title={filename}>
             <Paperclip size={13} className="shrink-0" />
             <span className="min-w-0 truncate">{filename}</span>
-            <button type="button" aria-label={"移除 " + filename} disabled={busy} onClick={() => remove(id)}><X size={13} /></button>
+            <button type="button" aria-label={"移除 " + filename} disabled={busy}
+              onClick={() => setAttachmentToRemove({ id, filename })}><X size={13} /></button>
           </span>;
         })}
       </div>}
@@ -572,6 +574,17 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
         </div>
       </footer>
     </div>
+    {attachmentToRemove && <Dialog open title="移除草稿附件"
+      description={`从草稿中移除「${attachmentToRemove.filename}」？`}
+      onOpenChange={(open) => { if (!open) setAttachmentToRemove(null); }}>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" onClick={() => setAttachmentToRemove(null)}>取消</Button>
+        <Button type="button" variant="destructive" disabled={busy} onClick={() => {
+          remove(attachmentToRemove.id);
+          setAttachmentToRemove(null);
+        }}>确认移除</Button>
+      </div>
+    </Dialog>}
     <Dialog open={confirmClose} onOpenChange={(open) => { if (!open) continueEditing(); }}
       title="是否保存草稿？" description={session.backend?.original ? "选择“不保存”会放弃本次编辑，并恢复打开前的草稿及附件。" : "选择“不保存”会放弃本次编辑，并删除本次自动保存的草稿。"}>
       {closeError && <p role="alert" className="mb-3 text-sm text-destructive">{closeError}</p>}

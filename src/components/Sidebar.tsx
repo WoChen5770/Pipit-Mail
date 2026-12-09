@@ -213,7 +213,7 @@ export function Sidebar({ width, pendingTodoCount, onCompose }: {
         {visibleViews.map(({ id, icon: Icon }) => {
           const active = (view === id && (id !== "drafts" || !draftScope?.account_id)) || (id === "contacts" && view === "correspondence");
           return <button key={id} onClick={() => setView(id, undefined, true)} aria-current={active ? "page" : undefined} className={"nav-item" + (active ? " active" : "")}>
-            <Icon size={15.5} /><span className="truncate">{labels[id]}</span>
+            <Icon size={15.5} /><span className="unified-view-label">{labels[id]}</span>
             {id === "inbox" && <SidebarCount value={inboxCount} mode={mode} />}
             {id === "drafts" && <SidebarCount value={accounts.length ? unifiedDraftTotal : 0} mode="drafts" />}
             {id === "outbox" && <span className="count">{folders.outbox_count}</span>}
@@ -232,7 +232,7 @@ export function Sidebar({ width, pendingTodoCount, onCompose }: {
       <button className="nav-item add-account" onClick={() => setAccountForm("new")}><Plus size={15} />添加邮箱</button>
     </div>
     <footer className="sidebar-footer">
-      <button type="button" className="nav-item sidebar-settings" onClick={() => setSettingsOpen(true)}><Settings size={15.5} />偏好设置</button>
+      <button type="button" className="nav-item sidebar-settings" aria-label="偏好设置" title="偏好设置" onClick={() => setSettingsOpen(true)}><Settings size={15.5} aria-hidden="true" /></button>
       <span className="sync-status" role="status" title={status} id={syncStatusId}>
         <span className="status-dot" data-phase={phase} aria-hidden="true" />
         <span className="sr-only">{status}</span>

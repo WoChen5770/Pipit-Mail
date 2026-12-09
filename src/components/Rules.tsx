@@ -5,6 +5,7 @@ import { command, native } from "../lib/ipc";
 import type { Rule, RuleAction, RuleCondition, RuleField, RuleResult } from "../lib/types";
 import { useWorkspace } from "../store";
 import { Button } from "./ui/button";
+import { Dialog } from "./ui/dialog";
 import { Select } from "./ui/select";
 
 const conditionFields: [RuleField, string][] = [
@@ -16,6 +17,7 @@ const actionFields: [RuleAction["type"], string][] = [
 ];
 const newCondition: RuleCondition = { field: "subject", operator: "contains", value: "" };
 const emptyRule: Rule = { id: "", name: "", enabled: true, priority: 0, match_mode: "all", conditions: [newCondition], actions: [{ type: "mark_read" }] };
+const deletesMail = (rule: Rule) => rule.enabled && rule.actions.some((action) => action.type === "delete");
 
 export function Rules() {
   const { accounts, setError } = useAppStore();
@@ -23,6 +25,9 @@ export function Rules() {
   const [rules, setRules] = useState<Rule[]>([]);
   const [edit, setEdit] = useState<Rule | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [deleteConfirmation, setDeleteConfirmation] = useState<{
+    title: string; description: string; label: string; apply: () => void;
+  } | null>(null);
   const [dragging, setDragging] = useState("");
   const [folder, setFolder] = useState("");
   const [running, setRunning] = useState(false);
@@ -32,6 +37,17 @@ export function Rules() {
   const folderLabel = (account: string, name: string) => (accounts.find(({ id }) => account === id)?.display_name ?? "") + " / " + name;
   const report = (error: Error) => setError(error.message);
   const load = async () => { setRules(await command("list_rules")); };
+  const saveRule = (rule: Rule, afterSave: () => void = () => {}) => {
+    const apply = () => { void command("save_rule", { rule }).then(async () => { afterSave(); await load(); }).catch(report); };
+    if (deletesMail(rule)) {
+      setDeleteConfirmation({
+        title: "确认启用删除邮件规则",
+        description: `规则「${rule.name}」会自动删除符合条件的邮件。无法移入废纸篓的邮件可能被永久删除。`,
+        label: "确认启用",
+        apply,
+      });
+    } else apply();
+  };
   useEffect(() => {
     if (!native) return;
     let live = true;
@@ -56,13 +72,23 @@ export function Rules() {
     try { await command("reorder_rules", { ids: updated.map((rule) => rule.id) }); }
     catch (error) { setRules(rules); report(error as Error); }
   };
-  const run = async () => {
-    if (!currentFolder || running) return;
+  const run = async (folderId: string) => {
     setResult(null);
     setRunning(true);
-    try { setResult(await command("run_rules", { folderId: currentFolder })); }
+    try { setResult(await command("run_rules", { folderId })); }
     catch (error) { report(error as Error); }
     finally { setRunning(false); }
+  };
+  const runInFolder = () => {
+    if (!currentFolder || running) return;
+    const apply = () => { void run(currentFolder); };
+    if (!rules.some(deletesMail)) { apply(); return; }
+    setDeleteConfirmation({
+      title: "确认运行包含删除操作的规则",
+      description: "所选文件夹中符合删除规则的邮件会被删除。已在废纸篓或无法移入废纸篓的邮件可能被永久删除。",
+      label: "确认运行",
+      apply,
+    });
   };
   return <section className="settings-section">
     <div className="settings-section-heading"><div><h2>收信规则</h2><p>按条件自动整理收到的邮件。</p></div></div>
@@ -72,14 +98,14 @@ export function Rules() {
       onDragOver={(event) => { if (dragging) event.preventDefault(); }}
       onDrop={(event) => { event.preventDefault(); if (dragging) void order(dragging, index); setDragging(""); }}>
       <span title="拖动调整优先级" draggable onDragStart={(event) => { event.dataTransfer.setData("text/plain", rule.id); event.dataTransfer.effectAllowed = "move"; setDragging(rule.id); }} onDragEnd={() => setDragging("")} className="cursor-grab p-1 text-muted-foreground"><GripVertical size={16} /></span>
-      <input type="checkbox" aria-label={"启用 " + rule.name} checked={rule.enabled} onChange={(event) => void command("save_rule", { rule: { ...rule, enabled: event.target.checked } }).then(load).catch(report)} />
+      <input type="checkbox" aria-label={"启用 " + rule.name} checked={rule.enabled} onChange={(event) => saveRule({ ...rule, enabled: event.target.checked })} />
       <button className="min-w-0 flex-1 truncate text-left text-sm" onClick={() => { setEdit(rule); setConfirm(false); }}>{rule.name}</button>
       <Button variant="ghost" size="icon" aria-label="上移规则" disabled={index === 0} onClick={() => void order(rule.id, index - 1)}><ArrowUp /></Button>
       <Button variant="ghost" size="icon" aria-label="下移规则" disabled={index === rules.length - 1} onClick={() => void order(rule.id, index + 1)}><ArrowDown /></Button>
     </div>)}
     {edit && <form className="space-y-3 rounded-lg border border-border p-3" onSubmit={(event) => {
       event.preventDefault();
-      void command("save_rule", { rule: edit }).then(async () => { setEdit(null); await load(); }).catch(report);
+      saveRule(edit, () => setEdit(null));
     }}>
       <div className="grid grid-cols-[1fr_9rem] gap-2">
         <label className="field-label">名称<input className="field-input" value={edit.name} maxLength={100} required onChange={(event) => update({ name: event.target.value })} /></label>
@@ -118,9 +144,19 @@ export function Rules() {
     {rules.some((rule) => rule.enabled) && selectable.length > 0 && <div className="space-y-2 border-t border-border pt-3">
       <div className="flex gap-2">
         <Select className="min-w-0 flex-1" ariaLabel="规则运行文件夹" value={currentFolder ?? ""} disabled={running} onValueChange={(value) => { setResult(null); setFolder(value); }} options={selectable.map((entry) => ({ value: entry.id, label: folderLabel(entry.account_id, entry.name) }))} />
-        <Button variant="outline" disabled={running} onClick={() => void run()}><Play />{running ? "正在运行…" : "立即运行"}</Button>
+        <Button variant="outline" disabled={running} onClick={runInFolder}><Play />{running ? "正在运行…" : "立即运行"}</Button>
       </div>
       {result && <p className="text-xs text-muted-foreground" role="status">匹配 {result.matched} 封邮件{result.skipped ? "，" + result.skipped + " 封等待正文同步" : ""}。</p>}
     </div>}
+    {deleteConfirmation && <Dialog open title={deleteConfirmation.title} description={deleteConfirmation.description}
+      onOpenChange={(open) => { if (!open) setDeleteConfirmation(null); }}>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" onClick={() => setDeleteConfirmation(null)}>取消</Button>
+        <Button type="button" variant="destructive" onClick={() => {
+          setDeleteConfirmation(null);
+          deleteConfirmation.apply();
+        }}>{deleteConfirmation.label}</Button>
+      </div>
+    </Dialog>}
   </section>;
 }

@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { Archive, Forward, Languages, LoaderCircle, Mail, MailOpen, Reply, ReplyAll, Shield, Sparkles, Star, Sun, Trash2 } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
-import type { MessageSummary, ReadingMessage } from "../lib/types";
+import type { MessageSummary, ReaderContent, ReadingMessage } from "../lib/types";
 import { MailActions, changeMail } from "./MailActions";
 import { Button } from "./ui/button";
 import { senderAvatar } from "../lib/avatar";
@@ -64,7 +64,7 @@ export function documentHtml(html: string, stylesheet: string, uiStyle: import("
     </article></body></html>`;
 }
 
-export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, groupNavigation, effectiveFolderId }: {
+export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, groupNavigation, effectiveFolderId, initialContent }: {
   id: string | null;
   uiStyle: import("../lib/types").UiStyle;
   onReply: (mode: ReplyMode, message: ReadingMessage) => void;
@@ -72,6 +72,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   groupPreview?: MessageSummary;
   groupNavigation?: ReactNode;
   effectiveFolderId?: string;
+  initialContent?: ReaderContent;
 }) {
   const [message, setMessage] = useState<ReadingMessage | null>(null);
   const pendingReply = useRef<ReplyMode | null>(null);
@@ -82,8 +83,9 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const lightCanvas = id !== null && lightFor === id;
   const [originalFor, setOriginalFor] = useState<EmailAiTicket | null>(null);
   const [invalidTranslation, setInvalidTranslation] = useState<EmailAiTicket | null>(null);
-  const [summaryExpanded, setSummaryExpanded] = useState(false);
-  useLayoutEffect(() => { setSummaryExpanded(false); }, [id]);
+  const [chosenContent, setChosenContent] = useState<ReaderContent | null>(null);
+  useLayoutEffect(() => { setChosenContent(null); }, [id]);
+  const summaryButton = useRef<HTMLButtonElement>(null);
   const bodyId = useId();
   const [frameBody, setFrameBody] = useState<{ id: string | null; html: string; text: MailBodyText } | null>(null);
   const [skeletonFor, setSkeletonFor] = useState<string | null>(null);
@@ -92,6 +94,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const markReadOnOpen = useRef(true);
   const accounts = useAppStore((state) => state.accounts);
   const savedImagePreference = useAppStore((state) => state.bootstrap?.preferences.load_remote_images ?? false);
+  const defaultContent = useAppStore((state) => state.preferences.reader_default_content);
   const setAppError = useAppStore((state) => state.setError);
   const view = useWorkspace((state) => state.view);
   const folderId = useWorkspace((state) => effectiveFolderId ?? state.folderId);
@@ -159,8 +162,11 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const summaryPending = summary?.status === "loading";
   const summaryError = summary?.status === "error" ? summary.error : null;
   const hasSummary = Boolean(digest || summaryPending || summaryError);
-  const shownSummary = Boolean(emailAi.summarize && summaryExpanded && hasSummary);
-  const summaryLabel = shownSummary ? "收起摘要" : digest ? "查看摘要" : "AI 摘要";
+  const preferredContent = chosenContent ?? initialContent ?? defaultContent;
+  const shownSummary = Boolean(emailAi.summarize && preferredContent === "summary" && (chosenContent ? hasSummary : digest));
+  const waitingForDigest = Boolean(emailAi.summarize && preferredContent === "summary" && !emailAi.digestReady);
+  const showBody = !shownSummary && !waitingForDigest;
+  const summaryLabel = shownSummary ? "显示正文" : digest || summaryPending ? "查看摘要" : "AI 摘要";
   const translated = translation?.status === "success" && translation.output.action === "translate" ? translation.output : undefined;
   const validTranslation = translation?.ticket !== invalidTranslation;
   const completedTranslation = validTranslation && translated?.body_edits.length ? translated : undefined;
@@ -258,6 +264,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
           aria-label={translateLabel} aria-controls={bodyId} disabled={translation?.status === "loading"}
           title={translateLabel}
           onClick={() => {
+            setChosenContent("body");
             if (completedTranslation && translation) setOriginalFor(shownTranslation ? translation.ticket : null);
             else void emailAi.run("translate");
           }}
@@ -265,21 +272,20 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
           {translation?.status === "loading" ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Languages size={14} aria-hidden="true" />}
         </button>}
         {emailAi.summarize && <button
-          type="button" className={"reader-tb-btn reader-ai-digest" + (hasSummary ? " is-active" : "")}
-          aria-label={summaryLabel} aria-expanded={shownSummary}
+          ref={summaryButton} type="button" className={"reader-tb-btn reader-tb-icon" + (hasSummary ? " is-active" : "")}
+          aria-label={summaryLabel} aria-controls={bodyId} aria-expanded={shownSummary}
           disabled={!emailAi.digestReady} title={summaryLabel}
           onClick={() => {
-            setSummaryExpanded(!shownSummary);
+            setChosenContent(shownSummary ? "body" : "summary");
             if (!shownSummary && !digest && !summaryPending) void emailAi.run("summarize");
           }}
         >
           {summaryPending ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
-          <span>{summaryLabel}</span>
         </button>}
         <button type="button" className="reader-tb-btn reader-tb-icon" title={archived ? "邮件已归档" : "归档（E）"} aria-label="归档" disabled={archived || !toolbarId} onClick={() => void changeMail([toolbarId], { type: "archive" })}><Archive size={14} /></button>
         <button type="button" className="reader-tb-btn reader-tb-icon" title={toolbarRead ? "标为未读" : "标为已读"} aria-label={toolbarRead ? "标为未读" : "标为已读"} disabled={!toolbarMeta} onClick={() => { const action = { type: "read" as const, value: !toolbarRead }; void changeMail([toolbarId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === toolbarId ? { ...current, headers: { ...current.headers, is_read: action.value } } : current); }); }}>{toolbarRead ? <Mail size={14} /> : <MailOpen size={14} />}</button>
         <button type="button" className={"reader-tb-btn reader-tb-icon" + (toolbarStarred ? " is-starred" : "")} title={toolbarStarred ? "取消星标（S）" : "添加星标（S）"} aria-label={toolbarStarred ? "取消星标" : "添加星标"} aria-pressed={toolbarStarred} disabled={!toolbarMeta} onClick={() => { const action = { type: "star" as const, value: !toolbarStarred }; void changeMail([toolbarId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === toolbarId ? { ...current, headers: { ...current.headers, is_starred: action.value } } : current); }); }}><Star size={14} fill={toolbarStarred ? "currentColor" : "none"} /></button>
-        <button type="button" className="reader-tb-btn reader-tb-icon" title="删除（Delete）" aria-label="删除邮件" disabled={!toolbarId} onClick={() => void changeMail([toolbarId], { type: "delete" })}><Trash2 size={14} /></button>
+        <button type="button" className="reader-tb-btn reader-tb-icon" title="删除（Delete）" aria-label="删除邮件" disabled={!toolbarId} onClick={() => void changeMail([toolbarId], { type: "delete" }, { subject: toolbarMeta?.subject })}><Trash2 size={14} /></button>
         {uiStyle === "obsidian_precision" && <button type="button" className={"reader-tb-btn reader-tb-icon" + (lightCanvas ? " is-active" : "")} title="浅色阅读" aria-label="浅色阅读" onClick={() => setLightFor(lightCanvas ? null : id)} aria-pressed={lightCanvas}><Sun size={14} /></button>}
         <MailActions triggerClassName="reader-tb-btn reader-tb-icon" ids={[toolbarId]} isRead={toolbarRead} isStarred={toolbarStarred} accountId={toolbarMeta?.account_id} effectiveFolderId={effectiveFolderId} disabled={!toolbarMeta} onChanged={(action) => {
           if (action.type !== "read" && action.type !== "star") return;
@@ -295,7 +301,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
         <div className="reader-subject">
           <div className="reader-subject-text">
             <h1>{headers.subject || "无主题"}</h1>
-            {shownTranslation?.translated_subject && <p className="reader-subject-translation">{shownTranslation.translated_subject}</p>}
+            {showBody && shownTranslation?.translated_subject && <p className="reader-subject-translation">{shownTranslation.translated_subject}</p>}
           </div>
           {account && tagText && <span className="reader-tag" title={account.email}><i style={{ background: account.color }} aria-hidden="true" /><span className="truncate">{tagText}</span></span>}
         </div>
@@ -318,14 +324,12 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
           <time className="reader-time" dateTime={timestamp.toISOString()}>{timestamp.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</time>
         </div>
         {groupNavigation}
-        {shownSummary && <EmailAiSummaryCard key={headers.id} messageId={headers.id} digest={digest}
-          pending={summaryPending} error={summaryError} retry={() => void emailAi.run("summarize")} close={() => setSummaryExpanded(false)} />}
       </header>}
       {error && !active ? <div className="empty-state" role="alert">
         <p>{error}</p>
         <div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => setEpoch((value) => value + 1)}>重试</Button><Button variant="ghost" size="sm" onClick={() => void command("export_message", { id }).catch((reason: Error) => setAppError(reason.message))}>导出原文</Button></div>
       </div> : <>
-        {active?.remote_images_blocked && <div className="remote-images">
+        {showBody && active?.remote_images_blocked && <div className="remote-images">
           <Shield size={14} /><span className="flex-1">已拦截远程图片以保护隐私</span>
           <div className="remote-images-actions">
             <button type="button" className="privacy-link" disabled={loading} onClick={() => loadImages(false)}>加载图片</button>
@@ -333,12 +337,13 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
           </div>
         </div>}
         {error && <p role="alert" className="px-6 py-2 text-xs text-destructive">{error}</p>}
-        {translationNotice && translationNotice.status !== "success" && <EmailAiTranslationStatus
+        {showBody && translationNotice && translationNotice.status !== "success" && <EmailAiTranslationStatus
           result={translationNotice} retry={() => void emailAi.run("translate")} close={() => emailAi.dismiss("translate")} />}
-        <div id={bodyId} className="mail-frame-stage" data-canvas={canvasDark ? "dark" : lightCanvas ? "light" : undefined}>
+        <div id={bodyId} className="mail-frame-stage" data-canvas={showBody ? (canvasDark ? "dark" : lightCanvas ? "light" : undefined) : undefined}>
           {active && <iframe
             key={id}
             className="mail-frame"
+            hidden={!showBody}
             onLoad={(event) => {
               const body = event.currentTarget.contentDocument?.querySelector("article.mail-content > div[data-mail-body]");
               setFrameBody(body ? { id, html, text: new MailBodyText(body) } : null);
@@ -349,6 +354,11 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
             referrerPolicy="no-referrer"
             srcDoc={html}
           />}
+          {shownSummary && <EmailAiSummaryCard key={`summary-${id}`} messageId={id} digest={digest}
+            pending={summaryPending} error={summaryError} retry={() => void emailAi.run("summarize")} showBody={() => {
+              setChosenContent("body");
+              summaryButton.current?.focus();
+            }} />}
           {awaitingBody && skeletonFor === id && <div className="reader-skeleton" role="status" aria-label="正在读取邮件…">
             {!headers && <div className="reader-skeleton-header">
               <div className="skeleton-line skeleton-title" />

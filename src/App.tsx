@@ -5,7 +5,7 @@ import { Contacts } from "./components/Contacts";
 import { AccountDialog } from "./components/Accounts";
 import { Drafts } from "./components/Drafts";
 import { EmailSummaryWorkspace } from "./components/EmailSummaryWorkspace";
-import { changeMail } from "./components/MailActions";
+import { changeMail, MailDeletionConfirmation } from "./components/MailActions";
 import { ArrowLeft } from "lucide-react";
 import { Reader } from "./components/Reader";
 import { Todos } from "./components/Todos";
@@ -208,16 +208,23 @@ export function App() {
         searchInput.current.select();
       }
       if (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable]")) return;
-      if (view === "todos" || view === "ai-summary") return;
+      if (view === "todos" || view === "ai-summary") {
+        const sourceId = todoSource?.message_id ?? summarySource?.messageId;
+        if (event.key === "Delete" && sourceId && !event.repeat) {
+          event.preventDefault();
+          void changeMail([sourceId], { type: "delete" });
+        }
+        return;
+      }
       if (event.key === "Escape" && selection.length) clearSelection();
-      if (event.key === "Delete" && view !== "drafts" && (selection.length || selectedMessageId)) {
+      if (event.key === "Delete" && !event.repeat && view !== "drafts" && (selection.length || selectedMessageId)) {
         event.preventDefault();
         void changeMail(selection.length ? selection.map(({ id }) => id) : [selectedMessageId!], { type: "delete" });
       }
     };
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
-  }, [selection, selectedMessageId, clearSelection, accounts, setAccountForm, view]);
+  }, [selection, selectedMessageId, clearSelection, accounts, setAccountForm, view, todoSource, summarySource]);
   const workspace = <div className="workspace" data-macos-titlebar={native && navigator.platform.startsWith("Mac") ? "" : undefined}>
     <Sidebar width={sidebarWidth} pendingTodoCount={pendingTodoCount} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
@@ -228,7 +235,7 @@ export function App() {
           <div className="todo-back-bar" data-tauri-drag-region>
             <Button autoFocus variant="ghost" size="sm" onClick={returnToSummary}><ArrowLeft />返回 AI 总结</Button>
           </div>
-          <Reader id={summarySource.messageId} effectiveFolderId={summarySource.folderId} uiStyle={uiStyle}
+          <Reader id={summarySource.messageId} effectiveFolderId={summarySource.folderId} uiStyle={uiStyle} initialContent="body"
             onReply={(kind, message) => compose({ kind, message })}
             renderAttachments={(id) => <MessageAttachments key={id} messageId={id} />} />
         </div>}
@@ -252,6 +259,7 @@ export function App() {
     <Settings />
     <AccountDialog />
     {composeRequest && <Composer request={composeRequest} onClose={() => setComposeRequest(null)} />}
+    <MailDeletionConfirmation />
     {error && <div role="alert" className="app-error"><span>{error}</span><button className="text-muted-foreground" aria-label="关闭提示" onClick={() => setError(null)}>×</button></div>}
   </div>;
   return native && "__PIPIT_WINDOWS_TITLE_BAR__" in window
