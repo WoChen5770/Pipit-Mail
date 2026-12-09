@@ -1,3 +1,5 @@
+import type { MessageKey } from "../lib/i18n/types";
+import { useI18n } from "../lib/i18n";
 import { useEffect, useId, useState } from "react";
 import { useAppStore } from "../lib/app-state";
 import { dateRangeError, todayRange } from "../lib/email-ai-summary";
@@ -9,15 +11,15 @@ import { Dialog } from "./ui/dialog";
 import { Select } from "./ui/select";
 
 const scopes = [
-  { value: "new_only", label: "仅新收到的邮件" },
-  { value: "1", label: "最近 1 天" },
-  { value: "3", label: "最近 3 天" },
-  { value: "7", label: "最近 7 天" },
-  { value: "date_range", label: "自定义日期段" },
-];
-const readerOptions: { value: ReaderContent; label: string }[] = [
-  { value: "summary", label: "摘要" },
-  { value: "body", label: "正文" },
+  { value: "new_only", label: "emailAi.onlyNew" },
+  { value: "1", label: "emailAi.lastDay" },
+  { value: "3", label: "emailAi.lastThree" },
+  { value: "7", label: "emailAi.lastSeven" },
+  { value: "date_range", label: "summary.customRange" },
+] as const;
+const readerOptions: { value: ReaderContent; label: MessageKey }[] = [
+  { value: "summary", label: "emailAi.readerSummary" },
+  { value: "body", label: "emailAi.readerBody" },
 ];
 
 export function DigestDateInputs({ range, onChange, disabled }: {
@@ -25,15 +27,17 @@ export function DigestDateInputs({ range, onChange, disabled }: {
   onChange: (range: DigestDateRange) => void;
   disabled?: boolean;
 }) {
+  const { t } = useI18n();
   return <div className="digest-date-inputs">
-    <label>开始日期<input type="date" value={range.start_date} disabled={disabled}
+    <label>{t("emailAi.startDate")}<input type="date" value={range.start_date} disabled={disabled}
       onChange={(event) => onChange({ ...range, start_date: event.target.value })} /></label>
-    <label>结束日期<input type="date" value={range.end_date} disabled={disabled}
+    <label>{t("emailAi.endDate")}<input type="date" value={range.end_date} disabled={disabled}
       onChange={(event) => onChange({ ...range, end_date: event.target.value })} /></label>
   </div>;
 }
 
 export function EmailAutoDigestSettings({ disabled, canEnable }: { disabled: boolean; canEnable: boolean }) {
+  const { t, language, formatNumber } = useI18n();
   const { settings, accept, refresh } = useEmailAiStore();
   const readerContent = useAppStore((state) => state.preferences.reader_default_content);
   const readerContentLabelId = useId();
@@ -47,7 +51,7 @@ export function EmailAutoDigestSettings({ disabled, canEnable }: { disabled: boo
   const enabled = canEnable && (draft?.enabled ?? savedEnabled);
   const scope = draft?.scope ?? savedScope;
   const scopeValue = scope.type === "recent_days" ? String(scope.days) : scope.type;
-  const validation = scope.type === "date_range" ? dateRangeError(scope) : null;
+  const validation = scope.type === "date_range" ? dateRangeError(scope, language) : null;
   const previewScope = enabled && draft?.scope.type !== "new_only" ? draft?.scope : undefined;
   const currentPreview = preview?.scope === previewScope ? preview : null;
 
@@ -92,9 +96,9 @@ export function EmailAutoDigestSettings({ disabled, canEnable }: { disabled: boo
     finally { setBusy(false); }
   };
 
-  return <section className="settings-card settings-card-padded email-auto-digest" aria-label="收信自动 AI 摘要">
+  return <section className="settings-card settings-card-padded email-auto-digest" aria-label={t("emailAi.automatic")}>
     <label className="settings-toggle">
-      <span><strong>收信自动 AI 摘要</strong><small>开启后，符合范围的收件箱邮件会在规则执行且正文缓存后，将主题和可读正文发送给当前模型。</small></span>
+      <span><strong>{t("emailAi.automatic")}</strong><small>{t("emailAi.automaticHint")}</small></span>
       <input type="checkbox" role="switch" checked={enabled} disabled={disabled || busy || !canEnable}
         onChange={(event) => {
           if (event.target.checked) choose(savedScope);
@@ -103,48 +107,49 @@ export function EmailAutoDigestSettings({ disabled, canEnable }: { disabled: boo
         }} />
     </label>
     <div className="settings-field-row email-reader-default">
-      <strong id={readerContentLabelId}>默认显示</strong>
+      <strong id={readerContentLabelId}>{t("emailAi.readerDefault")}</strong>
       <div className="email-ai-actions" role="radiogroup" aria-labelledby={readerContentLabelId}>
         {readerOptions.map(({ value, label }) => <label key={value} className="email-ai-model-choice">
           <input type="radio" name={readerContentLabelId} value={value} checked={readerContent === value} onChange={() => {
-            const { preferences, updatePreferences } = useAppStore.getState();
-            void updatePreferences({ ...preferences, reader_default_content: value }).catch(() => {});
-          }} />{label}
+            const { updatePreferences } = useAppStore.getState();
+            void updatePreferences({ reader_default_content: value }).catch(() => {});
+          }} />{t(label)}
         </label>)}
       </div>
     </div>
     <div className="settings-field-row">
-      <strong>自动摘要范围</strong>
-      <Select className="settings-select" ariaLabel="自动摘要范围" align="end"
-        value={scopeValue} options={scopes} disabled={disabled || busy || !enabled}
+      <strong>{t("emailAi.automaticScope")}</strong>
+      <Select className="settings-select" ariaLabel={t("emailAi.automaticScope")} align="end"
+        value={scopeValue} options={scopes.map(({ value, label }) => ({ value, label: t(label) }))} disabled={disabled || busy || !enabled}
         onValueChange={(value) => choose(value === "new_only" ? { type: "new_only" }
           : value === "date_range" ? todayRange() : { type: "recent_days", days: Number(value) as 1 | 3 | 7 })} />
     </div>
     {enabled && scope.type === "date_range" && <DigestDateInputs range={scope} onChange={choose} disabled={disabled || busy} />}
-    {enabled && scope.type !== "new_only" && <p className="settings-help">开启后新收到的邮件也会继续自动生成摘要。</p>}
-    {!canEnable && <p className="settings-help">请先选择模型并启用「摘要总结」。</p>}
+    {enabled && scope.type !== "new_only" && <p className="settings-help">{t("emailAi.automaticFuture")}</p>}
+    {!canEnable && <p className="settings-help">{t("emailAi.automaticNeedsModel")}</p>}
     {enabled && validation && <p className="email-ai-notice" role="alert">{validation}</p>}
     {previewScope && <div className="email-auto-digest-preview">
       {!validation && (currentPreview?.error ? <p role="alert" className="settings-help">{currentPreview.error}
-        <button type="button" className="privacy-link ml-2" onClick={() => { setPreview(null); setPreviewRetry((value) => value + 1); }}>重试预览</button>
+        <button type="button" className="privacy-link ml-2" onClick={() => { setPreview(null); setPreviewRetry((value) => value + 1); }}>{t("drafts.retryPreview")}</button>
       </p> : <p role="status" className="settings-help">{currentPreview?.data
-        ? `预计 ${currentPreview.data.pending} 封待处理，其中 ${currentPreview.data.without_body} 封尚未缓存正文。` : "正在统计待处理邮件…"}</p>)}
-      <p className="settings-help"><strong>处理历史邮件可能消耗大量 Token。</strong>确认后开始后台处理。</p>
+        ? t("emailAi.estimate", { pending: formatNumber(currentPreview.data.pending), withoutBody: formatNumber(currentPreview.data.without_body) }) : t("emailAi.estimating")}</p>)}
+      <p className="settings-help"><strong>{t("emailAi.historicalCost")}</strong> {t("emailAi.confirmBackground")}</p>
       <div className="email-ai-actions">
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setDraft(null)}>取消</Button>
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setDraft(null)}>{t("common.cancel")}</Button>
         <Button type="button" size="sm" disabled={disabled || busy || Boolean(validation) || !currentPreview?.data}
-          onClick={() => void update({ enabled: true, scope: previewScope, confirmed: true })}>确认应用</Button>
+          onClick={() => void update({ enabled: true, scope: previewScope, confirmed: true })}>{t("emailAi.confirmApply")}</Button>
       </div>
     </div>}
     {savedEnabled && settings.auto_digest_error && <div className="email-ai-notice">
-      <p role="alert">后台自动摘要已暂停。{settings.auto_digest_error}</p>
-      <Button type="button" size="sm" variant="outline" disabled={disabled || busy} onClick={() => void resume()}>恢复自动摘要</Button>
+      <p role="alert">{t("emailAi.automaticPaused")} {settings.auto_digest_error}</p>
+      <Button type="button" size="sm" variant="outline" disabled={disabled || busy} onClick={() => void resume()}>{t("emailAi.resumeAutomatic")}</Button>
     </div>}
     {notice && <p className="email-ai-notice" role="alert">{notice}</p>}
   </section>;
 }
 
 export function EmailDigestCacheSettings({ disabled }: { disabled: boolean }) {
+  const { t, formatNumber, plural } = useI18n();
   const [count, setCount] = useState<number | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -178,18 +183,18 @@ export function EmailDigestCacheSettings({ disabled }: { disabled: boolean }) {
       setBusy(false);
     }
   };
-  return <section className="settings-card settings-card-padded" aria-label="本地摘要缓存">
+  return <section className="settings-card settings-card-padded" aria-label={t("emailAi.digestCache")}>
     <div className="email-ai-section-bar">
-      <div><h3>本地摘要缓存</h3><p className="settings-help">{count === null ? "正在读取缓存数量…" : `已缓存 ${count} 封邮件的摘要`}</p></div>
-      <Button type="button" variant="outline" size="sm" disabled={disabled || !count} onClick={() => setConfirming(true)}>清空本地摘要缓存</Button>
+      <div><h3>{t("emailAi.digestCache")}</h3><p className="settings-help">{count === null ? t("emailAi.readingCache") : plural(count, "emailAi.cachedCountOne", "emailAi.cachedCount", { count: formatNumber(count) })}</p></div>
+      <Button type="button" variant="outline" size="sm" disabled={disabled || !count} onClick={() => setConfirming(true)}>{t("emailAi.clearCache")}</Button>
     </div>
     {!confirming && error && <p role="alert" className="email-ai-notice">{error}</p>}
     {confirming && <Dialog open onOpenChange={(open) => { if (!open && !busy) setConfirming(false); }}
-      title="清空本地摘要缓存" description={`将删除本机已缓存的 ${count ?? 0} 封邮件摘要。`}>
+      title={t("emailAi.clearCache")} description={plural(count ?? 0, "emailAi.confirmCacheOne", "emailAi.confirmCache", { count: formatNumber(count ?? 0) })}>
       {error && <p role="alert" className="email-ai-notice">{error}</p>}
       <div className="email-ai-form-actions">
-        <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirming(false)}>取消</Button>
-        <Button type="button" variant="destructive" disabled={busy} onClick={() => void clear()}>确认清空</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirming(false)}>{t("common.cancel")}</Button>
+        <Button type="button" variant="destructive" disabled={busy} onClick={() => void clear()}>{t("emailAi.confirmClearCache")}</Button>
       </div>
     </Dialog>}
   </section>;

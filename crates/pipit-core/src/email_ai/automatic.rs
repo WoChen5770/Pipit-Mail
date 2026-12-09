@@ -6,6 +6,7 @@ use super::{
     store::SettingsStore,
     AutoDigestScope, AutoDigestSelection, EmailAi, EmailAiAction, EmailAiSettings, RequestMode,
 };
+use crate::i18n;
 use crate::{database::Database, events::CoreEvent, sync::MailSync, CoreError, Result};
 use chrono::{DateTime, Local, Utc};
 use futures_util::{stream::FuturesUnordered, StreamExt};
@@ -84,7 +85,15 @@ fn reconcile_scope(db: &Database, since: i64, scope: &AutoDigestScope) -> Result
             return Ok(());
         }
         let anchor = DateTime::from_timestamp_millis(since)
-            .ok_or_else(|| CoreError::InvalidInput("自动摘要启用日期无效".into()))?
+            .ok_or_else(|| {
+                CoreError::InvalidInput(
+                    i18n::pick(
+                        "自动摘要启用日期无效",
+                        "Invalid date for enabling automatic summaries",
+                    )
+                    .into(),
+                )
+            })?
             .with_timezone(&Local);
         let window = scope_window(scope, anchor)?;
         let tx = db.transaction()?;

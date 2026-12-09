@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { ArrowLeft, ArrowUpRight, Ellipsis, ListTodo, Search, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
@@ -13,6 +14,7 @@ import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 
 export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement | null> }) {
+  const { t, language } = useI18n();
   const activation = useWorkspace((state) => state.todoActivation);
   const source = useWorkspace((state) => state.todoSource);
   const setView = useWorkspace((state) => state.setView);
@@ -38,7 +40,7 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
   const request = useRef(0);
   const previousSource = useRef(source);
   const focus = useRef<{ row: string | null } | "detail" | null>(null);
-  const groups = todoGroups(todos ?? [], scope, query, now);
+  const groups = todoGroups(todos ?? [], scope, query, now, language);
   const visible = groups.flatMap(({ items }) => items);
   const selectedTodo = visible.find(({ id }) => id === selected);
   const compactDetail = !wide && showDetail && Boolean(selectedTodo);
@@ -168,68 +170,68 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
   }
 
   const clearSearch = () => { setQuery(""); searchInput.current?.focus(); };
-  const searchLabel = "搜索待办";
+  const searchLabel = t("todos.search");
 
   return <div ref={pane} className="todo-workspace" data-wide={wide} hidden={Boolean(source)}>
-    <section className="todo-list-pane" aria-label="待办列表" hidden={compactDetail}>
-      <header className="pane-header" data-tauri-drag-region><h1>待办事项</h1></header>
+    <section className="todo-list-pane" aria-label={t("todos.list")} hidden={compactDetail}>
+      <header className="pane-header" data-tauri-drag-region><h1>{t("navigation.todos")}</h1></header>
       <div className="list-controls todo-list-controls">
-        <div className="list-filters" role="group" aria-label="待办状态">
-          <button type="button" aria-pressed={scope === "pending"} onClick={() => changeScope("pending")}>待处理</button>
-          <button type="button" aria-pressed={scope === "completed"} onClick={() => changeScope("completed")}>已完成</button>
+        <div className="list-filters" role="group" aria-label={t("todos.status")}>
+          <button type="button" aria-pressed={scope === "pending"} onClick={() => changeScope("pending")}>{t("todos.pending")}</button>
+          <button type="button" aria-pressed={scope === "completed"} onClick={() => changeScope("completed")}>{t("todos.completed")}</button>
         </div>
         <div className="search-input"><Search size={15} aria-hidden="true" />
           <input ref={searchInput} value={query} placeholder={searchLabel} aria-label={searchLabel}
             onChange={(event) => { setQuery(event.target.value); setShowDetail(false); }} />
-          {query && <button type="button" aria-label="清空搜索" onClick={clearSearch}><X size={14} /></button>}
+          {query && <button type="button" aria-label={t("mail.clearSearch")} onClick={clearSearch}><X size={14} /></button>}
         </div>
       </div>
       {loadError && <div className="todo-list-error" role="alert">
-        <span>{loadError}</span><Button size="sm" variant="ghost" onClick={() => void reload()}>重试</Button>
+        <span>{loadError}</span><Button size="sm" variant="ghost" onClick={() => void reload()}>{t("common.retry")}</Button>
       </div>}
       {error && !deleting && !compactDetail && <p role="alert" className="todo-list-error">{error}</p>}
       <div ref={list} className="todo-list-scroll" onScroll={(event) => {
         if (!source && !compactDetail) restoreScroll.current = event.currentTarget.scrollTop;
       }}>
-        {groups.map((group) => <section className="todo-group" key={group.name}>
+        {groups.map((group) => <section className="todo-group" key={group.id}>
           {group.name && <h2>{group.name}</h2>}
           <ul>{group.items.map((todo) => {
             const completed = todo.completed_at != null;
             const overdue = !completed && todoOverdue(todo, now);
             return <li key={todo.id} className="todo-row" data-selected={selected === todo.id} data-completed={completed}>
               <input type="checkbox" checked={completed} disabled={busy}
-                aria-label={`${completed ? "恢复待处理" : "标记完成"}：${todo.title}`} onChange={() => toggle(todo)} />
+                aria-label={t("todos.namedAction", { action: t(completed ? "todos.reopen" : "todos.complete"), title: todo.title })} onChange={() => toggle(todo)} />
               <button type="button" className="todo-row-open" ref={(button) => {
                 if (button) rowButtons.current.set(todo.id, button);
                 else rowButtons.current.delete(todo.id);
               }} aria-current={selected === todo.id || undefined} onClick={() => openDetail(todo.id)}>
                 <strong title={todo.title}>{todo.title}</strong>
-                <span className={overdue ? "todo-row-date todo-overdue" : "todo-row-date"}>{displayDeadline(todo)}</span>
-                <span className="todo-row-source" title={todo.source_subject}>{todo.source_subject || "无主题"}</span>
+                <span className={overdue ? "todo-row-date todo-overdue" : "todo-row-date"}>{displayDeadline(todo, language)}</span>
+                <span className="todo-row-source" title={todo.source_subject}>{todo.source_subject || t("common.noSubject")}</span>
               </button>
             </li>;
           })}</ul>
         </section>)}
         {todos && !visible.length && <div className="empty-state todo-empty">
           <span className="empty-icon"><ListTodo size={24} strokeWidth={1.6} /></span>
-          {query.trim() ? <><h2>没有匹配的待办</h2><Button size="sm" variant="outline" onClick={clearSearch}>清空搜索</Button></>
-            : !todos.length ? <><h2>还没有待办</h2><p>可以从邮件的 AI 总结生成待办。</p>
-              <Button size="sm" variant="outline" onClick={() => setView("inbox", undefined, true)}>去收件箱</Button></>
-            : scope === "pending" ? <><h2>没有待处理的事项</h2><Button size="sm" variant="outline" onClick={() => changeScope("completed")}>查看已完成</Button></>
-            : <h2>没有已完成的事项</h2>}
+          {query.trim() ? <><h2>{t("todos.noResults")}</h2><Button size="sm" variant="outline" onClick={clearSearch}>{t("mail.clearSearch")}</Button></>
+            : !todos.length ? <><h2>{t("todos.empty")}</h2><p>{t("todos.fromSummary")}</p>
+              <Button size="sm" variant="outline" onClick={() => setView("inbox", undefined, true)}>{t("todos.goToInbox")}</Button></>
+            : scope === "pending" ? <><h2>{t("todos.noPending")}</h2><Button size="sm" variant="outline" onClick={() => changeScope("completed")}>{t("todos.viewCompleted")}</Button></>
+            : <h2>{t("todos.noCompleted")}</h2>}
         </div>}
-        {!todos && !loadError && <p className="todo-list-error todo-muted" role="status">正在加载待办…</p>}
+        {!todos && !loadError && <p className="todo-list-error todo-muted" role="status">{t("todos.loading")}</p>}
       </div>
     </section>
-    <section className="todo-detail-pane" aria-label="待办详情" hidden={!wide && !compactDetail}>
+    <section className="todo-detail-pane" aria-label={t("todos.detailPane")} hidden={!wide && !compactDetail}>
       {!wide && <div className="todo-back-bar" data-tauri-drag-region>
-        <Button variant="ghost" size="sm" onClick={backToList}><ArrowLeft />返回待办</Button>
+        <Button variant="ghost" size="sm" onClick={backToList}><ArrowLeft />{t("workspace.returnToTodo")}</Button>
       </div>}
       {selectedTodo ? <TodoDetail key={selectedTodo.id} todo={selectedTodo} now={now} busy={busy}
         titleRef={detailTitle} sourceButton={sourceButton} editButton={editButton}
         onToggle={() => toggle(selectedTodo)} onEdit={() => setEdit(selectedTodo)}
         onDelete={() => { setError(""); setDeleting(selectedTodo); }}
-        error={compactDetail && !deleting ? error : ""} /> : <div className="empty-state"><h2>选择一项待办</h2></div>}
+        error={compactDetail && !deleting ? error : ""} /> : <div className="empty-state"><h2>{t("todos.selectTodo")}</h2></div>}
     </section>
     {edit && <EditTodo todo={edit} close={() => setEdit(null)} saved={() => { setEdit(null); void reload(); }}
       restoreFocus={() => editButton.current?.focus()} />}
@@ -238,12 +240,12 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
         event.preventDefault();
         if (selected === deleting.id) detailTitle.current?.focus();
       }}
-      title="删除待办" description={`删除「${deleting.title}」？`}>
+      title={t("todos.delete")} description={t("todos.confirmDelete", { title: deleting.title })}>
       {error && <p className="todo-overdue" role="alert">{error}</p>}
       <div className="todo-dialog-actions">
-        <Button variant="outline" onClick={() => setDeleting(null)} disabled={busy}>取消</Button>
+        <Button variant="outline" onClick={() => setDeleting(null)} disabled={busy}>{t("common.cancel")}</Button>
         <Button variant="destructive" disabled={busy}
-          onClick={() => void removeFromList(deleting, () => command("delete_todo", { id: deleting.id }), true)}>删除</Button>
+          onClick={() => void removeFromList(deleting, () => command("delete_todo", { id: deleting.id }), true)}>{t("common.delete")}</Button>
       </div>
     </Dialog>}
   </div>;
@@ -254,6 +256,7 @@ function TodoDetail({ todo, now, busy, titleRef, sourceButton, editButton, onTog
   sourceButton: RefObject<HTMLButtonElement | null>; editButton: RefObject<HTMLButtonElement | null>;
   onToggle: () => void; onEdit: () => void; onDelete: () => void; error: string;
 }) {
+  const { t, language } = useI18n();
   const revision = useWorkspace((state) => state.revision);
   const [source, setSource] = useState<TodoSource | null | undefined>(undefined);
   const [errorSource, setErrorSource] = useState("");
@@ -296,38 +299,38 @@ function TodoDetail({ todo, now, busy, titleRef, sourceButton, editButton, onTog
     }
   }
 
-  const status = reminderStatus(todo.reminder_status);
+  const status = reminderStatus(todo.reminder_status, language);
   const overdue = !completed && todoOverdue(todo, now);
   return <div className="todo-detail-scroll">
     <header>
-      <p className={overdue ? "todo-overdue" : "todo-muted"}>{completed ? "已完成" : overdue ? "逾期" : "待处理"}</p>
+      <p className={overdue ? "todo-overdue" : "todo-muted"}>{completed ? t("todos.completed") : overdue ? t("todos.overdue") : t("todos.pending")}</p>
       <h2 tabIndex={-1} ref={titleRef}>{todo.title}</h2>
     </header>
     <dl className="todo-detail-fields">
-      <dt>详情</dt><dd className="todo-details-text">{todo.details ? summaryTextNodes(todo.details) : "无详情"}</dd>
-      <dt>截止时间</dt><dd>{displayDeadline(todo)}</dd>
-      <dt>提醒时间</dt><dd>{todo.reminder_at == null ? "关闭" : `${todo.reminder_mode === "relative" ? "提前 6 小时" : "自定义"} · ${displayMoment(todo.reminder_at)}`}
+      <dt>{t("todos.details")}</dt><dd className="todo-details-text">{todo.details ? summaryTextNodes(todo.details) : t("todos.noDetails")}</dd>
+      <dt>{t("todos.deadline")}</dt><dd>{displayDeadline(todo, language)}</dd>
+      <dt>{t("todos.reminder")}</dt><dd>{todo.reminder_at == null ? t("todos.reminderOff") : `${todo.reminder_mode === "relative" ? t("todos.reminderRelative") : t("todos.reminderCustom")} · ${displayMoment(todo.reminder_at, language)}`}
         {status && <p className={todo.reminder_status === "denied" ? "todo-overdue" : "todo-muted"}>{status}</p>}
-        {completed && todo.reminder_at != null && !status && <p className="todo-muted">完成期间暂停提醒</p>}
+        {completed && todo.reminder_at != null && !status && <p className="todo-muted">{t("todos.reminderPaused")}</p>}
       </dd>
-      <dt>来源邮件</dt><dd>
-        <p>{todo.source_subject || "无主题"}</p>
+      <dt>{t("todos.sourceMail")}</dt><dd>
+        <p>{todo.source_subject || t("common.noSubject")}</p>
         {todo.action_excerpt && <blockquote>{todo.action_excerpt}</blockquote>}
-        {source === null ? <p className="todo-muted">原邮件已不可用</p> : <Button ref={sourceButton} variant="outline" size="sm"
+        {source === null ? <p className="todo-muted">{t("todos.sourceUnavailable")}</p> : <Button ref={sourceButton} variant="outline" size="sm"
           disabled={(source === undefined && !errorSource) || opening} onClick={() => void openSource()}>
-          <ArrowUpRight />打开邮件
+          <ArrowUpRight />{t("todos.openMail")}
         </Button>}
         {errorSource && <p className="todo-overdue" role="alert">{errorSource}</p>}
       </dd>
     </dl>
     {error && <p className="todo-overdue" role="alert">{error}</p>}
     <div className="todo-detail-actions">
-      <Button onClick={onToggle} disabled={busy}>{completed ? "恢复待处理" : "标记完成"}</Button>
-      <Button ref={editButton} variant="outline" onClick={onEdit} disabled={busy}>编辑</Button>
+      <Button onClick={onToggle} disabled={busy}>{completed ? t("todos.reopen") : t("todos.complete")}</Button>
+      <Button ref={editButton} variant="outline" onClick={onEdit} disabled={busy}>{t("compose.edit")}</Button>
       <Dropdown.Root>
-        <Dropdown.Trigger asChild><Button variant="ghost" size="icon" aria-label="更多待办操作" title="更多待办操作" disabled={busy}><Ellipsis /></Button></Dropdown.Trigger>
+        <Dropdown.Trigger asChild><Button variant="ghost" size="icon" aria-label={t("todos.actions")} title={t("todos.actions")} disabled={busy}><Ellipsis /></Button></Dropdown.Trigger>
         <Dropdown.Portal><Dropdown.Content align="end" sideOffset={5} className="mail-menu">
-          <Dropdown.Item className="mail-menu-item todo-overdue" onSelect={onDelete}><Trash2 size={14} />删除待办</Dropdown.Item>
+          <Dropdown.Item className="mail-menu-item todo-overdue" onSelect={onDelete}><Trash2 size={14} />{t("todos.delete")}</Dropdown.Item>
         </Dropdown.Content></Dropdown.Portal>
       </Dropdown.Root>
     </div>
@@ -335,7 +338,8 @@ function TodoDetail({ todo, now, busy, titleRef, sourceButton, editButton, onTog
 }
 
 function EditTodo({ todo, close, saved, restoreFocus }: { todo: Todo; close: () => void; saved: () => void; restoreFocus: () => void }) {
-  return <TodoFormDialog original={todo} title="编辑待办" confirmLabel="保存" close={close} restoreFocus={restoreFocus}
+  const { t } = useI18n();
+  return <TodoFormDialog original={todo} title={t("todos.edit")} confirmLabel={t("common.save")} close={close} restoreFocus={restoreFocus}
     save={async (fields) => {
       await command("edit_todo", { id: todo.id, fields });
       saved();

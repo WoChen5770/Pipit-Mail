@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { command, native } from "../lib/ipc";
@@ -19,6 +20,7 @@ export function RecipientAddresses({ label, values, text, change, changeText, in
   autoFocus?: boolean;
   actions?: ReactNode;
 }) {
+  const { t } = useI18n();
   const id = useId();
   const listId = id + "-contacts";
   const input = useRef<HTMLInputElement>(null);
@@ -30,7 +32,7 @@ export function RecipientAddresses({ label, values, text, change, changeText, in
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<"compose.invalidRecipient" | "">("");
   const [queryError, setQueryError] = useState(false);
   const contactRevision = useWorkspace((state) => state.contactRevision);
   const mailRevision = useWorkspace((state) => state.revision);
@@ -61,7 +63,7 @@ export function RecipientAddresses({ label, values, text, change, changeText, in
   const mail = (includeMail && matching?.mail) || noContacts;
   const suggestions = [...saved, ...mail];
   const notice = (error || (queryError && focused)) && <p id={id + "-notice"} className="recipient-notice"
-    role={error ? "alert" : "status"}>{error || "联系人暂时无法载入，仍可输入邮箱地址。"}</p>;
+    role={error ? "alert" : "status"}>{t(error || "compose.contactsUnavailable")}</p>;
   useEffect(() => {
     if (active >= 0) list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [active, result]);
@@ -70,7 +72,7 @@ export function RecipientAddresses({ label, values, text, change, changeText, in
     const pending = input.current?.value ?? text;
     if (composing.current || !pending.trim() || disabled) return;
     const parsed = parseManualRecipients(pending);
-    if (!parsed) { setError("请输入有效的邮箱地址，再按回车确认。"); return; }
+    if (!parsed) { setError("compose.invalidRecipient"); return; }
     change([...values, ...dedupeAddresses(parsed, new Set(values.map(({ address }) => addressKey(address))))]);
     clear();
   };
@@ -96,10 +98,10 @@ export function RecipientAddresses({ label, values, text, change, changeText, in
       <div className="compose-address-box">
         {values.map((entry, index) => <span className="address-chip" key={addressKey(entry.address)} title={entry.address}>
           <span className="min-w-0 truncate">{entry.name || entry.address}</span>
-          <button type="button" aria-label={"移除 " + entry.address} disabled={disabled} onClick={() => change(values.filter((_, at) => at !== index))}><X size={12} /></button>
+          <button type="button" aria-label={t("compose.removeNamed", { name: entry.address })} disabled={disabled} onClick={() => change(values.filter((_, at) => at !== index))}><X size={12} /></button>
         </span>)}
         <input ref={input} id={id} className="compose-address-input" value={preedit ?? text} disabled={disabled} autoFocus={autoFocus}
-          placeholder={values.length ? undefined : "输入邮箱或联系人"}
+          placeholder={values.length ? undefined : t("compose.recipientPlaceholder")}
           role="combobox" aria-autocomplete="list" aria-controls={showPopup ? listId : undefined} aria-expanded={showPopup}
           aria-activedescendant={active >= 0 && suggestions[active] ? listId + "-" + active : undefined}
           aria-describedby={error || (queryError && focused) ? id + "-notice" : undefined} aria-invalid={error ? true : undefined}
@@ -136,19 +138,19 @@ export function RecipientAddresses({ label, values, text, change, changeText, in
               input.current?.focus();
               setOpen(false);
               setActive(-1);
-            }}>包含邮件识别</button>
+            }}>{t("compose.includeRecognized")}</button>
         </div>
-        <div ref={list} className="recipient-suggestions-list" id={listId} role="listbox" aria-label={label + "联系人建议"} hidden={!suggestions.length}>
+        <div ref={list} className="recipient-suggestions-list" id={listId} role="listbox" aria-label={label + t("compose.suggestions")} hidden={!suggestions.length}>
           {saved.map(option)}
           {mail.length > 0 && <div role="group" aria-labelledby={listId + "-mail"}>
-            <div className="recipient-suggestions-label" id={listId + "-mail"}>从邮件识别</div>
+            <div className="recipient-suggestions-label" id={listId + "-mail"}>{t("compose.recognized")}</div>
             {mail.map((contact, index) => option(contact, saved.length + index))}
           </div>}
         </div>
         {notice}
       </div>}
       {!showPopup && notice}
-      {loading && focused && !composition && <span className="sr-only" role="status">正在查找联系人…</span>}
+      {loading && focused && !composition && <span className="sr-only" role="status">{t("compose.searchingContacts")}</span>}
     </div>
     {actions}
   </div>;

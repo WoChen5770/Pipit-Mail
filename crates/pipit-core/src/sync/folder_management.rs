@@ -1,4 +1,5 @@
 use super::MailSync;
+use crate::i18n;
 use crate::{
     accounts::Account,
     database::Database,
@@ -68,7 +69,9 @@ impl MailSync {
             let _guard = lock.write().await;
             let account = self.accounts.get(account_id)?;
             if !account.settings.enabled {
-                return Err(CoreError::InvalidInput("请先启用这个邮箱账户".into()));
+                return Err(CoreError::InvalidInput(
+                    i18n::pick("请先启用这个邮箱账户", "Enable this mail account first").into(),
+                ));
             }
             let mut connection = self.accounts.imap(&account).await?;
             let protocol = FolderProtocol::from(&connection.capabilities);
@@ -137,7 +140,7 @@ pub(crate) async fn ensure_drafts_mailbox(
     binding(database, &account.id)?
         .flatten()
         .map(Some)
-        .ok_or_else(|| CoreError::Network("无法创建或选择服务器草稿箱，请检查邮箱设置".into()))
+        .ok_or_else(|| CoreError::Network(i18n::pick("无法创建或选择服务器草稿箱，请检查邮箱设置", "Could not create or select a server Drafts folder. Check the account settings.").into()))
 }
 
 struct ListedFolder {
@@ -346,7 +349,13 @@ where
                     .as_deref()
                     .filter(|_| !parent.attributes.contains(&NameAttribute::NoInferiors))
                     .ok_or_else(|| {
-                        CoreError::InvalidInput("服务器不允许在该位置创建子文件夹".into())
+                        CoreError::InvalidInput(
+                            i18n::pick(
+                                "服务器不允许在该位置创建子文件夹",
+                                "The server does not allow subfolders at this location",
+                            )
+                            .into(),
+                        )
                     })?;
                 (
                     join_prefix(&parent.name, delimiter),
@@ -377,7 +386,10 @@ where
                 .provider
                 .folder_role(&display, &[])
                 .map(FolderRole::as_str);
-            check_response("新建文件夹", &imap_command(session.create(&path)).await)?;
+            check_response(
+                i18n::pick("新建文件夹", "folder creation"),
+                &imap_command(session.create(&path)).await,
+            )?;
             database.with_connection(|db| {
                 db.execute(
                     "INSERT INTO folders(id,account_id,name,display_name,delimiter,role)
@@ -404,7 +416,11 @@ where
             });
             if !selectable(folder) || protected {
                 return Err(CoreError::InvalidInput(
-                    "系统文件夹及其上级目录受保护，无法重命名".into(),
+                    i18n::pick(
+                        "系统文件夹及其上级目录受保护，无法重命名",
+                        "System folders and their parent folders cannot be renamed",
+                    )
+                    .into(),
                 ));
             }
             let leaf = wire_leaf(&name, delimiter, protocol.utf8)?;
@@ -431,7 +447,7 @@ where
                 &account.id,
                 &change,
                 protocol.utf8,
-                "重命名文件夹",
+                i18n::pick("重命名文件夹", "folder renaming"),
                 result,
             )
         }
@@ -439,7 +455,11 @@ where
             let folder = find_folder(database, &account.id, &folder_id, &list)?;
             if !selectable(folder) || system_folder(account, folder, protocol.utf8) {
                 return Err(CoreError::InvalidInput(
-                    "该文件夹由服务器管理，无法删除".into(),
+                    i18n::pick(
+                        "该文件夹由服务器管理，无法删除",
+                        "This server-managed folder cannot be deleted",
+                    )
+                    .into(),
                 ));
             }
             let change = PendingChange {
@@ -455,7 +475,7 @@ where
                 &account.id,
                 &change,
                 protocol.utf8,
-                "删除文件夹",
+                i18n::pick("删除文件夹", "folder deletion"),
                 result,
             )
         }
@@ -479,7 +499,15 @@ fn find_folder<'a>(
     })?;
     wire_name
         .and_then(|wire| list.iter().find(|entry| entry.name == wire))
-        .ok_or_else(|| CoreError::NotFound("该文件夹已从服务器移除，请更新列表后重试".into()))
+        .ok_or_else(|| {
+            CoreError::NotFound(
+                i18n::pick(
+                    "该文件夹已从服务器移除，请更新列表后重试",
+                    "The server removed this folder. Refresh the list and try again.",
+                )
+                .into(),
+            )
+        })
 }
 
 fn selectable(name: &ListedFolder) -> bool {
@@ -521,7 +549,13 @@ fn ensure_available(
             entry.name == path || (include_children && within(&entry.name, path, delimiter))
         })
     {
-        return Err(CoreError::InvalidInput("该位置已有同名文件夹".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "该位置已有同名文件夹",
+                "A folder with this name already exists here",
+            )
+            .into(),
+        ));
     }
     Ok(())
 }
@@ -529,7 +563,9 @@ fn ensure_available(
 fn wire_leaf(name: &str, delimiter: Option<&str>, utf8: bool) -> Result<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().any(char::is_control) {
-        return Err(CoreError::InvalidInput("请输入有效的文件夹名称".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick("请输入有效的文件夹名称", "Enter a valid folder name").into(),
+        ));
     }
     let wire = if utf8 {
         name.to_owned()
@@ -538,7 +574,11 @@ fn wire_leaf(name: &str, delimiter: Option<&str>, utf8: bool) -> Result<String> 
     };
     if delimiter.is_some_and(|sep| name.contains(sep) || wire.contains(sep)) {
         return Err(CoreError::InvalidInput(
-            "文件夹名称不能包含服务器的层级分隔符".into(),
+            i18n::pick(
+                "文件夹名称不能包含服务器的层级分隔符",
+                "Folder names cannot contain the server’s hierarchy delimiter",
+            )
+            .into(),
         ));
     }
     Ok(wire)
@@ -547,14 +587,20 @@ fn wire_leaf(name: &str, delimiter: Option<&str>, utf8: bool) -> Result<String> 
 fn check_response(label: &str, result: &async_imap::error::Result<()>) -> Result<()> {
     match result {
         Ok(()) => Ok(()),
-        Err(ImapError::No(_) | ImapError::Bad(_)) => Err(CoreError::InvalidInput(format!(
-            "服务器拒绝{label}。请检查同名文件夹和操作权限。"
+        Err(ImapError::No(_) | ImapError::Bad(_)) => Err(CoreError::InvalidInput(i18n::format!(
+            "服务器拒绝{label}。请检查同名文件夹和操作权限。",
+            "The server rejected {label}. Check for duplicate folder names and verify permissions."
         ))),
-        Err(ImapError::Validate(_)) => {
-            Err(CoreError::InvalidInput("文件夹名称含有无效字符".into()))
-        }
-        Err(_) => Err(CoreError::Network(format!(
-            "未能确认{label}的结果，Pipit Mail 会重新同步服务器文件夹。"
+        Err(ImapError::Validate(_)) => Err(CoreError::InvalidInput(
+            i18n::pick(
+                "文件夹名称含有无效字符",
+                "The folder name contains invalid characters",
+            )
+            .into(),
+        )),
+        Err(_) => Err(CoreError::Network(i18n::format!(
+            "未能确认{label}的结果，Pipit Mail 会重新同步服务器文件夹。",
+            "Could not confirm {label}. Pipit Mail will sync the server folder list again."
         ))),
     }
 }
@@ -570,7 +616,7 @@ fn record_change(database: &Database, account_id: &str, change: &PendingChange) 
                 |row| row.get::<_, bool>(0),
             )?;
             if moving {
-                return Err(CoreError::InvalidInput("该文件夹还有待同步的邮件移动，请同步后再删除".into()));
+                return Err(CoreError::InvalidInput(i18n::pick("该文件夹还有待同步的邮件移动，请同步后再删除", "This folder has pending message moves. Sync it before deleting.").into()));
             }
         }
         tx.execute(

@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{config::DataPaths, database::Database, CoreError, Result};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
@@ -66,10 +67,11 @@ impl BlobStore {
     }
 
     fn lease(&self, key: String) -> Result<ReadLease> {
-        let mut readers = self
-            .readers
-            .lock()
-            .map_err(|_| CoreError::Internal("文件读取锁不可用".into()))?;
+        let mut readers = self.readers.lock().map_err(|_| {
+            CoreError::Internal(
+                i18n::pick("文件读取锁不可用", "File access is temporarily unavailable").into(),
+            )
+        })?;
         *readers.entry(key.clone()).or_default() += 1;
         Ok(ReadLease {
             readers: self.readers.clone(),
@@ -97,13 +99,13 @@ impl BlobStore {
                 previous.read_to_end(&mut bytes)?;
                 if bytes != raw {
                     return Err(CoreError::Storage(
-                        "邮件原文已存在且内容不同，不能覆盖归档".into(),
+                        i18n::pick("邮件原文已存在且内容不同，不能覆盖归档", "The archived message already exists with different content and cannot be overwritten").into(),
                     ));
                 }
             } else {
                 fs::create_dir_all(
                     path.parent()
-                        .ok_or_else(|| CoreError::InvalidInput("归档路径无效".into()))?,
+                        .ok_or_else(|| CoreError::InvalidInput(i18n::pick("归档路径无效", "Invalid archive path").into()))?,
                 )?;
                 let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
                 let result = (|| -> Result<()> {
@@ -140,7 +142,9 @@ impl BlobStore {
                 params![blob.id, message_id],
             )? == 0
             {
-                return Err(CoreError::NotFound("邮件已不存在".into()));
+                return Err(CoreError::NotFound(
+                    i18n::pick("邮件已不存在", "Message no longer exists").into(),
+                ));
             }
             Ok(())
         })
@@ -181,10 +185,11 @@ impl BlobStore {
         let path = self.attachment_path(&id)?;
         self.database.with_connection(|connection| {
             if !path.exists() {
-                fs::create_dir_all(
-                    path.parent()
-                        .ok_or_else(|| CoreError::InvalidInput("附件路径无效".into()))?,
-                )?;
+                fs::create_dir_all(path.parent().ok_or_else(|| {
+                    CoreError::InvalidInput(
+                        i18n::pick("附件路径无效", "Invalid attachment path").into(),
+                    )
+                })?)?;
                 let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
                 let result = (|| -> Result<()> {
                     let mut file = File::options()
@@ -202,7 +207,13 @@ impl BlobStore {
                 }
                 result?;
             } else if fs::read(&path)? != bytes {
-                return Err(CoreError::Storage("附件缓存校验失败，请重新下载".into()));
+                return Err(CoreError::Storage(
+                    i18n::pick(
+                        "附件缓存校验失败，请重新下载",
+                        "The cached attachment failed verification. Download it again.",
+                    )
+                    .into(),
+                ));
             }
             connection.execute(
                 "INSERT OR IGNORE INTO attachment_blobs(sha256, size) VALUES (?1, ?2)",
@@ -225,7 +236,9 @@ impl BlobStore {
                 params![blob.id, blob.size as i64, attachment_id],
             )? == 0
             {
-                return Err(CoreError::NotFound("附件已不存在".into()));
+                return Err(CoreError::NotFound(
+                    i18n::pick("附件已不存在", "Attachment no longer exists").into(),
+                ));
             }
             Ok(())
         })
@@ -247,10 +260,11 @@ impl BlobStore {
     }
 
     pub fn gc(&self) -> Result<usize> {
-        let readers = self
-            .readers
-            .lock()
-            .map_err(|_| CoreError::Internal("文件读取锁不可用".into()))?;
+        let readers = self.readers.lock().map_err(|_| {
+            CoreError::Internal(
+                i18n::pick("文件读取锁不可用", "File access is temporarily unavailable").into(),
+            )
+        })?;
         self.database.with_connection(|connection| {
             let transaction = connection.transaction()?;
             let eml = transaction
@@ -298,15 +312,17 @@ impl BlobStore {
     fn eml_path(&self, id: &str) -> Result<std::path::PathBuf> {
         let parts: Vec<_> = id.split('/').collect();
         if parts.len() != 5 || parts[0] != "blobs" || parts[1] != "eml" {
-            return Err(CoreError::InvalidInput("邮件归档路径无效".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("邮件归档路径无效", "Invalid message archive path").into(),
+            ));
         }
         validate_uuid(parts[2])?;
         validate_month(parts[3])?;
-        validate_uuid(
-            parts[4]
-                .strip_suffix(".eml.zst")
-                .ok_or_else(|| CoreError::InvalidInput("邮件归档格式无效".into()))?,
-        )?;
+        validate_uuid(parts[4].strip_suffix(".eml.zst").ok_or_else(|| {
+            CoreError::InvalidInput(
+                i18n::pick("邮件归档格式无效", "Invalid message archive format").into(),
+            )
+        })?)?;
         Ok(self.paths.root.join(id))
     }
 
@@ -316,7 +332,9 @@ impl BlobStore {
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
         {
-            return Err(CoreError::InvalidInput("附件哈希无效".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("附件哈希无效", "Invalid attachment hash").into(),
+            ));
         }
         Ok(self
             .paths
@@ -327,10 +345,13 @@ impl BlobStore {
 }
 
 fn validate_uuid(value: &str) -> Result<()> {
-    let parsed =
-        uuid::Uuid::parse_str(value).map_err(|_| CoreError::InvalidInput("记录 ID 无效".into()))?;
+    let parsed = uuid::Uuid::parse_str(value).map_err(|_| {
+        CoreError::InvalidInput(i18n::pick("记录 ID 无效", "Invalid record ID").into())
+    })?;
     if parsed.to_string() != value {
-        return Err(CoreError::InvalidInput("记录 ID 格式无效".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick("记录 ID 格式无效", "Invalid record ID format").into(),
+        ));
     }
     Ok(())
 }
@@ -342,7 +363,9 @@ fn validate_month(value: &str) -> Result<()> {
         || !bytes[..4].iter().chain(&bytes[5..]).all(u8::is_ascii_digit)
         || !(1..=12).contains(&value[5..].parse::<u32>().unwrap_or(0))
     {
-        return Err(CoreError::InvalidInput("归档日期无效".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick("归档日期无效", "Invalid archive date").into(),
+        ));
     }
     Ok(())
 }

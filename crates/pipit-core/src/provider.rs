@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 
@@ -46,12 +47,18 @@ impl Endpoint {
             || url::Host::parse(&self.host).is_err()
             || self.host.contains(['/', '\\', ':', '@', '%'])
         {
-            return Err(CoreError::InvalidInput(format!(
-                "请填写有效的 {protocol} 服务器和端口"
+            return Err(CoreError::InvalidInput(i18n::format!(
+                "请填写有效的 {protocol} 服务器和端口",
+                "Enter a valid {protocol} server and port"
             )));
         }
         self.host = url::Host::parse(&self.host)
-            .map_err(|_| CoreError::InvalidInput(format!("{protocol} 服务器无效")))?
+            .map_err(|_| {
+                CoreError::InvalidInput(i18n::format!(
+                    "{protocol} 服务器无效",
+                    "Invalid {protocol} server"
+                ))
+            })?
             .to_string();
         Ok(())
     }

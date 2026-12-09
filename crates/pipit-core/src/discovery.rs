@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     protocol::mail_tls_connector,
     provider::{Endpoint, TlsMode},
@@ -114,17 +115,39 @@ impl Published {
 pub async fn discover_domain(domain: &str) -> Result<DomainDiscovery> {
     let domain = normalize_domain(domain)
         .filter(|domain| domain.contains('.') && SetupProfileId::matching(domain).is_none())
-        .ok_or_else(|| CoreError::InvalidInput("请使用没有预设服务商的有效邮箱域名".into()))?;
-    let mut resolver = TokioResolver::builder_tokio()
-        .map_err(|_| CoreError::Network("无法读取系统 DNS 设置，请手动填写服务器".into()))?;
+        .ok_or_else(|| {
+            CoreError::InvalidInput(
+                i18n::pick(
+                    "请使用没有预设服务商的有效邮箱域名",
+                    "Enter a valid mail domain without a preset provider",
+                )
+                .into(),
+            )
+        })?;
+    let mut resolver = TokioResolver::builder_tokio().map_err(|_| {
+        CoreError::Network(
+            i18n::pick(
+                "无法读取系统 DNS 设置，请手动填写服务器",
+                "Could not read system DNS settings. Enter the server settings manually.",
+            )
+            .into(),
+        )
+    })?;
     let options = resolver.options_mut();
     options.timeout = CANDIDATE_BUDGET;
     options.attempts = 1;
     options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
     let discovery = Discovery {
         resolver: resolver.build(),
-        tls: mail_tls_connector()
-            .map_err(|_| CoreError::Internal("无法初始化服务器检测所需的 TLS".into()))?,
+        tls: mail_tls_connector().map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "无法初始化服务器检测所需的 TLS",
+                    "Could not initialize TLS for server discovery",
+                )
+                .into(),
+            )
+        })?,
         dial: connect_remote,
     };
     Ok(discovery.run(&domain).await)

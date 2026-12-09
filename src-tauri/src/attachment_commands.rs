@@ -1,4 +1,5 @@
 use crate::{mail_commands::safe_filename, AppState};
+use pipit_core::i18n;
 use pipit_core::{
     attachments::{AttachmentEntry, AttachmentQuery},
     error::IpcError,
@@ -31,10 +32,25 @@ pub async fn preview_attachment(
     let entry = state.mail.attachment(&id)?;
     let mime = entry
         .preview_type()
-        .ok_or_else(|| CoreError::InvalidInput("此格式可用系统应用打开".into()))?
+        .ok_or_else(|| {
+            CoreError::InvalidInput(
+                i18n::pick(
+                    "此格式可用系统应用打开",
+                    "Open this file format with a system app",
+                )
+                .into(),
+            )
+        })?
         .to_owned();
     if entry.size > 25 * 1024 * 1024 {
-        return Err(CoreError::InvalidInput("请选择用系统应用打开此大附件".into()).into());
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "请选择用系统应用打开此大附件",
+                "Open this large attachment with a system app",
+            )
+            .into(),
+        )
+        .into());
     }
     state.mail.download_attachment(&id).await?;
     let origin = if cfg!(target_os = "windows") {
@@ -64,9 +80,9 @@ pub async fn save_attachment(
     else {
         return Ok(false);
     };
-    let path = destination
-        .into_path()
-        .map_err(|_| CoreError::InvalidInput("请选择本地文件路径".into()))?;
+    let path = destination.into_path().map_err(|_| {
+        CoreError::InvalidInput(i18n::pick("请选择本地文件路径", "Choose a local file path").into())
+    })?;
     let entry = state.mail.download_attachment(&id).await?;
     state.mail.save_cached_attachment(&entry, &path)?;
     Ok(true)
@@ -90,7 +106,7 @@ pub async fn open_attachment(
     app.opener()
         .open_path(path.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|_| {
-            CoreError::InvalidInput("无法用系统应用打开此文件，请保存后手动打开".into())
+            CoreError::InvalidInput(i18n::pick("无法用系统应用打开此文件，请保存后手动打开", "Could not open this file with a system app. Save the file and open it manually.").into())
         })?;
     Ok(())
 }

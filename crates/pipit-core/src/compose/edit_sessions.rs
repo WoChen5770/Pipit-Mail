@@ -2,6 +2,7 @@ use super::{
     encode, ensure_draft_not_queued, persist_draft, read_draft, remove_draft, remove_staged_assets,
     validate_draft, validate_id, Draft, SELECT_DRAFT,
 };
+use crate::i18n;
 use crate::{sync::MailSync, CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -102,7 +103,11 @@ pub(super) fn ensure_session(db: &Connection, id: &str, token: &str) -> Result<(
         |row| row.get::<_, bool>(0),
     )? {
         return Err(CoreError::InvalidInput(
-            "草稿编辑会话已结束，请重新打开".into(),
+            i18n::pick(
+                "草稿编辑会话已结束，请重新打开",
+                "The draft editing session ended. Reopen the draft.",
+            )
+            .into(),
         ));
     }
     Ok(())
@@ -136,7 +141,11 @@ impl MailSync {
         let session = self
             .database
             .with_connection(|db| session_in(db, &draft.id))?
-            .ok_or_else(|| CoreError::InvalidInput("草稿编辑会话已结束".into()))?;
+            .ok_or_else(|| {
+                CoreError::InvalidInput(
+                    i18n::pick("草稿编辑会话已结束", "The draft editing session ended").into(),
+                )
+            })?;
         Ok(DraftEditor { draft, session })
     }
 

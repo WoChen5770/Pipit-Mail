@@ -2,6 +2,7 @@ use super::{
     config::{is_loopback, valid_model_id, TargetLanguage, TranslationService},
     store::PreparedRoute,
 };
+use crate::i18n;
 use crate::{secrets::Secret, CoreError, Result};
 use futures_util::{stream, StreamExt};
 use reqwest::{
@@ -102,7 +103,11 @@ impl ChatClient {
                 .timeout(timeout)
                 .connect_timeout(Duration::from_secs(10))
         };
-        let error = |_| CoreError::Internal("无法初始化模型连接".into());
+        let error = |_| {
+            CoreError::Internal(
+                i18n::pick("无法初始化模型连接", "Could not start the model connection").into(),
+            )
+        };
         let remote = build().https_only(true).build().map_err(error)?;
         // Resolve localhost ourselves and bypass all system/environment proxy settings.
         let loopback = build()
@@ -130,8 +135,11 @@ impl ChatClient {
         instruction: &str,
         input: &(impl Serialize + ?Sized),
     ) -> Result<String> {
-        let content = serde_json::to_string(input)
-            .map_err(|_| CoreError::Internal("无法准备邮件文本".into()))?;
+        let content = serde_json::to_string(input).map_err(|_| {
+            CoreError::Internal(
+                i18n::pick("无法准备邮件文本", "Could not prepare the message text").into(),
+            )
+        })?;
         let body = ChatRequest {
             model: &model.model,
             stream: false,
@@ -159,7 +167,7 @@ impl ChatClient {
         let choice: Choice = serde_json::from_value(first).map_err(|_| invalid_response())?;
         if choice.finish_reason.as_deref() == Some("length") {
             return Err(CoreError::Network(
-                "模型结果被长度限制截断，请调整模型设置后重试".into(),
+                i18n::pick("模型结果被长度限制截断，请调整模型设置后重试", "The model hit its length limit and truncated the response. Adjust the model settings and try again.").into(),
             ));
         }
         if choice
@@ -168,7 +176,7 @@ impl ChatClient {
             .is_some_and(|reason| reason != "stop")
         {
             return Err(CoreError::Network(
-                "模型未返回完整的文本结果，请检查模型设置后重试".into(),
+                i18n::pick("模型未返回完整的文本结果，请检查模型设置后重试", "The model did not return a complete text response. Check the model settings and try again.").into(),
             ));
         }
         choice
@@ -186,12 +194,19 @@ impl ChatClient {
             .await
             .map_err(|error| match error {
                 CoreError::InvalidInput(_) => CoreError::InvalidInput(
-                    "模型服务无法提供模型列表，请检查接口地址和服务商支持情况".into(),
+                    i18n::pick("模型服务无法提供模型列表，请检查接口地址和服务商支持情况", "The service could not list models. Check the endpoint and whether the provider supports listing models.").into(),
                 ),
                 other => other,
             })?;
-        let list: ModelList = serde_json::from_slice(&bytes)
-            .map_err(|_| CoreError::Network("模型服务未返回有效的模型列表，请重试".into()))?;
+        let list: ModelList = serde_json::from_slice(&bytes).map_err(|_| {
+            CoreError::Network(
+                i18n::pick(
+                    "模型服务未返回有效的模型列表，请重试",
+                    "The service returned an invalid model list. Try again.",
+                )
+                .into(),
+            )
+        })?;
         let mut ids: Vec<_> = list
             .data
             .into_iter()
@@ -338,9 +353,15 @@ impl ChatClient {
         target: &str,
         group: &[(usize, String)],
     ) -> Result<Vec<String>> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| CoreError::Internal("系统时间无效，请调整后重试".into()))?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "系统时间无效，请调整后重试",
+                    "The system time is invalid. Correct it and try again.",
+                )
+                .into(),
+            )
+        })?;
         let id = format!(
             "{:x}{:05x}-0-0",
             now.as_millis(),
@@ -384,7 +405,7 @@ impl ChatClient {
     }
 
     async fn send(&self, request: RequestBuilder, service: TranslationService) -> Result<Vec<u8>> {
-        let label = service.label();
+        let label = service.display_label();
         tokio::time::timeout(self.timeout, async {
             let mut response = request
                 .send()
@@ -392,25 +413,25 @@ impl ChatClient {
                 .map_err(|error| network_error(error, service))?;
             match response.status() {
                 status if status.is_redirection() => {
-                    return Err(CoreError::Network(format!(
-                        "{label}接口返回了重定向，请填写最终接口地址后重试"
+                    return Err(CoreError::Network(i18n::format!(
+                        "{label}接口返回了重定向，请填写最终接口地址后重试", "The {label} endpoint redirected the request. Enter the final URL and try again."
                     )))
                 }
                 StatusCode::FORBIDDEN if service == TranslationService::Azure => {
                     return Err(CoreError::Authentication(
-                        "Azure Translator 拒绝请求，请检查 API Key、资源区域和剩余额度".into(),
+                        i18n::pick("Azure Translator 拒绝请求，请检查 API Key、资源区域和剩余额度", "Azure Translator rejected the request. Check the API key, resource region and available quota.").into(),
                     ))
                 }
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
                     if service.builtin_endpoint().is_some() =>
                 {
-                    return Err(CoreError::Network(format!(
-                        "{label}拒绝了请求，请稍后重试或在设置中切换翻译服务"
+                    return Err(CoreError::Network(i18n::format!(
+                        "{label}拒绝了请求，请稍后重试或在设置中切换翻译服务", "{label} rejected the request. Try again later or choose another translation service in Settings."
                     )))
                 }
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    return Err(CoreError::Authentication(format!(
-                        "{label}服务拒绝了凭据，请检查 API Key 和使用权限"
+                    return Err(CoreError::Authentication(i18n::format!(
+                        "{label}服务拒绝了凭据，请检查 API Key 和使用权限", "{label} rejected the credentials. Check the API key and permissions."
                     )))
                 }
                 StatusCode::TOO_MANY_REQUESTS => {
@@ -419,8 +440,8 @@ impl ChatClient {
                     {
                         return Err(model_quota_error());
                     }
-                    return Err(CoreError::Network(format!(
-                        "{label}服务请求过于频繁或额度不足，请稍后重试"
+                    return Err(CoreError::Network(i18n::format!(
+                        "{label}服务请求过于频繁或额度不足，请稍后重试", "{label} has reached its request or quota limit. Try again later."
                     )));
                 }
                 status
@@ -431,24 +452,24 @@ impl ChatClient {
                 }
                 status if service == TranslationService::DeepL && status.as_u16() == 456 => {
                     return Err(CoreError::InvalidInput(
-                        "DeepL 翻译额度已用完，请检查账户用量".into(),
+                        i18n::pick("DeepL 翻译额度已用完，请检查账户用量", "DeepL has reached its translation limit. Check your account usage.").into(),
                     ))
                 }
                 StatusCode::BAD_REQUEST
                 | StatusCode::NOT_FOUND
                 | StatusCode::UNPROCESSABLE_ENTITY => {
                     let message = if service == TranslationService::AiModel {
-                        "模型 ID、接口地址或请求内容不被服务支持，请检查模型设置".into()
+                        i18n::pick("模型 ID、接口地址或请求内容不被服务支持，请检查模型设置", "The service does not support this model ID, endpoint or request. Check the model settings.").into()
                     } else if service.builtin_endpoint().is_some() {
-                        format!("{label}不支持此请求，请检查目标语言或切换翻译服务")
+                        i18n::format!("{label}不支持此请求，请检查目标语言或切换翻译服务", "{label} does not support this request. Check the target language or choose another translation service.")
                     } else {
-                        format!("{label}不支持此请求，请检查接口地址、地区和目标语言")
+                        i18n::format!("{label}不支持此请求，请检查接口地址、地区和目标语言", "{label} does not support this request. Check the endpoint, region and target language.")
                     };
                     return Err(CoreError::InvalidInput(message));
                 }
                 status if !status.is_success() => {
-                    return Err(CoreError::Network(format!(
-                        "{label}服务暂时无法完成请求，请稍后重试"
+                    return Err(CoreError::Network(i18n::format!(
+                        "{label}服务暂时无法完成请求，请稍后重试", "{label} could not complete the request. Try again later."
                     )))
                 }
                 _ => {}
@@ -478,7 +499,13 @@ impl ChatClient {
 }
 
 fn model_quota_error() -> CoreError {
-    CoreError::InvalidInput("模型服务额度已用完，请检查余额或配额后重试".into())
+    CoreError::InvalidInput(
+        i18n::pick(
+            "模型服务额度已用完，请检查余额或配额后重试",
+            "The model service has reached its quota. Check your balance or quota and try again.",
+        )
+        .into(),
+    )
 }
 
 async fn model_quota_exhausted(response: &mut reqwest::Response) -> bool {
@@ -541,18 +568,31 @@ fn translation_key(route: &PreparedRoute) -> Result<&str> {
         .key
         .as_ref()
         .map(|secret| secret.expose())
-        .ok_or_else(|| CoreError::Authentication("请先保存所选翻译服务的 API Key".into()))
+        .ok_or_else(|| {
+            CoreError::Authentication(
+                i18n::pick(
+                    "请先保存所选翻译服务的 API Key",
+                    "Save the API key for the selected translation service first",
+                )
+                .into(),
+            )
+        })
 }
 
 fn incomplete_translation(service: TranslationService) -> CoreError {
-    CoreError::Network(format!("{} 未返回完整的分段译文，请重试", service.label()))
+    CoreError::Network(i18n::format!(
+        "{} 未返回完整的分段译文，请重试",
+        "{} did not return a complete translation. Try again.",
+        service.display_label()
+    ))
 }
 
 fn credential_header(value: &str, service: TranslationService) -> Result<HeaderValue> {
     let mut header = HeaderValue::from_str(value).map_err(|_| {
-        CoreError::Authentication(format!(
+        CoreError::Authentication(i18n::format!(
             "{} API Key 格式无效，请重新保存密钥",
-            service.label()
+            "The {} API key format is invalid. Save the key again.",
+            service.display_label()
         ))
     })?;
     header.set_sensitive(true);
@@ -576,21 +616,26 @@ fn network_error(error: reqwest::Error, service: TranslationService) -> CoreErro
     if error.is_timeout() {
         timeout_error(service)
     } else {
-        CoreError::Network(format!(
-            "无法连接{}服务，请检查接口地址、网络和服务状态后重试",
-            service.label()
+        CoreError::Network(i18n::format!(
+            "无法连接{}服务，请检查接口地址、网络和服务状态后重试", "Could not connect to {}. Check the endpoint, network and service status, then try again.",
+            service.display_label()
         ))
     }
 }
 fn timeout_error(service: TranslationService) -> CoreError {
-    CoreError::Network(format!("{}请求超时，请稍后重试", service.label()))
+    CoreError::Network(i18n::format!(
+        "{}请求超时，请稍后重试",
+        "The {} request timed out. Try again later.",
+        service.display_label()
+    ))
 }
 fn oversized_error(service: TranslationService) -> CoreError {
-    CoreError::Network(format!(
+    CoreError::Network(i18n::format!(
         "{}响应超出 1 MiB 限制，请检查服务设置后重试",
-        service.label()
+        "The {} response exceeded 1 MiB. Check the service settings and try again.",
+        service.display_label()
     ))
 }
 fn invalid_response() -> CoreError {
-    CoreError::Network("模型服务未返回可用的 Chat Completions 文本，请检查接口和模型设置".into())
+    CoreError::Network(i18n::pick("模型服务未返回可用的 Chat Completions 文本，请检查接口和模型设置", "The model service returned no usable Chat Completions text. Check the endpoint and model settings.").into())
 }

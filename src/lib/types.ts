@@ -1,10 +1,12 @@
 import type { UnifiedView } from "./unified-views";
 
+export type UiLanguage = "zh_cn" | "en";
 export type UiStyle = "warm_editorial" | "quiet_paper" | "floating_island" | "obsidian_precision";
 export type SidebarCountMode = "unread" | "all";
 export type ReaderContent = "body" | "summary";
 export interface Preferences {
   ui_style: UiStyle;
+  ui_language: UiLanguage;
   show_list_avatars: boolean;
   hidden_unified_views: UnifiedView[];
   sidebar_count_mode: SidebarCountMode;
@@ -92,6 +94,7 @@ export interface SummaryItem {
 export type SummaryProgress =
   | { type: "started"; total: number }
   | { type: "item"; message_id: string; completed: number; total: number; digest: EmailSummary | null; error: IpcError | null };
+export interface SummaryOverviewSection { category: DigestCategory; highlights: string[] }
 export type EmailAiResult = {
   message_id: string; configuration_version: string; provider_id: string; provider_name: string; model: string; endpoint_host: string;
 } & (
@@ -117,6 +120,7 @@ export interface SetupProfile {
   imap: Endpoint;
   smtp: Endpoint;
   sign_in: SetupSignIn[];
+  localized?: Record<UiLanguage, { name: string; sign_in: SetupSignIn[] }>;
   allow_username_override: boolean;
 }
 export interface SetupMatch { email: string; domain: string; profile: SetupProfile | null; hosted_profiles: SetupProfile[] }
@@ -238,7 +242,7 @@ export type CoreEvent =
   | { type: "todos_changed" }
   | { type: "open_todo"; todo_id: string }
   | { type: "mail_changed"; account_id: string }
-  | { type: "sync_status"; account_id: string; phase: string; message: string | null }
+  | { type: "sync_status"; account_id: string; phase: string; message: string | null; language?: UiLanguage }
   | { type: "attachment_progress"; attachment_id: string; downloaded: number; total: number }
   | { type: "open_message"; message_id: string }
   | { type: "unread_changed"; count: number }

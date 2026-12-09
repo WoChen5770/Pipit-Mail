@@ -1,3 +1,4 @@
+import { t as translate, useI18n } from "../lib/i18n";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Archive, Forward, Languages, LoaderCircle, Mail, MailOpen, Reply, ReplyAll, Shield, Sparkles, Star, Sun, Trash2 } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
@@ -6,7 +7,7 @@ import type { MessageSummary, ReaderContent, ReadingMessage } from "../lib/types
 import { MailActions, changeMail } from "./MailActions";
 import { Button } from "./ui/button";
 import { senderAvatar } from "../lib/avatar";
-import { folderLabel, labels, useWorkspace } from "../store";
+import { folderLabel, viewLabel, useWorkspace } from "../store";
 import { useEmailAiReader } from "../lib/use-email-ai";
 import type { EmailAiTicket } from "../lib/email-ai-context";
 import { EmailAiSummaryCard, EmailAiTranslationStatus } from "./EmailAiResults";
@@ -15,7 +16,7 @@ import { SenderContactAction } from "./SenderContact";
 
 export type ReplyMode = "reply" | "reply_all" | "forward";
 
-export function documentHtml(html: string, stylesheet: string, uiStyle: import("../lib/types").UiStyle, lightCanvas: boolean, allowRemote: boolean) {
+export function documentHtml(html: string, stylesheet: string, uiStyle: import("../lib/types").UiStyle, lightCanvas: boolean, allowRemote: boolean, emptyMessage = translate("reader.noBody")) {
   const dark = uiStyle === "obsidian_precision" && !lightCanvas;
   const palette = dark ? ["#161a23", "#c1cad9", "#6c9cff", "#7e889d", "rgba(255,255,255,0.1)"] : {
     warm_editorial: ["#fffdf9", "#3b322b", "#b85332", "#807368", "#ede6dc"],
@@ -60,7 +61,7 @@ export function documentHtml(html: string, stylesheet: string, uiStyle: import("
       ` : ""}
     </style><style>${stylesheet}</style></head>
     <body><article class="mail-content"${hasTemplate ? " data-mail-template" : ""}>
-      <div data-mail-body>${html || '<p class="mail-empty">此邮件没有正文</p>'}</div>
+      <div data-mail-body>${html || `<p class="mail-empty">${emptyMessage}</p>`}</div>
     </article></body></html>`;
 }
 
@@ -74,6 +75,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   effectiveFolderId?: string;
   initialContent?: ReaderContent;
 }) {
+  const { t, language, formatDateTime } = useI18n();
   const [message, setMessage] = useState<ReadingMessage | null>(null);
   const pendingReply = useRef<ReplyMode | null>(null);
   const [loading, setLoading] = useState(false);
@@ -166,16 +168,16 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const shownSummary = Boolean(emailAi.summarize && preferredContent === "summary" && (chosenContent ? hasSummary : digest));
   const waitingForDigest = Boolean(emailAi.summarize && preferredContent === "summary" && !emailAi.digestReady);
   const showBody = !shownSummary && !waitingForDigest;
-  const summaryLabel = shownSummary ? "显示正文" : digest || summaryPending ? "查看摘要" : "AI 摘要";
+  const summaryLabel = shownSummary ? t("reader.showBody") : digest || summaryPending ? t("reader.showSummary") : t("reader.aiSummary");
   const translated = translation?.status === "success" && translation.output.action === "translate" ? translation.output : undefined;
   const validTranslation = translation?.ticket !== invalidTranslation;
   const completedTranslation = validTranslation && translated?.body_edits.length ? translated : undefined;
   const shownTranslation = validTranslation && translation?.ticket !== originalFor
     ? (translation?.status === "loading" ? translation.translation : completedTranslation)
     : undefined;
-  const translateLabel = completedTranslation ? (shownTranslation ? "查看原文" : "查看译文") : "翻译";
+  const translateLabel = completedTranslation ? (shownTranslation ? t("reader.showOriginal") : t("reader.showTranslation")) : t("reader.translate");
   const translationNotice = translation?.status === "success" && !completedTranslation
-    ? { ...translation, status: "error" as const, error: "译文与当前邮件排版不匹配，请重试。", retryable: true }
+    ? { ...translation, status: "error" as const, error: t("reader.translationLayoutError"), retryable: true }
     : translation;
   useEffect(() => {
     if (!active) return;
@@ -200,7 +202,8 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   const content = active?.html;
   const stylesheet = active?.stylesheet ?? "";
   const allowRemote = active?.remote_images_allowed === true;
-  const html = useMemo(() => content === undefined ? "" : documentHtml(content, stylesheet, uiStyle, lightCanvas, allowRemote), [content, stylesheet, uiStyle, lightCanvas, allowRemote]);
+  const emptyMessage = content === "" ? t("reader.noBody") : "";
+  const html = useMemo(() => content === undefined ? "" : documentHtml(content, stylesheet, uiStyle, lightCanvas, allowRemote, emptyMessage), [content, stylesheet, uiStyle, lightCanvas, allowRemote, emptyMessage]);
   useLayoutEffect(() => {
     if (!frameBody || frameBody.id !== id || frameBody.html !== html) return;
     if (!frameBody.text.apply(shownTranslation?.body_edits ?? []) && translation) {
@@ -232,16 +235,16 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   if (!id) return <main className="reader-pane">
     <div className="reader-toolbar" data-tauri-drag-region />
     <div className="reader-sheet" data-crossfade-surface="reader">
-      <div className="empty-state"><span className="empty-icon"><MailOpen size={27} strokeWidth={1.6} /></span><h2>选择一封邮件</h2></div>
+      <div className="empty-state"><span className="empty-icon"><MailOpen size={27} strokeWidth={1.6} /></span><h2>{t("reader.selectMessage")}</h2></div>
     </div>
   </main>;
 
-  const recipient = active?.headers.to.map((entry) => entry.name || entry.address).join("、");
-  const cc = active?.headers.cc.map((entry) => entry.address).join("、");
-  const matchedAliases = active?.headers.matched_aliases?.map((alias) => alias.email).join("、");
-  const sender = headers?.sender_name || headers?.sender_address || "未知发件人";
+  const recipient = active?.headers.to.map((entry) => entry.name || entry.address).join(language === "en" ? ", " : "、");
+  const cc = active?.headers.cc.map((entry) => entry.address).join(language === "en" ? ", " : "、");
+  const matchedAliases = active?.headers.matched_aliases?.map((alias) => alias.email).join(language === "en" ? ", " : "、");
+  const sender = headers?.sender_name || headers?.sender_address || t("mail.unknownSender");
   const timestamp = headers ? new Date(headers.date * 1000) : null;
-  const locationLabel = currentFolder && (view === "folder" || view === "correspondence" || view === "todos" || view === "ai-summary") ? folderLabel(currentFolder) : labels[view];
+  const locationLabel = currentFolder && (view === "folder" || view === "correspondence" || view === "todos" || view === "ai-summary") ? folderLabel(currentFolder, language) : viewLabel(view, language);
   const tagText = account ? `${account.display_name} · ${locationLabel}` : null;
   const toolbarMeta = active?.headers ?? headers;
   const toolbarId = toolbarMeta?.id ?? id;
@@ -253,10 +256,10 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
   };
   return <main className="reader-pane">
     <div className="reader-toolbar" data-tauri-drag-region>
-      <div className="reader-replies" role="group" aria-label="回复与转发">
-        <button type="button" className="reader-tb-btn primary" aria-label="回复" title="回复（R）" onClick={() => reply("reply")}><Reply size={14} /><span>回复</span></button>
-        <button type="button" className="reader-tb-btn" aria-label="全部回复" title="全部回复（Shift + R）" onClick={() => reply("reply_all")}><ReplyAll size={14} /><span>全部回复</span></button>
-        <button type="button" className="reader-tb-btn" aria-label="转发" title="转发" onClick={() => reply("forward")}><Forward size={14} /><span>转发</span></button>
+      <div className="reader-replies" role="group" aria-label={t("reader.replyActions")}>
+        <button type="button" className="reader-tb-btn primary" aria-label={t("reader.reply")} title={t("reader.replyShortcut")} onClick={() => reply("reply")}><Reply size={14} /><span>{t("reader.reply")}</span></button>
+        <button type="button" className="reader-tb-btn" aria-label={t("reader.replyAll")} title={t("reader.replyAllShortcut")} onClick={() => reply("reply_all")}><ReplyAll size={14} /><span>{t("reader.replyAll")}</span></button>
+        <button type="button" className="reader-tb-btn" aria-label={t("reader.forward")} title={t("reader.forward")} onClick={() => reply("forward")}><Forward size={14} /><span>{t("reader.forward")}</span></button>
       </div>
       <div className="reader-options">
         {emailAi.translate && <button
@@ -282,11 +285,11 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
         >
           {summaryPending ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
         </button>}
-        <button type="button" className="reader-tb-btn reader-tb-icon" title={archived ? "邮件已归档" : "归档（E）"} aria-label="归档" disabled={archived || !toolbarId} onClick={() => void changeMail([toolbarId], { type: "archive" })}><Archive size={14} /></button>
-        <button type="button" className="reader-tb-btn reader-tb-icon" title={toolbarRead ? "标为未读" : "标为已读"} aria-label={toolbarRead ? "标为未读" : "标为已读"} disabled={!toolbarMeta} onClick={() => { const action = { type: "read" as const, value: !toolbarRead }; void changeMail([toolbarId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === toolbarId ? { ...current, headers: { ...current.headers, is_read: action.value } } : current); }); }}>{toolbarRead ? <Mail size={14} /> : <MailOpen size={14} />}</button>
-        <button type="button" className={"reader-tb-btn reader-tb-icon" + (toolbarStarred ? " is-starred" : "")} title={toolbarStarred ? "取消星标（S）" : "添加星标（S）"} aria-label={toolbarStarred ? "取消星标" : "添加星标"} aria-pressed={toolbarStarred} disabled={!toolbarMeta} onClick={() => { const action = { type: "star" as const, value: !toolbarStarred }; void changeMail([toolbarId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === toolbarId ? { ...current, headers: { ...current.headers, is_starred: action.value } } : current); }); }}><Star size={14} fill={toolbarStarred ? "currentColor" : "none"} /></button>
-        <button type="button" className="reader-tb-btn reader-tb-icon" title="删除（Delete）" aria-label="删除邮件" disabled={!toolbarId} onClick={() => void changeMail([toolbarId], { type: "delete" }, { subject: toolbarMeta?.subject })}><Trash2 size={14} /></button>
-        {uiStyle === "obsidian_precision" && <button type="button" className={"reader-tb-btn reader-tb-icon" + (lightCanvas ? " is-active" : "")} title="浅色阅读" aria-label="浅色阅读" onClick={() => setLightFor(lightCanvas ? null : id)} aria-pressed={lightCanvas}><Sun size={14} /></button>}
+        <button type="button" className="reader-tb-btn reader-tb-icon" title={archived ? t("reader.archived") : t("reader.archiveShortcut")} aria-label={t("navigation.archive")} disabled={archived || !toolbarId} onClick={() => void changeMail([toolbarId], { type: "archive" })}><Archive size={14} /></button>
+        <button type="button" className="reader-tb-btn reader-tb-icon" title={toolbarRead ? t("mail.markUnread") : t("mail.markRead")} aria-label={toolbarRead ? t("mail.markUnread") : t("mail.markRead")} disabled={!toolbarMeta} onClick={() => { const action = { type: "read" as const, value: !toolbarRead }; void changeMail([toolbarId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === toolbarId ? { ...current, headers: { ...current.headers, is_read: action.value } } : current); }); }}>{toolbarRead ? <Mail size={14} /> : <MailOpen size={14} />}</button>
+        <button type="button" className={"reader-tb-btn reader-tb-icon" + (toolbarStarred ? " is-starred" : "")} title={toolbarStarred ? t("reader.unstarShortcut") : t("reader.starShortcut")} aria-label={toolbarStarred ? t("mail.unstar") : t("mail.star")} aria-pressed={toolbarStarred} disabled={!toolbarMeta} onClick={() => { const action = { type: "star" as const, value: !toolbarStarred }; void changeMail([toolbarId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === toolbarId ? { ...current, headers: { ...current.headers, is_starred: action.value } } : current); }); }}><Star size={14} fill={toolbarStarred ? "currentColor" : "none"} /></button>
+        <button type="button" className="reader-tb-btn reader-tb-icon" title={t("reader.deleteShortcut")} aria-label={t("mail.delete")} disabled={!toolbarId} onClick={() => void changeMail([toolbarId], { type: "delete" }, { subject: toolbarMeta?.subject })}><Trash2 size={14} /></button>
+        {uiStyle === "obsidian_precision" && <button type="button" className={"reader-tb-btn reader-tb-icon" + (lightCanvas ? " is-active" : "")} title={t("reader.lightCanvas")} aria-label={t("reader.lightCanvas")} onClick={() => setLightFor(lightCanvas ? null : id)} aria-pressed={lightCanvas}><Sun size={14} /></button>}
         <MailActions triggerClassName="reader-tb-btn reader-tb-icon" ids={[toolbarId]} isRead={toolbarRead} isStarred={toolbarStarred} accountId={toolbarMeta?.account_id} effectiveFolderId={effectiveFolderId} disabled={!toolbarMeta} onChanged={(action) => {
           if (action.type !== "read" && action.type !== "star") return;
           const key = action.type === "read" ? "is_read" : "is_starred";
@@ -300,7 +303,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
       {headers && timestamp && <header className="reader-header">
         <div className="reader-subject">
           <div className="reader-subject-text">
-            <h1>{headers.subject || "无主题"}</h1>
+            <h1>{headers.subject || t("common.noSubject")}</h1>
             {showBody && shownTranslation?.translated_subject && <p className="reader-subject-translation">{shownTranslation.translated_subject}</p>}
           </div>
           {account && tagText && <span className="reader-tag" title={account.email}><i style={{ background: account.color }} aria-hidden="true" /><span className="truncate">{tagText}</span></span>}
@@ -317,23 +320,23 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
                 <SenderContactAction key={headers.id} messageId={headers.id} />
               </span>}
             </div>
-            {recipient && <div className="reader-address truncate" title={recipient}>收件人：{recipient}</div>}
-            {cc && <div className="reader-address truncate" title={cc}>抄送：{cc}</div>}
-            {matchedAliases && <div className="reader-address break-all">收件别名：{matchedAliases}</div>}
+            {recipient && <div className="reader-address truncate" title={recipient}>{t("reader.to")}{recipient}</div>}
+            {cc && <div className="reader-address truncate" title={cc}>{t("reader.cc")}{cc}</div>}
+            {matchedAliases && <div className="reader-address break-all">{t("reader.alias")}{matchedAliases}</div>}
           </div>
-          <time className="reader-time" dateTime={timestamp.toISOString()}>{timestamp.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</time>
+          <time className="reader-time" dateTime={timestamp.toISOString()}>{formatDateTime(timestamp)}</time>
         </div>
         {groupNavigation}
       </header>}
       {error && !active ? <div className="empty-state" role="alert">
         <p>{error}</p>
-        <div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => setEpoch((value) => value + 1)}>重试</Button><Button variant="ghost" size="sm" onClick={() => void command("export_message", { id }).catch((reason: Error) => setAppError(reason.message))}>导出原文</Button></div>
+        <div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => setEpoch((value) => value + 1)}>{t("common.retry")}</Button><Button variant="ghost" size="sm" onClick={() => void command("export_message", { id }).catch((reason: Error) => setAppError(reason.message))}>{t("mail.export")}</Button></div>
       </div> : <>
         {showBody && active?.remote_images_blocked && <div className="remote-images">
-          <Shield size={14} /><span className="flex-1">已拦截远程图片以保护隐私</span>
+          <Shield size={14} /><span className="flex-1">{t("reader.remoteBlocked")}</span>
           <div className="remote-images-actions">
-            <button type="button" className="privacy-link" disabled={loading} onClick={() => loadImages(false)}>加载图片</button>
-            <button type="button" className="privacy-link" disabled={loading || !active.headers.sender_address} onClick={() => loadImages(true)}>始终信任此发件人</button>
+            <button type="button" className="privacy-link" disabled={loading} onClick={() => loadImages(false)}>{t("reader.loadImages")}</button>
+            <button type="button" className="privacy-link" disabled={loading || !active.headers.sender_address} onClick={() => loadImages(true)}>{t("reader.trustSender")}</button>
           </div>
         </div>}
         {error && <p role="alert" className="px-6 py-2 text-xs text-destructive">{error}</p>}
@@ -348,7 +351,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
               const body = event.currentTarget.contentDocument?.querySelector("article.mail-content > div[data-mail-body]");
               setFrameBody(body ? { id, html, text: new MailBodyText(body) } : null);
             }}
-            title={shownTranslation ? "邮件译文" : "邮件正文"}
+            title={shownTranslation ? t("reader.translationFrame") : t("reader.bodyFrame")}
             // Allow the reader to update text nodes while the document remains script-free.
             sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
             referrerPolicy="no-referrer"
@@ -359,7 +362,7 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
               setChosenContent("body");
               summaryButton.current?.focus();
             }} />}
-          {awaitingBody && skeletonFor === id && <div className="reader-skeleton" role="status" aria-label="正在读取邮件…">
+          {awaitingBody && skeletonFor === id && <div className="reader-skeleton" role="status" aria-label={t("reader.loading")}>
             {!headers && <div className="reader-skeleton-header">
               <div className="skeleton-line skeleton-title" />
               <div className="reader-skeleton-meta">

@@ -1,4 +1,5 @@
 use super::{EmailSummary, TargetLanguage};
+use crate::i18n;
 use crate::{
     database::Database,
     mailbox::{EFFECTIVE_FOLDER, NOT_MIRRORED_DRAFT},
@@ -34,7 +35,13 @@ pub(super) fn require_inbox(db: &Database, message_id: &str, after_rules: bool) 
         )?)
     })?;
     if !eligible {
-        return Err(CoreError::NotFound("邮件已不在有效收件箱".into()));
+        return Err(CoreError::NotFound(
+            i18n::pick(
+                "邮件已不在有效收件箱",
+                "The message is no longer in an eligible Inbox",
+            )
+            .into(),
+        ));
     }
     Ok(())
 }
@@ -107,7 +114,7 @@ pub(super) fn save(
             ],
         )?;
         if affected == 0 {
-            return Err(CoreError::NotFound("原邮件已不存在".into()));
+            return Err(CoreError::NotFound(i18n::pick("原邮件已不存在", "The original message no longer exists").into()));
         }
         tx.execute("DELETE FROM email_ai_digest_jobs WHERE message_id=?1", [message_id])?;
         tx.commit()?;

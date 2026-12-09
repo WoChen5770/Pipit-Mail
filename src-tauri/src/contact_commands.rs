@@ -1,4 +1,5 @@
 use crate::AppState;
+use pipit_core::i18n;
 use pipit_core::{
     contacts::{
         self,
@@ -22,7 +23,15 @@ pub(crate) async fn query_correspondence<T: Send + 'static>(
     Ok(
         tauri::async_runtime::spawn_blocking(move || query(&database))
             .await
-            .map_err(|_| CoreError::Internal("无法处理联系人往来，请重试".into()))??,
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "无法处理联系人往来，请重试",
+                        "Could not process contact correspondence. Try again.",
+                    )
+                    .into(),
+                )
+            })??,
     )
 }
 

@@ -1,5 +1,7 @@
+import { useI18n } from "../lib/i18n";
+import type { MessageKey } from "../lib/i18n/types";
 import { useEffect, useState } from "react";
-import { BellRing, Bot, Check, FileText, Filter, Languages, Mail, Palette, PenLine, User } from "lucide-react";
+import { BellRing, Bot, Check, FileText, Filter, Languages, Mail, Palette, PenLine, User, X } from "lucide-react";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Select } from "./ui/select";
@@ -9,27 +11,27 @@ import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from
 import { draftAutosaveIntervals } from "../lib/compose-policy";
 import type { Preferences, UiStyle } from "../lib/types";
 import { configurableUnifiedViews, type UnifiedView } from "../lib/unified-views";
-import { labels } from "../store";
+import { viewLabel } from "../store";
 import { AccountSettingsList } from "./Accounts";
 import { Signatures } from "./Signatures";
 import { Rules } from "./Rules";
 import { EmailAiSettings, type EmailAiSettingsPage } from "./EmailAiSettings";
 
 type Tab = "appearance" | "reading" | "sync" | "accounts" | "signatures" | "rules" | EmailAiSettingsPage;
-const groups: { label: string; tabs: { id: Tab; label: string; icon: typeof Palette }[] }[] = [
-  { label: "界面与习惯", tabs: [{ id: "appearance", label: "外观与主题", icon: Palette }, { id: "reading", label: "阅读与草稿", icon: Mail }, { id: "sync", label: "同步与通知", icon: BellRing }] },
-  { label: "邮箱与自动化", tabs: [{ id: "accounts", label: "邮箱账户", icon: User }, { id: "signatures", label: "邮件签名", icon: PenLine }, { id: "rules", label: "收信规则", icon: Filter }] },
-  { label: "邮件工具", tabs: [
-    { id: "models", label: "模型配置", icon: Bot },
-    { id: "translation", label: "邮件翻译", icon: Languages },
-    { id: "summary", label: "摘要总结", icon: FileText },
+const groups: { label: MessageKey; tabs: { id: Tab; label: MessageKey; icon: typeof Palette }[] }[] = [
+  { label: "settings.groupInterface", tabs: [{ id: "appearance", label: "settings.appearance", icon: Palette }, { id: "reading", label: "settings.reading", icon: Mail }, { id: "sync", label: "settings.sync", icon: BellRing }] },
+  { label: "settings.groupAccounts", tabs: [{ id: "accounts", label: "settings.accounts", icon: User }, { id: "signatures", label: "settings.signatures", icon: PenLine }, { id: "rules", label: "settings.rules", icon: Filter }] },
+  { label: "settings.groupTools", tabs: [
+    { id: "models", label: "settings.models", icon: Bot },
+    { id: "translation", label: "settings.translation", icon: Languages },
+    { id: "summary", label: "settings.summary", icon: FileText },
   ] },
 ];
-const themes: { value: UiStyle; name: string; description: string; default?: boolean }[] = [
-  { value: "warm_editorial", name: "温润手账", description: "暖杏纸面 · 陶土红 · 衬线标题", default: true },
-  { value: "quiet_paper", name: "原生纸感", description: "亚麻灰 · 矿石深绿 · 极简原生" },
-  { value: "floating_island", name: "悬浮岛屿", description: "冷雾画布 · 晴空蓝 · 圆角浮卡" },
-  { value: "obsidian_precision", name: "黑曜精密", description: "微光描边 · 高密度 · 极客效率" },
+const themes: { value: UiStyle; name: MessageKey; description: MessageKey; default?: boolean }[] = [
+  { value: "warm_editorial", name: "settings.warmEditorial", description: "settings.warmEditorialDescription", default: true },
+  { value: "quiet_paper", name: "settings.quietPaper", description: "settings.quietPaperDescription" },
+  { value: "floating_island", name: "settings.floatingIsland", description: "settings.floatingIslandDescription" },
+  { value: "obsidian_precision", name: "settings.obsidianPrecision", description: "settings.obsidianPrecisionDescription" },
 ];
 const folderSyncMinutes = [1, 3, 5, 10, 15, 30, 60];
 const inboxPollSeconds = [15, 30, 45, 60, 120, 300];
@@ -39,21 +41,22 @@ function Toggle({ label, description, checked, onChange }: { label: string; desc
 }
 
 export function Settings() {
-  const { settingsOpen, settingsMailPage, setSettingsOpen, preferences, updatePreferences } = useAppStore();
+  const { language, t, formatInterval } = useI18n();
+  const { settingsOpen, settingsMailPage, setSettingsOpen, preferences, updatePreferences, error, setError } = useAppStore();
   const [tab, setTab] = useState<Tab>("appearance");
   useEffect(() => {
     if (settingsMailPage) setTab(settingsMailPage);
   }, [settingsMailPage]);
   const emailPage = tab === "models" || tab === "translation" || tab === "summary" ? tab : null;
   const [testingNotification, setTestingNotification] = useState(false);
-  const [notificationNotice, setNotificationNotice] = useState("");
+  const [notificationNotice, setNotificationNotice] = useState<{ key: MessageKey } | { error: string } | null>(null);
   const testNotification = async () => {
-    setTestingNotification(true); setNotificationNotice("");
-    try { const banners = await command("test_desktop_notification"); setNotificationNotice(banners ? "macOS 已接收测试通知。" : "macOS 已接收测试通知。可在系统设置的「通知」里为 Pipit Mail 开启横幅。"); }
-    catch (error) { setNotificationNotice((error as Error).message); }
+    setTestingNotification(true); setNotificationNotice(null);
+    try { const banners = await command("test_desktop_notification"); setNotificationNotice({ key: banners ? "settings.notificationReceived" : "settings.notificationBanners" }); }
+    catch (error) { setNotificationNotice({ error: (error as Error).message }); }
     finally { setTestingNotification(false); }
   };
-  const update = (patch: Partial<Preferences>) => { void updatePreferences({ ...useAppStore.getState().preferences, ...patch }).catch(() => {}); };
+  const update = (patch: Partial<Preferences>) => { void updatePreferences(patch).catch(() => {}); };
   const setUnifiedViewVisible = (id: UnifiedView, visible: boolean) => {
     const hidden = useAppStore.getState().preferences.hidden_unified_views;
     update({ hidden_unified_views: visible ? hidden.filter((entry) => entry !== id) : [...hidden, id] });
@@ -65,14 +68,14 @@ export function Settings() {
   return <Dialog open={settingsOpen} onOpenChange={(open) => {
     if (!open) cancelSurfaceCrossfade("settings");
     setSettingsOpen(open);
-  }} title="偏好设置" variant="settings">
+  }} title={t("settings.title")} variant="settings">
     <div className="settings-layout">
       <aside className="settings-nav">
-        <div className="settings-nav-title">偏好设置</div>
+        <div className="settings-nav-title">{t("settings.title")}</div>
         <div className="settings-nav-scroll">
           {groups.map((group) => <div key={group.label} className="settings-nav-group">
-            <span>{group.label}</span>
-            {group.tabs.map(({ id, label, icon: Icon }) => <button key={id} aria-current={tab === id ? "page" : undefined} onClick={() => switchTab(id)}><Icon size={16} />{label}</button>)}
+            <span>{t(group.label)}</span>
+            {group.tabs.map(({ id, label, icon: Icon }) => <button key={id} aria-current={tab === id ? "page" : undefined} onClick={() => switchTab(id)}><Icon size={16} /><span>{t(label)}</span></button>)}
           </div>)}
         </div>
         <div className="settings-nav-foot">
@@ -81,13 +84,17 @@ export function Settings() {
         </div>
       </aside>
       <div className="settings-content" data-crossfade-surface="settings">
+        {error && <div role="alert" className="mb-4 flex items-start gap-2 text-sm text-destructive">
+          <p className="min-w-0 flex-1 break-words">{error}</p>
+          <button type="button" aria-label={t("workspace.dismissNotice")} onClick={() => setError(null)}><X size={16} /></button>
+        </div>}
         <div key={emailPage ? "email-tools" : tab} className="settings-tab-panel">
         {tab === "appearance" && <section className="settings-section">
-          <div className="settings-section-heading"><div><h2>外观与主题</h2><p>选择界面设计风格与侧栏展示细节，所有修改实时生效并自动保存。</p></div></div>
+          <div className="settings-section-heading"><div><h2>{t("settings.appearance")}</h2><p>{t("settings.appearanceDescription")}</p></div></div>
           <div className="settings-card settings-presets-card">
             <div className="settings-card-title">
-              <span>视觉风格预设</span>
-              <span className="settings-card-sub">4 套独立设计语言</span>
+              <span>{t("settings.themePresets")}</span>
+              <span className="settings-card-sub">{t("settings.themeCount")}</span>
             </div>
             <div className="theme-grid">
               {themes.map((theme) => {
@@ -99,47 +106,53 @@ export function Settings() {
                     <div className="mini-ls"><div className="mini-bar" style={{ width: "85%" }} /><div className="mini-line" style={{ width: "70%" }} /><div className="mini-line" style={{ width: "88%" }} /></div>
                     <div className="mini-rd"><div className="mini-bar" style={{ width: "55%" }} /><div className="mini-line" style={{ width: "100%" }} /><div className="mini-line" style={{ width: "80%" }} /></div>
                   </div>
-                  <div className="theme-card-label"><strong>{theme.name}</strong>{theme.default && <span className="default-tag">默认</span>}</div>
-                  <p>{theme.description}</p>
+                  <div className="theme-card-label"><strong>{t(theme.name)}</strong>{theme.default && <span className="default-tag">{t("settings.defaultTheme")}</span>}</div>
+                  <p>{t(theme.description)}</p>
                 </button>;
               })}
             </div>
           </div>
           <div className="settings-card">
             <div className="settings-field-row">
-              <span><strong>侧边栏计数方式</strong><small>控制统一收件箱与各账户文件夹右侧显示的数字含义</small></span>
-              <Select className="settings-select" ariaLabel="侧边栏计数方式" align="end" value={preferences.sidebar_count_mode} onValueChange={(value) => update({ sidebar_count_mode: value as Preferences["sidebar_count_mode"] })} options={[{ value: "unread", label: "未读邮件数" }, { value: "all", label: "全部邮件数" }]} />
+              <span><strong>{t("settings.interfaceLanguage")}</strong><small>{t("settings.interfaceLanguageDescription")}</small></span>
+              <Select className="settings-select" ariaLabel={t("settings.interfaceLanguage")} align="end" value={language}
+                onValueChange={(value) => { if (value === "zh_cn" || value === "en") update({ ui_language: value }); }}
+                options={[{ value: "zh_cn", label: "简体中文", lang: "zh-CN" }, { value: "en", label: "English", lang: "en" }]} />
             </div>
-            <Toggle label="列表显示发件人头像" description="在邮件列表左侧展示发件人首字柔色头像" checked={preferences.show_list_avatars} onChange={(checked) => update({ show_list_avatars: checked })} />
+            <div className="settings-field-row">
+              <span><strong>{t("settings.countMode")}</strong><small>{t("settings.countModeDescription")}</small></span>
+              <Select className="settings-select" ariaLabel={t("settings.countMode")} align="end" value={preferences.sidebar_count_mode} onValueChange={(value) => update({ sidebar_count_mode: value as Preferences["sidebar_count_mode"] })} options={[{ value: "unread", label: t("settings.unreadCount") }, { value: "all", label: t("settings.totalCount") }]} />
+            </div>
+            <Toggle label={t("settings.showAvatars")} description={t("settings.showAvatarsDescription")} checked={preferences.show_list_avatars} onChange={(checked) => update({ show_list_avatars: checked })} />
           </div>
           <section className="settings-card settings-unified-views" aria-labelledby="settings-unified-views-title">
             <div className="settings-card-head">
-              <h3 id="settings-unified-views-title">统一视图</h3>
-              <p className="settings-help">选择主界面侧栏显示的入口。</p>
+              <h3 id="settings-unified-views-title">{t("settings.unifiedViews")}</h3>
+              <p className="settings-help">{t("settings.unifiedViewsDescription")}</p>
             </div>
             <div className="settings-unified-view-options">
-              {configurableUnifiedViews.map(({ id }) => <Toggle key={id} label={labels[id]}
+              {configurableUnifiedViews.map(({ id }) => <Toggle key={id} label={viewLabel(id, language)}
                 checked={!preferences.hidden_unified_views.includes(id)} onChange={(visible) => setUnifiedViewVisible(id, visible)} />)}
             </div>
           </section>
         </section>}
         {tab === "reading" && <section className="settings-section">
-          <div className="settings-section-heading"><div><h2>阅读与草稿</h2><p>控制邮件如何呈现，以及撰写时的草稿保存方式。</p></div></div>
+          <div className="settings-section-heading"><div><h2>{t("settings.reading")}</h2><p>{t("settings.readingDescription")}</p></div></div>
           <div className="settings-card">
-            <Toggle label="自动聚合相关邮件" description="合并相同发件人和主题的邮件，以及两人持续往来回复的对话邮件。" checked={preferences.group_matching_messages} onChange={(checked) => update({ group_matching_messages: checked })} />
-            <Toggle label="默认加载远程图片" description="开启后，打开邮件时会连接图片所在的网站。" checked={preferences.load_remote_images} onChange={(checked) => update({ load_remote_images: checked })} />
+            <Toggle label={t("settings.groupMail")} description={t("settings.groupMailDescription")} checked={preferences.group_matching_messages} onChange={(checked) => update({ group_matching_messages: checked })} />
+            <Toggle label={t("settings.remoteImages")} description={t("settings.remoteImagesDescription")} checked={preferences.load_remote_images} onChange={(checked) => update({ load_remote_images: checked })} />
           </div>
           <div className="settings-card">
-            <Toggle label="定时保存草稿" description="开启并设置间隔后，只对本次编辑过标题或正文的邮件定时保存。" checked={preferences.draft_autosave_enabled} onChange={(checked) => update({ draft_autosave_enabled: checked })} />
+            <Toggle label={t("settings.autosave")} description={t("settings.autosaveDescription")} checked={preferences.draft_autosave_enabled} onChange={(checked) => update({ draft_autosave_enabled: checked })} />
             <div className="settings-field-row">
-              <span><strong>定时间隔</strong><small>{preferences.draft_autosave_enabled && preferences.draft_autosave_interval_seconds === null ? "请选择定时间隔" : "没有新的修改时，不会重复保存。"}</small></span>
-              <Select className="settings-select" ariaLabel="定时间隔" disabled={!preferences.draft_autosave_enabled} value={String(preferences.draft_autosave_interval_seconds ?? "unset")}
+              <span><strong>{t("settings.autosaveInterval")}</strong><small>{preferences.draft_autosave_enabled && preferences.draft_autosave_interval_seconds === null ? t("settings.chooseInterval") : t("settings.autosaveHint")}</small></span>
+              <Select className="settings-select" ariaLabel={t("settings.autosaveInterval")} disabled={!preferences.draft_autosave_enabled} value={String(preferences.draft_autosave_interval_seconds ?? "unset")}
                 onValueChange={(value) => update({ draft_autosave_interval_seconds: value === "unset" ? null : Number(value) })}
-                options={[{ value: "unset", label: "未设置" }, ...draftAutosaveIntervals.map((seconds) => ({ value: String(seconds), label: seconds < 60 ? `${seconds} 秒` : `${seconds / 60} 分钟` }))]} />
+                options={[{ value: "unset", label: t("settings.intervalUnset") }, ...draftAutosaveIntervals.map((seconds) => ({ value: String(seconds), label: seconds < 60 ? formatInterval(seconds, "second") : formatInterval(seconds / 60, "minute") }))]} />
             </div>
           </div>
         </section>}
-        {tab === "sync" && <section className="settings-section"><div className="settings-section-heading"><div><h2>同步与通知</h2><p>保持邮件及时更新，也保留安静时刻。</p></div></div><div className="settings-card settings-form-grid"><div className="field-label"><span>所有文件夹检查间隔</span><Select ariaLabel="所有文件夹检查间隔" value={String(preferences.full_sync_interval_minutes)} onValueChange={(value) => update({ full_sync_interval_minutes: Number(value) })} options={intervalChoices(folderSyncMinutes, preferences.full_sync_interval_minutes).map((minutes) => ({ value: String(minutes), label: `${minutes} 分钟` }))} /></div><div className="field-label"><span>备用轮询间隔</span><Select ariaLabel="备用轮询间隔" value={String(preferences.fallback_poll_interval_seconds)} onValueChange={(value) => update({ fallback_poll_interval_seconds: Number(value) })} options={intervalChoices(inboxPollSeconds, preferences.fallback_poll_interval_seconds).map((seconds) => ({ value: String(seconds), label: seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒` }))} /></div><p className="settings-help">收件箱优先使用 IMAP IDLE 接收变化。服务器无法使用 IDLE 时，按备用间隔检查。</p></div><div className="settings-card"><Toggle label="关闭窗口时留在系统托盘" checked={preferences.close_to_tray} onChange={(checked) => update({ close_to_tray: checked })} /><Toggle label="静音所有新邮件通知" checked={preferences.notifications_muted} onChange={(checked) => update({ notifications_muted: checked })} />{native && navigator.platform.startsWith("Mac") && <div className="settings-test"><Button type="button" variant="outline" size="sm" disabled={testingNotification} onClick={() => void testNotification()}>{testingNotification ? "正在测试…" : "发送测试通知"}</Button>{notificationNotice && <p role="status">{notificationNotice}</p>}</div>}</div></section>}
+        {tab === "sync" && <section className="settings-section"><div className="settings-section-heading"><div><h2>{t("settings.sync")}</h2><p>{t("settings.syncDescription")}</p></div></div><div className="settings-card settings-form-grid"><div className="field-label"><span>{t("settings.folderSync")}</span><Select ariaLabel={t("settings.folderSync")} value={String(preferences.full_sync_interval_minutes)} onValueChange={(value) => update({ full_sync_interval_minutes: Number(value) })} options={intervalChoices(folderSyncMinutes, preferences.full_sync_interval_minutes).map((minutes) => ({ value: String(minutes), label: formatInterval(minutes, "minute") }))} /></div><div className="field-label"><span>{t("settings.inboxPoll")}</span><Select ariaLabel={t("settings.inboxPoll")} value={String(preferences.fallback_poll_interval_seconds)} onValueChange={(value) => update({ fallback_poll_interval_seconds: Number(value) })} options={intervalChoices(inboxPollSeconds, preferences.fallback_poll_interval_seconds).map((seconds) => ({ value: String(seconds), label: seconds % 60 === 0 ? formatInterval(seconds / 60, "minute") : formatInterval(seconds, "second") }))} /></div><p className="settings-help">{t("settings.idleHint")}</p></div><div className="settings-card"><Toggle label={t("settings.closeToTray")} checked={preferences.close_to_tray} onChange={(checked) => update({ close_to_tray: checked })} /><Toggle label={t("settings.muteMail")} checked={preferences.notifications_muted} onChange={(checked) => update({ notifications_muted: checked })} />{native && navigator.platform.startsWith("Mac") && <div className="settings-test"><Button type="button" variant="outline" size="sm" disabled={testingNotification} onClick={() => void testNotification()}>{testingNotification ? t("settings.testingNotification") : t("settings.testNotification")}</Button>{notificationNotice && <p role="status">{"key" in notificationNotice ? t(notificationNotice.key) : notificationNotice.error}</p>}</div>}</div></section>}
         {tab === "accounts" && <AccountSettingsList />}
         {tab === "signatures" && <Signatures />}
         {tab === "rules" && <Rules />}

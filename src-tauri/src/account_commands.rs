@@ -1,4 +1,5 @@
 use crate::AppState;
+use pipit_core::i18n;
 use pipit_core::{
     accounts::{Account, AccountDraft, AccountSettings, AuthState},
     aliases::{self, AccountAlias},
@@ -133,14 +134,24 @@ pub async fn authorize_account(
     attempt_id: uuid::Uuid,
 ) -> Result<Account, IpcError> {
     let client_id = {
-        let preferences = state
-            .preferences
-            .lock()
-            .map_err(|_| CoreError::Internal("设置锁不可用".into()))?;
+        let preferences = state.preferences.lock().map_err(|_| {
+            CoreError::Internal(
+                i18n::pick("设置锁不可用", "Settings are temporarily unavailable").into(),
+            )
+        })?;
         match settings.provider {
             ProviderDialect::Gmail => preferences.gmail_oauth_client_id().to_owned(),
             ProviderDialect::Outlook => preferences.outlook_oauth_client_id().to_owned(),
-            _ => return Err(CoreError::InvalidInput("此服务商不支持 OAuth 登录".into()).into()),
+            _ => {
+                return Err(CoreError::InvalidInput(
+                    i18n::pick(
+                        "此服务商不支持 OAuth 登录",
+                        "This provider does not support OAuth sign-in",
+                    )
+                    .into(),
+                )
+                .into())
+            }
         }
     };
     let account = state
@@ -152,9 +163,12 @@ pub async fn authorize_account(
             client_secret.map(Secret::new),
             attempt_id,
             |url| {
-                app.opener()
-                    .open_url(url, None::<&str>)
-                    .map_err(|_| CoreError::Internal("无法打开系统浏览器".into()))
+                app.opener().open_url(url, None::<&str>).map_err(|_| {
+                    CoreError::Internal(
+                        i18n::pick("无法打开系统浏览器", "Could not open the system browser")
+                            .into(),
+                    )
+                })
             },
         )
         .await?;

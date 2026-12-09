@@ -1,3 +1,4 @@
+use crate::i18n;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -9,7 +10,7 @@ pub enum CoreError {
     InvalidInput(String),
     #[error("{0}")]
     NotFound(String),
-    #[error("本地数据读写失败：{0}")]
+    #[error("{prefix}{source}", prefix = i18n::pick("本地数据读写失败：", "Could not read or write local data: "), source = .0)]
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Storage(String),
@@ -25,7 +26,10 @@ pub enum CoreError {
 
 impl From<rusqlite::Error> for CoreError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Storage(format!("本地数据库操作失败：{error}"))
+        Self::Storage(i18n::format!(
+            "本地数据库操作失败：{error}",
+            "Local database operation failed: {error}"
+        ))
     }
 }
 

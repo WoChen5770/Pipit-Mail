@@ -494,7 +494,7 @@ async fn batch_streams_fetch_failures_and_keeps_completed_digest_after_cancellin
 #[tokio::test]
 async fn overview_sends_only_digest_titles_categories_and_deadlines() {
     let (_temp, _, ai) = fixture();
-    let (_mail_temp, mail, id, _) = arranged_mail();
+    let (_mail_temp, mail, id, account) = arranged_mail();
     digests::save(
         &mail.database,
         &id,
@@ -502,9 +502,30 @@ async fn overview_sends_only_digest_titles_categories_and_deadlines() {
         TargetLanguage::English,
     )
     .unwrap();
+    let notice = insert_mail(
+        &mail,
+        &account,
+        "Notification subject",
+        Utc::now().timestamp(),
+        None,
+    );
+    digests::save(
+        &mail.database,
+        &notice,
+        &EmailSummary {
+            category: DigestCategory::Notification,
+            deadline_date: None,
+            ..digest("Service update")
+        },
+        TargetLanguage::English,
+    )
+    .unwrap();
     let (endpoint, captured, server) = mock_service(
         "200 OK",
-        completion(r#"["First sentence.","Second sentence."]"#),
+        completion("```json\n[\
+            {\"category\":\"notification\",\"highlights\":[\"Service update.\"]},\
+            {\"category\":\"important\",\"highlights\":[\" Existing digest title is due December 31. \"]}\
+            ]\n```"),
         "",
         ready(()),
         true,
@@ -514,7 +535,7 @@ async fn overview_sends_only_digest_titles_categories_and_deadlines() {
         .unwrap();
     let settings = ai.select_features(selection(false, true)).unwrap();
     let run_id = uuid::Uuid::new_v4().to_string();
-    let text = ai
+    let sections = ai
         .generate_summary_overview(
             &mail,
             &today_filter(),
@@ -523,18 +544,28 @@ async fn overview_sends_only_digest_titles_categories_and_deadlines() {
             || Ok(()),
         )
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(text.as_deref(), Some("First sentence. Second sentence."));
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0].category, DigestCategory::Notification);
+    assert_eq!(sections[0].highlights, ["Service update."]);
+    assert_eq!(sections[1].category, DigestCategory::Important);
+    assert_eq!(
+        sections[1].highlights,
+        ["Existing digest title is due December 31."]
+    );
     let request = captured.await.unwrap();
     let input = serde_json::from_str::<serde_json::Value>(
         request.body["messages"][1]["content"].as_str().unwrap(),
     )
     .unwrap();
-    assert_eq!(
-        input,
-        serde_json::json!([{
-            "category": "important", "title": "Existing digest title", "deadline": "2026-12-31"
-        }])
-    );
+    let entries = input.as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.contains(&serde_json::json!({
+        "category": "important", "title": "Existing digest title", "deadline": "2026-12-31"
+    })));
+    assert!(entries.contains(&serde_json::json!({
+        "category": "notification", "title": "Service update", "deadline": null
+    })));
     server.await.unwrap();
 }

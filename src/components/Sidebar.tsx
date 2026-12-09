@@ -1,3 +1,5 @@
+import { useI18n } from "../lib/i18n";
+import type { MessageKey } from "../lib/i18n/types";
 import { useEffect, useId, useMemo, useState } from "react";
 import { CircleAlert, ChevronRight, FileText, Folder as FolderIcon, PenSquare, Plus, RefreshCw, Settings } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
@@ -6,25 +8,28 @@ import { command, native } from "../lib/ipc";
 import { crossfadeSurface } from "../lib/surface-motion";
 import type { Account, Folder, SidebarCountMode, SidebarTotals } from "../lib/types";
 import { sidebarViews } from "../lib/unified-views";
-import { folderLabel, labels, useWorkspace } from "../store";
+import { folderLabel, viewLabel, useWorkspace } from "../store";
 import { FolderContextMenu, FolderEditor, type FolderEdit } from "./FolderActions";
 import { Button } from "./ui/button";
 
-const syncLabels: Record<string, string> = {
-  waiting: "等待同步",
-  syncing: "正在同步",
-  online: "已连接",
-  offline: "同步遇到错误",
-  paused: "已暂停",
-  reauth_required: "需要重新授权",
+const syncLabels: Record<string, MessageKey> = {
+  waiting: "sidebar.waiting",
+  syncing: "sidebar.syncing",
+  online: "sidebar.connected",
+  offline: "sidebar.offline",
+  paused: "sidebar.paused",
+  reauth_required: "sidebar.reauthRequired",
 };
 
 type Node = { key: string; name: string; folder?: Folder; children: Map<string, Node> };
 type FolderCount = (folder: Folder) => number;
 
 function SidebarCount({ value, mode }: { value: number; mode: SidebarCountMode | "drafts" }) {
-  const unit = mode === "drafts" ? "草稿" : mode === "unread" ? "未读邮件" : "邮件";
-  return value > 0 ? <span className="count" title={`${value} 封${unit}`}>{value}</span> : null;
+  const { formatNumber, plural } = useI18n();
+  if (value <= 0) return null;
+  const key = mode === "drafts" ? "sidebar.draftCount" : mode === "unread" ? "sidebar.unreadCount" : "sidebar.mailCount";
+  const count = formatNumber(value);
+  return <span className="count" title={plural(value, `${key}One`, key, { count })}>{count}</span>;
 }
 
 function folderTree(folders: Folder[]) {
@@ -50,6 +55,7 @@ function folderTree(folders: Folder[]) {
 function FolderBranch({ node, depth, mode, countFor, primaryDraftId, onEdit }: {
   node: Node; depth: number; mode: SidebarCountMode; countFor: FolderCount; primaryDraftId?: string; onEdit?: (edit: FolderEdit) => void;
 }) {
+  const { t, language } = useI18n();
   const [open, setOpen] = useState(true);
   const folderId = useWorkspace((state) => state.folderId);
   const draftScope = useWorkspace((state) => state.draftScope);
@@ -58,7 +64,8 @@ function FolderBranch({ node, depth, mode, countFor, primaryDraftId, onEdit }: {
   const children = [...node.children.values()];
   const primaryDraft = !!folder && folder.id === primaryDraftId;
   const draft = primaryDraft || folder?.role === "drafts";
-  const label = primaryDraft ? labels.drafts : folder && !draft ? folderLabel(folder, node.name) : node.name;
+  const label = primaryDraft ? viewLabel("drafts", language) : folder && !draft ? folderLabel(folder, language, node.name) : node.name;
+  const title = folder && !primaryDraft ? (draft ? folder.name : folderLabel(folder, language)) : label;
   const Icon = draft ? FileText : sidebarViews.find((view) => view.id === folder?.role)?.icon ?? FolderIcon;
   const active = folder && (draft
     ? draftScope?.account_id === folder.account_id && draftScope.folder_id === (primaryDraft ? undefined : folder.id)
@@ -66,9 +73,9 @@ function FolderBranch({ node, depth, mode, countFor, primaryDraftId, onEdit }: {
   return <div>
     <FolderContextMenu className={"folder-row" + (active ? " active" : "")}
       style={{ paddingLeft: 4 + Math.min(depth, 5) * 10 }} folder={folder}
-      label={"文件夹操作 " + label} onEdit={folder ? onEdit : undefined}>
-      {children.length > 0 ? <button type="button" className="folder-toggle" aria-label={open ? "折叠 " + label : "展开 " + label} aria-expanded={open} onClick={() => crossfadeSurface("sidebar", () => setOpen(!open))}><ChevronRight size={13} className="tree-chevron" data-open={open ? "true" : "false"} /></button> : <span className="folder-toggle" />}
-      <button type="button" className="folder-choice" disabled={!folder?.selectable} aria-current={active ? "page" : undefined} onClick={() => { if (folder) setView("folder", folder.id, true); }} title={folder?.name ?? node.name}>
+      label={t("sidebar.folderActions", { name: label })} onEdit={folder ? onEdit : undefined}>
+      {children.length > 0 ? <button type="button" className="folder-toggle" aria-label={t(open ? "sidebar.collapseFolder" : "sidebar.expandFolder", { name: label })} aria-expanded={open} onClick={() => crossfadeSurface("sidebar", () => setOpen(!open))}><ChevronRight size={13} className="tree-chevron" data-open={open ? "true" : "false"} /></button> : <span className="folder-toggle" />}
+      <button type="button" className="folder-choice" disabled={!folder?.selectable} aria-current={active ? "page" : undefined} onClick={() => { if (folder) setView("folder", folder.id, true); }} title={title}>
         <Icon size={14} /><span className="truncate">{label}</span>
         {folder && <SidebarCount value={countFor(folder)} mode={draft ? "drafts" : mode} />}
       </button>
@@ -82,6 +89,7 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
   draftMailbox?: DraftMailbox; draftCatalogReady: boolean;
   onEdit: (account: Account, edit: FolderEdit) => void;
 }) {
+  const { t, language } = useI18n();
   const [open, setOpen] = useState(false);
   const setForm = useAppStore((state) => state.setAccountForm);
   const setError = useAppStore((state) => state.setError);
@@ -95,7 +103,8 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
   const status = useWorkspace((state) => state.syncStatus[account.id]);
   const phase = !account.enabled ? "paused"
     : status?.phase ?? (account.auth_state === "reauth_required" ? "reauth_required" : "waiting");
-  const detail = status?.phase === phase ? status.message ?? syncLabels[phase] : syncLabels[phase];
+  const detail = (status?.phase === phase && (!status.language || status.language === language) ? status.message : null)
+    ?? t(syncLabels[phase] ?? "sidebar.waiting");
   const needsAttention = phase === "offline" || phase === "reauth_required";
   const edit = native && account.enabled ? (request: FolderEdit) => {
     setOpen(true);
@@ -106,7 +115,7 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
       .catch((error: Error) => setError(error.message));
   };
   return <section className="account-branch" aria-label={account.display_name}>
-    <FolderContextMenu className="account-heading" label={"账户操作 " + account.display_name} onEdit={edit}>
+    <FolderContextMenu className="account-heading" label={t("sidebar.accountActions", { name: account.display_name })} onEdit={edit}>
       <button type="button" aria-expanded={open} onClick={() => crossfadeSurface("sidebar", () => setOpen(!open))} className="nav-item account-toggle" title={account.email}>
         <ChevronRight size={13} className="account-chevron tree-chevron" data-open={open ? "true" : "false"} />
         <span className="account-dot" style={{ background: account.color }} aria-hidden="true" />
@@ -118,19 +127,19 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
     <div className="tree-collapse" data-open={open ? "true" : "false"} aria-hidden={!open}><div className="tree-collapse-inner"><div className="account-folders">
       {needsAttention && <div className="account-error">
         <p className="break-words text-xs text-destructive" role="status">{detail}</p>
-        {phase === "offline" ? <Button variant="ghost" size="sm" onClick={retry}><RefreshCw />重试同步</Button>
-          : <Button variant="ghost" size="sm" onClick={() => setForm(account)}>打开账户设置</Button>}
+        {phase === "offline" ? <Button variant="ghost" size="sm" onClick={retry}><RefreshCw />{t("sidebar.retrySync")}</Button>
+          : <Button variant="ghost" size="sm" onClick={() => setForm(account)}>{t("sidebar.openAccountSettings")}</Button>}
       </div>}
       {phase === "paused" && <p className="px-3 py-1 text-xs text-muted-foreground">{detail}</p>}
       {!primaryDraftId && <div className={"folder-row pl-1" + (draftsActive ? " active" : "")}>
         <span className="folder-toggle" />
-        <button type="button" className="folder-choice" title={labels.drafts} aria-current={draftsActive ? "page" : undefined} onClick={() => setDraftView(account.id, true)}>
-          <FileText size={14} /><span className="truncate">{labels.drafts}</span>
+        <button type="button" className="folder-choice" title={viewLabel("drafts", language)} aria-current={draftsActive ? "page" : undefined} onClick={() => setDraftView(account.id, true)}>
+          <FileText size={14} /><span className="truncate">{viewLabel("drafts", language)}</span>
           <SidebarCount value={draftMailbox?.total ?? 0} mode="drafts" />
         </button>
       </div>}
       {tree.size ? [...tree.values()].map((node) => <FolderBranch key={node.key} node={node} depth={0} mode={mode} countFor={countFor} primaryDraftId={primaryDraftId} onEdit={edit} />)
-        : <p className="px-4 py-2 text-xs text-muted-foreground">{phase === "syncing" ? "正在同步文件夹…" : "暂无已同步文件夹"}</p>}
+        : <p className="px-4 py-2 text-xs text-muted-foreground">{phase === "syncing" ? t("sidebar.syncingFolders") : t("sidebar.noFolders")}</p>}
     </div></div></div>
   </section>;
 }
@@ -138,6 +147,7 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
 export function Sidebar({ width, pendingTodoCount, onCompose }: {
   width: number; pendingTodoCount: number | null; onCompose: () => void;
 }) {
+  const { t, language, formatNumber, plural } = useI18n();
   const { accounts, preferences, setAccountForm, setSettingsOpen, setError } = useAppStore();
   const { view, setView, folders, syncStatus, revision, draftScope, draftMailboxes, setDraftMailboxes } = useWorkspace();
   const syncStatusId = useId();
@@ -192,36 +202,36 @@ export function Sidebar({ width, pendingTodoCount, onCompose }: {
   const active = enabledAccounts.length > 0;
   const online = active && enabledAccounts.every((account) => syncStatus[account.id]?.phase === "online");
   const phase = attention ? "offline" : syncing ? "syncing" : online ? "online" : "idle";
-  const status = attention ? `${attention} 个账户需要处理` : syncing ? "正在同步"
-    : online ? "所有启用的账户均已连接" : active ? "等待同步" : accounts.length ? "同步已暂停" : "未连接邮箱";
+  const status = attention ? plural(attention, "sidebar.attentionOne", "sidebar.attention", { count: formatNumber(attention) }) : syncing ? t("sidebar.syncing")
+    : online ? t("sidebar.allConnected") : active ? t("sidebar.waiting") : accounts.length ? t("sidebar.syncPaused") : t("sidebar.noAccounts");
   return <aside className="sidebar" style={{ width }}>
     <header className="app-brand" data-tauri-drag-region>
       <div className="brand-heading">
         <span className="brand-icon"><img src="/pipit.svg" alt="" /></span>
         <span className="brand-name">Pipit Mail</span>
       </div>
-      <p className="brand-tagline">Follow the words upon the journey.</p>
+      <p className="brand-tagline">{t("sidebar.tagline")}</p>
     </header>
     <button type="button" className="compose-button" onClick={onCompose}>
       <PenSquare size={15} />
-      <span>写邮件</span>
+      <span>{t("sidebar.compose")}</span>
       <kbd>{/Mac/.test(navigator.platform) ? "⌘N" : "Ctrl N"}</kbd>
     </button>
     <div className="sidebar-scroll" data-crossfade-surface="sidebar">
-      {showUnifiedViews && <div className="section-label">统一视图</div>}
-      {visibleViews.length > 0 && <nav className="space-y-0.5" aria-label={showUnifiedViews ? "统一视图" : labels.outbox}>
+      {showUnifiedViews && <div className="section-label">{t("settings.unifiedViews")}</div>}
+      {visibleViews.length > 0 && <nav className="space-y-0.5" aria-label={showUnifiedViews ? t("settings.unifiedViews") : viewLabel("outbox", language)}>
         {visibleViews.map(({ id, icon: Icon }) => {
           const active = (view === id && (id !== "drafts" || !draftScope?.account_id)) || (id === "contacts" && view === "correspondence");
           return <button key={id} onClick={() => setView(id, undefined, true)} aria-current={active ? "page" : undefined} className={"nav-item" + (active ? " active" : "")}>
-            <Icon size={15.5} /><span className="unified-view-label">{labels[id]}</span>
+            <Icon size={15.5} /><span className="unified-view-label truncate" title={viewLabel(id, language)}>{viewLabel(id, language)}</span>
             {id === "inbox" && <SidebarCount value={inboxCount} mode={mode} />}
             {id === "drafts" && <SidebarCount value={accounts.length ? unifiedDraftTotal : 0} mode="drafts" />}
-            {id === "outbox" && <span className="count">{folders.outbox_count}</span>}
-            {id === "todos" && pendingTodoCount != null && <span className="count" title={pendingTodoCount + " 项待处理"}>{pendingTodoCount}</span>}
+            {id === "outbox" && <span className="count">{formatNumber(folders.outbox_count)}</span>}
+            {id === "todos" && pendingTodoCount != null && <span className="count" title={t("sidebar.pendingTodos", { count: formatNumber(pendingTodoCount) })}>{formatNumber(pendingTodoCount)}</span>}
           </button>;
         })}
       </nav>}
-      <div className={visibleViews.length > 0 ? "section-label mt-5" : "section-label"}>邮箱账户</div>
+      <div className={visibleViews.length > 0 ? "section-label mt-5" : "section-label"}>{t("settings.accounts")}</div>
       {accounts.map((account) => {
         const accountFolders = folders.folders.filter((folder) => folder.account_id === account.id);
         const accountInbox = mode === "all" ? totals?.account_inboxes[account.id] ?? 0
@@ -229,16 +239,16 @@ export function Sidebar({ width, pendingTodoCount, onCompose }: {
         return <AccountBranch key={account.id} account={account} folders={accountFolders} inboxCount={accountInbox} mode={mode} countFor={countFor}
           draftMailbox={draftByAccount.get(account.id)} draftCatalogReady={draftMailboxes !== null} onEdit={(target, request) => setFolderEdit({ account: target, edit: request })} />;
       })}
-      <button className="nav-item add-account" onClick={() => setAccountForm("new")}><Plus size={15} />添加邮箱</button>
+      <button className="nav-item add-account" onClick={() => setAccountForm("new")}><Plus size={15} />{t("sidebar.addAccount")}</button>
     </div>
     <footer className="sidebar-footer">
-      <button type="button" className="nav-item sidebar-settings" aria-label="偏好设置" title="偏好设置" onClick={() => setSettingsOpen(true)}><Settings size={15.5} aria-hidden="true" /></button>
+      <button type="button" className="nav-item sidebar-settings" aria-label={t("settings.title")} title={t("settings.title")} onClick={() => setSettingsOpen(true)}><Settings size={15.5} aria-hidden="true" /></button>
       <span className="sync-status" role="status" title={status} id={syncStatusId}>
         <span className="status-dot" data-phase={phase} aria-hidden="true" />
         <span className="sr-only">{status}</span>
       </span>
-      <Button type="button" size="icon" variant="ghost" className="sync-refresh-btn" aria-label="同步邮件" aria-describedby={syncStatusId}
-        title="同步邮件" disabled={!native || !active} onClick={() => void command("sync_mailboxes", {}).catch((error: Error) => setError(error.message))}>
+      <Button type="button" size="icon" variant="ghost" className="sync-refresh-btn" aria-label={t("sidebar.syncMail")} aria-describedby={syncStatusId}
+        title={t("sidebar.syncMail")} disabled={!native || !active} onClick={() => void command("sync_mailboxes", {}).catch((error: Error) => setError(error.message))}>
         <RefreshCw className={syncing ? "motion-safe:animate-spin" : ""} />
       </Button>
     </footer>

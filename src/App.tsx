@@ -1,3 +1,4 @@
+import { useI18n } from "./lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { AttachmentCenter, MessageAttachments } from "./components/Attachments";
 import { Composer, Outbox, type ComposeRequest } from "./components/Composer";
@@ -33,9 +34,10 @@ function ResizeHandle({ pane, width, min, max, onResize, onSave }: {
   onResize: (width: number | null) => void;
   onSave: (width: number) => void;
 }) {
+  const { t } = useI18n();
   const drag = useRef<{ x: number; width: number; current: number } | null>(null);
   const clamp = (value: number) => Math.max(min, Math.min(max, value));
-  return <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={pane === "sidebar_width" ? "调整侧栏宽度" : "调整邮件列表宽度"} aria-valuemin={min} aria-valuemax={max} aria-valuenow={width}
+  return <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={pane === "sidebar_width" ? t("workspace.resizeSidebar") : t("workspace.resizeMailList")} aria-valuemin={min} aria-valuemax={max} aria-valuenow={width}
     className="pane-resizer"
     onPointerDown={(event) => {
       if (event.button !== 0) return;
@@ -133,10 +135,17 @@ function useMailEvents() {
 }
 
 export function App() {
+  const { t } = useI18n();
   useAppLifecycle();
   const pendingTodoCount = useMailEvents();
-  const { error, setError, preferences, updatePreferences, accounts, setAccountForm } = useAppStore();
+  const { error, setError, settingsOpen, preferences, updatePreferences, accounts, setAccountForm } = useAppStore();
   const { view, draftScope, selectedMessageId, selection, clearSelection, setView, todoSource, returnToTodo, summarySource, returnToSummary } = useWorkspace();
+  const summaryVisible = view === "ai-summary";
+  // Keep the summary task alive when another workspace is visible.
+  const [summaryVisited, setSummaryVisited] = useState(summaryVisible);
+  useEffect(() => {
+    if (summaryVisible) setSummaryVisited(true);
+  }, [summaryVisible]);
   const [composeRequest, setComposeRequest] = useState<ComposeRequest | null>(null);
   const composeVersion = useRef(0);
   const pendingDraftOpens = useRef(new Set<string>());
@@ -163,7 +172,7 @@ export function App() {
   const saveWidth = (pane: Pane, width: number) => {
     const settings = useAppStore.getState().preferences;
     const savedWidth = Math.round(width);
-    if (settings[pane] !== savedWidth) void updatePreferences({ ...settings, [pane]: savedWidth }).catch(() => {});
+    if (settings[pane] !== savedWidth) void updatePreferences({ [pane]: savedWidth }).catch(() => {});
   };
   const showComposer = (request: ComposeRequest) => {
     composeVersion.current += 1;
@@ -229,21 +238,22 @@ export function App() {
     <Sidebar width={sidebarWidth} pendingTodoCount={pendingTodoCount} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
     <div className="workspace-content" data-crossfade-surface="workspace">
-      {view === "ai-summary" ? <div className="ai-summary-workspace">
-        <EmailSummaryWorkspace sourceOpen={Boolean(summarySource)} />
-        {summarySource && <div className="todo-source-reader ai-summary-source-reader" key={summarySource.messageId}>
+      {(summaryVisible || summaryVisited) && <div className="ai-summary-workspace" hidden={!summaryVisible}>
+        <EmailSummaryWorkspace visible={summaryVisible} sourceOpen={Boolean(summarySource)} />
+        {summaryVisible && summarySource && <div className="todo-source-reader ai-summary-source-reader" key={summarySource.messageId}>
           <div className="todo-back-bar" data-tauri-drag-region>
-            <Button autoFocus variant="ghost" size="sm" onClick={returnToSummary}><ArrowLeft />返回 AI 总结</Button>
+            <Button autoFocus variant="ghost" size="sm" onClick={returnToSummary}><ArrowLeft />{t("workspace.returnToSummary")}</Button>
           </div>
           <Reader id={summarySource.messageId} effectiveFolderId={summarySource.folderId} uiStyle={uiStyle} initialContent="body"
             onReply={(kind, message) => compose({ kind, message })}
             renderAttachments={(id) => <MessageAttachments key={id} messageId={id} />} />
         </div>}
-      </div> : view === "todos" ? <>
+      </div>}
+      {summaryVisible ? null : view === "todos" ? <>
         <Todos searchInput={searchInput} />
         {todoSource && <div className="todo-source-reader" key={todoSource.todoId}>
           <div className="todo-back-bar" data-tauri-drag-region>
-            <Button autoFocus variant="ghost" size="sm" onClick={returnToTodo}><ArrowLeft />返回待办</Button>
+            <Button autoFocus variant="ghost" size="sm" onClick={returnToTodo}><ArrowLeft />{t("workspace.returnToTodo")}</Button>
           </div>
           <Reader id={todoSource.message_id} effectiveFolderId={todoSource.folder_id} uiStyle={uiStyle}
             onReply={(kind, message) => compose({ kind, message })}
@@ -260,7 +270,7 @@ export function App() {
     <AccountDialog />
     {composeRequest && <Composer request={composeRequest} onClose={() => setComposeRequest(null)} />}
     <MailDeletionConfirmation />
-    {error && <div role="alert" className="app-error"><span>{error}</span><button className="text-muted-foreground" aria-label="关闭提示" onClick={() => setError(null)}>×</button></div>}
+    {error && !settingsOpen && <div role="alert" className="app-error"><span>{error}</span><button className="text-muted-foreground" aria-label={t("workspace.dismissNotice")} onClick={() => setError(null)}>×</button></div>}
   </div>;
   return native && "__PIPIT_WINDOWS_TITLE_BAR__" in window
     ? <div className="windows-shell"><WindowsTitleBar />{workspace}</div>

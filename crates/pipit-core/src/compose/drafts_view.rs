@@ -3,6 +3,7 @@ use super::{
     read_draft, remove_draft, safe_message_id, ComposeAsset, ComposeKind, Draft,
     DraftRecipientInput, DraftSender, SELECT_DRAFT,
 };
+use crate::i18n;
 use crate::{
     aliases::address_key,
     blobs::StoredBlob,
@@ -169,7 +170,11 @@ fn item_from_row(row: &Row<'_>) -> rusqlite::Result<DraftItem> {
             &first.name
         };
         if recipients.len() > 1 {
-            format!("{first} 等 {} 人", recipients.len())
+            i18n::format!(
+                "{first} 等 {} 人",
+                "{first} ({} recipients)",
+                recipients.len()
+            )
         } else {
             first.clone()
         }
@@ -401,16 +406,30 @@ fn local_draft(
 }
 
 fn draft_not_found() -> CoreError {
-    CoreError::NotFound("草稿已不存在，请刷新后重试".into())
+    CoreError::NotFound(
+        i18n::pick(
+            "草稿已不存在，请刷新后重试",
+            "The draft no longer exists. Refresh and try again.",
+        )
+        .into(),
+    )
 }
 
 fn draft_changed() -> CoreError {
-    CoreError::InvalidInput("草稿已变化，请刷新后重试".into())
+    CoreError::InvalidInput(
+        i18n::pick(
+            "草稿已变化，请刷新后重试",
+            "The draft changed. Refresh and try again.",
+        )
+        .into(),
+    )
 }
 
 fn ensure_closed(local: &LocalDraft) -> Result<()> {
     if local.editing {
-        return Err(CoreError::InvalidInput("请先关闭正在编辑的草稿".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick("请先关闭正在编辑的草稿", "Close the draft editor first").into(),
+        ));
     }
     Ok(())
 }
@@ -691,9 +710,15 @@ impl MailSync {
             .await?;
         let eml_path = self.cached_path(&source.id)?;
         let raw = self.blobs.read_eml(&eml_path)?;
-        let parsed = MessageParser::default()
-            .parse(&raw)
-            .ok_or_else(|| CoreError::Storage("无法读取草稿原文，请重新同步后重试".into()))?;
+        let parsed = MessageParser::default().parse(&raw).ok_or_else(|| {
+            CoreError::Storage(
+                i18n::pick(
+                    "无法读取草稿原文，请重新同步后重试",
+                    "Could not read the original draft. Sync again and retry.",
+                )
+                .into(),
+            )
+        })?;
         let normalize_id = |id: &str| id.trim().trim_matches(['<', '>']).to_owned();
         if let (Some(raw_id), Some(cached_id)) = (parsed.message_id(), source.message_id.as_deref())
         {
@@ -725,7 +750,11 @@ impl MailSync {
             }
             if part.is_encoding_problem {
                 return Err(CoreError::Storage(
-                    "无法读取草稿附件，请重新同步后重试".into(),
+                    i18n::pick(
+                        "无法读取草稿附件，请重新同步后重试",
+                        "Could not read draft attachments. Sync again and retry.",
+                    )
+                    .into(),
                 ));
             }
             let mime_type = inline_type.clone().unwrap_or_else(|| {
@@ -745,9 +774,9 @@ impl MailSync {
                 .map(str::to_owned)
                 .unwrap_or_else(|| {
                     if matches!(part.body, PartType::Message(_)) {
-                        format!("附件 {index}.eml")
+                        i18n::format!("附件 {index}.eml", "Attachment {index}.eml")
                     } else {
-                        format!("附件 {index}")
+                        i18n::format!("附件 {index}", "Attachment {index}")
                     }
                 });
             let bytes = match &part.body {
@@ -755,7 +784,13 @@ impl MailSync {
                     .raw_message()
                     .get(part.offset_body as usize..part.offset_end as usize)
                     .ok_or_else(|| {
-                        CoreError::Storage("无法读取草稿附件，请重新同步后重试".into())
+                        CoreError::Storage(
+                            i18n::pick(
+                                "无法读取草稿附件，请重新同步后重试",
+                                "Could not read draft attachments. Sync again and retry.",
+                            )
+                            .into(),
+                        )
                     })?,
                 _ => part.contents(),
             };

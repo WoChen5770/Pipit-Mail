@@ -1,18 +1,17 @@
+import { useI18n } from "../lib/i18n";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CircleAlert, FileText, LoaderCircle, Paperclip, Search, Trash2, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
-import { draftItemKey, draftItemTarget, type DraftItem, type DraftPage, type DraftScope } from "../lib/drafts";
+import { draftSubject, draftItemKey, draftItemTarget, type DraftItem, type DraftPage, type DraftScope } from "../lib/drafts";
 import { command, native } from "../lib/ipc";
 import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from "../lib/surface-motion";
-import { labels, useWorkspace } from "../store";
+import { viewLabel, useWorkspace } from "../store";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { DraftPreviewPane } from "./DraftPreview";
 
 const PAGE_SIZE = 100;
-const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
-const formatCount = new Intl.NumberFormat("zh-CN").format;
 
 type DraftResults = {
   key: string;
@@ -91,18 +90,18 @@ function useDraftItems(scope: DraftScope, query: string) {
   };
 }
 
-const draftSubject = (item: DraftItem) => item.subject.trim() || "无主题";
 type DraftAction = { kind: "delete" | "conflict"; item: DraftItem };
 
 function DraftActionDialog({ action, close, isCurrent }: { action: DraftAction; close: () => void; isCurrent: () => boolean }) {
+  const { t, language } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { item, kind } = action;
   const deleting = kind === "delete";
   const serverDeleted = item.conflict_kind === "delete";
-  const subject = draftSubject(item);
-  const description = deleting ? `确定删除「${subject}」？`
-    : serverDeleted ? `服务器已删除「${subject}」。` : `服务器已更新「${subject}」。请选择要保留的版本。`;
+  const subject = draftSubject(item, language);
+  const description = deleting ? t("mail.confirmDeleteSubject", { subject })
+    : serverDeleted ? t("drafts.serverDeleted", { subject }) : t("drafts.serverUpdated", { subject });
 
   async function submit(useServer = false) {
     if (busy || !isCurrent()) return;
@@ -119,16 +118,16 @@ function DraftActionDialog({ action, close, isCurrent }: { action: DraftAction; 
     }
   }
 
-  return <Dialog open title={deleting ? "删除草稿" : "处理草稿冲突"} description={description}
+  return <Dialog open title={deleting ? t("drafts.delete") : t("drafts.resolveConflict")} description={description}
     onOpenChange={(open) => { if (!open && !busy) close(); }}>
     {error && <p className="mb-3 break-words text-sm text-destructive" role="alert">{error}</p>}
-    {busy && <p className="mb-3 text-sm text-muted-foreground" role="status">正在处理…</p>}
+    {busy && <p className="mb-3 text-sm text-muted-foreground" role="status">{t("folders.working")}</p>}
     <div className="flex flex-wrap justify-end gap-2">
-      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={close}>取消</Button>
-      {deleting ? <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void submit()}>删除</Button> : <>
-        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void submit()}>保留本机草稿</Button>
+      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={close}>{t("common.cancel")}</Button>
+      {deleting ? <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void submit()}>{t("common.delete")}</Button> : <>
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void submit()}>{t("drafts.keepLocal")}</Button>
         <Button type="button" size="sm" variant={serverDeleted ? "destructive" : "default"} disabled={busy} onClick={() => void submit(true)}>
-          {serverDeleted ? "接受服务器删除" : "使用服务器版本"}
+          {serverDeleted ? t("drafts.acceptDeletion") : t("drafts.useServer")}
         </Button>
       </>}
     </div>
@@ -143,6 +142,7 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
   scope: DraftScope; query: string; openingDrafts: ReadonlySet<string>; openDraft: OpenDraft;
   width: number; divider: ReactNode; header: ReactNode;
 }) {
+  const { t, language, plural, formatDateTime, formatNumber } = useI18n();
   const accounts = useAppStore((state) => state.accounts);
   const { page, loading, error, hasMore, more, refresh } = useDraftItems(scope, query);
   const scopeKey = JSON.stringify([scope.account_id, scope.folder_id, query]);
@@ -201,36 +201,36 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
   const failedItem = currentScope && openError && items.find((item) => draftItemKey(item) === openError.key);
   const openingItem = items.find((item) => openingDrafts.has(draftItemKey(item)));
   const empty = error ? <div className="empty-state" role="alert">
-    <p>{error}</p><Button type="button" size="sm" variant="outline" onClick={refresh}>重试</Button>
+    <p>{error}</p><Button type="button" size="sm" variant="outline" onClick={refresh}>{t("common.retry")}</Button>
   </div> : <div className="empty-state" role="status">
       {loading ? <LoaderCircle aria-hidden="true" size={24} className="motion-safe:animate-spin" />
         : <span className="empty-icon"><FileText aria-hidden="true" size={25} strokeWidth={1.6} /></span>}
-      <p>{loading ? "正在载入草稿…" : !native ? "请在桌面应用中查看草稿" : query ? "未找到符合条件的草稿" : "此处暂无草稿"}</p>
+      <p>{loading ? t("drafts.loading") : !native ? t("drafts.desktopOnly") : query ? t("drafts.noResults") : t("drafts.empty")}</p>
     </div>;
 
   const chooseAction = (kind: DraftAction["kind"], item: DraftItem) => {
     if (isCurrent()) setAction({ kind, item });
   };
   return <>
-    <section className="drafts-pane drafts-list-pane" style={{ width }} aria-label="草稿列表区域">
+    <section className="drafts-pane drafts-list-pane" style={{ width }} aria-label={t("drafts.region")}>
     {header}
     {!items.length ? empty : <>
     {error && <div className="drafts-notice" role="alert">
-      <p>{error}</p><Button type="button" size="sm" variant="outline" onClick={refresh}>重试</Button>
+      <p>{error}</p><Button type="button" size="sm" variant="outline" onClick={refresh}>{t("common.retry")}</Button>
     </div>}
     {openError && failedItem && <div className="drafts-notice" role="alert">
-      <p>无法打开「{draftSubject(failedItem)}」。{openError.message}</p>
-      <Button type="button" size="sm" variant="outline" onClick={() => void open(failedItem)}>重试打开</Button>
+      <p>{t("drafts.openFailed", { subject: draftSubject(failedItem, language) })} {openError.message}</p>
+      <Button type="button" size="sm" variant="outline" onClick={() => void open(failedItem)}>{t("drafts.retryOpen")}</Button>
     </div>}
-    {openingItem && <p className="drafts-notice" role="status">正在载入「{draftSubject(openingItem)}」…</p>}
+    {openingItem && <p className="drafts-notice" role="status">{t("drafts.opening", { subject: draftSubject(openingItem, language) })}</p>}
     <div className="drafts-scroll" ref={scroll}>
-      {query && page && <p className="list-subtitle py-2" role="status">{formatCount(page.matching)} 条结果</p>}
-      <ul role="list" aria-label="草稿列表" aria-busy={loading} style={{ height: virtual.getTotalSize(), position: "relative" }}>
+      {query && page && <p className="list-subtitle py-2" role="status">{plural(page.matching, "drafts.resultCountOne", "drafts.resultCount", { count: formatNumber(page.matching) })}</p>}
+      <ul role="list" aria-label={t("drafts.list")} aria-busy={loading} style={{ height: virtual.getTotalSize(), position: "relative" }}>
         {virtual.getVirtualItems().map((virtualRow) => {
           const item = items[virtualRow.index];
           const key = draftItemKey(item);
           const account = accounts.find((entry) => entry.id === item.account_id);
-          const subject = draftSubject(item);
+          const subject = draftSubject(item, language);
           const date = new Date(item.updated_at * 1000);
           const opening = openingDrafts.has(key);
           const chosen = currentScope && identity(item) === selectedId;
@@ -251,31 +251,31 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
                 requestAnimationFrame(() => scroll.current?.querySelector<HTMLButtonElement>(`[data-draft-index="${next}"]`)?.focus());
               }}>
               <span className="draft-row-heading"><span className="draft-subject truncate" title={subject}>{subject}</span>
-                <time dateTime={date.toISOString()} title={dateFormat.format(date)}>{dateFormat.format(date)}</time></span>
-              <span className="draft-recipients truncate" title={item.recipient_summary}>收件人 {item.recipient_summary || "未填写"}</span>
-              <span className="draft-snippet truncate">{item.snippet === null ? "正文待加载" : item.snippet || "暂无正文"}</span>
+                <time dateTime={date.toISOString()} title={formatDateTime(date, { dateStyle: "short", timeStyle: "short" })}>{formatDateTime(date, { dateStyle: "short", timeStyle: "short" })}</time></span>
+              <span className="draft-recipients truncate" title={item.recipient_summary}>{t("compose.to")} {item.recipient_summary || t("drafts.missingValue")}</span>
+              <span className="draft-snippet truncate">{item.snippet === null ? t("drafts.bodyPending") : item.snippet || t("drafts.emptyBody")}</span>
               <span className="draft-row-meta">
               <span className="account-badge" title={account?.email}>
                 {account && <span className="account-dot" style={{ background: account.color }} aria-hidden="true" />}
                 <span className="truncate">{account?.display_name || account?.email || item.account_id}</span>
               </span>
-              {item.attachment_count === null ? <span className="draft-attachment-count">附件待加载</span>
-                : item.attachment_count > 0 && <span className="draft-attachment-count" aria-label={`${item.attachment_count} 个附件`}><Paperclip size={12} />{item.attachment_count}</span>}
+              {item.attachment_count === null ? <span className="draft-attachment-count">{t("drafts.attachmentsPending")}</span>
+                : item.attachment_count > 0 && <span className="draft-attachment-count" aria-label={plural(item.attachment_count, "drafts.attachmentCountOne", "drafts.attachmentCount", { count: formatNumber(item.attachment_count) })}><Paperclip size={12} />{item.attachment_count}</span>}
               </span>
             </button>
             <div className="draft-actions">
-              <span className="draft-location">{item.conflict_kind ? "存在冲突" : item.remote ? "服务器草稿" : "本机草稿"}</span>
+              <span className="draft-location">{item.conflict_kind ? t("drafts.conflict") : item.remote ? t("drafts.server") : t("drafts.local")}</span>
               {item.conflict_kind && <Button type="button" size="icon" variant="ghost" disabled={opening}
-                title="处理草稿冲突" aria-label={`处理草稿冲突 ${subject}`} onClick={() => chooseAction("conflict", item)}><CircleAlert /></Button>}
+                title={t("drafts.resolveConflict")} aria-label={t("drafts.resolveDraft", { subject })} onClick={() => chooseAction("conflict", item)}><CircleAlert /></Button>}
               <Button type="button" size="icon" variant="ghost" className="draft-delete" disabled={opening}
-                title="删除草稿" aria-label={`删除草稿 ${subject}`} onClick={() => chooseAction("delete", item)}><Trash2 /></Button>
+                title={t("drafts.delete")} aria-label={t("drafts.deleteNamed", { subject })} onClick={() => chooseAction("delete", item)}><Trash2 /></Button>
             </div>
             {item.sync_error && <p className="draft-sync-error" title={item.sync_error}><CircleAlert size={14} aria-hidden="true" /><span className="truncate">{item.sync_error}</span></p>}
           </li>;
         })}
       </ul>
       {hasMore && <Button type="button" size="sm" variant="outline" className="mx-auto mt-4 flex"
-        aria-disabled={loading} onClick={() => { if (!loading) more(); }}>{loading ? "正在载入…" : "显示更多草稿"}</Button>}
+        aria-disabled={loading} onClick={() => { if (!loading) more(); }}>{loading ? t("drafts.loadingMore") : t("drafts.loadMore")}</Button>}
     </div>
     </>}
     </section>
@@ -295,11 +295,12 @@ export function Drafts({ scope, searchInput, openingDrafts, openDraft, width, di
   width: number;
   divider: ReactNode;
 }) {
+  const { t, language } = useI18n();
   const search = useWorkspace((state) => state.search);
   const setSearch = useWorkspace((state) => state.setSearch);
   const folder = useWorkspace((state) => state.folders.folders.find((entry) => entry.id === scope.folder_id));
   const account = useAppStore((state) => state.accounts.find((entry) => entry.id === scope.account_id));
-  const title = folder?.name ?? (scope.account_id ? labels.drafts : "统一草稿");
+  const title = folder?.name ?? (scope.account_id ? viewLabel("drafts", language) : t("drafts.unified"));
   const accountName = account?.display_name || account?.email;
   const query = search.trim();
 
@@ -309,9 +310,9 @@ export function Drafts({ scope, searchInput, openingDrafts, openDraft, width, di
         {accountName && <p className="list-subtitle truncate" title={account?.email}>{accountName}</p>}
       </div>
       <div className="search-input drafts-search"><Search aria-hidden="true" size={14.5} />
-        <input ref={searchInput} value={search} aria-label="搜索草稿" placeholder="搜索主题、收件人或正文"
+        <input ref={searchInput} value={search} aria-label={t("drafts.search")} placeholder={t("drafts.searchPlaceholder")}
           onChange={(event) => setSearch(event.target.value)} />
-        {search ? <button type="button" aria-label="清空搜索" onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} /></button>
+        {search ? <button type="button" aria-label={t("mail.clearSearch")} onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} /></button>
           : <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd>}
       </div>
     </header>;

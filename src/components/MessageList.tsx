@@ -1,3 +1,5 @@
+import type { MessageKey } from "../lib/i18n/types";
+import { useI18n } from "../lib/i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Archive, ArrowLeft, Inbox, Layers2, LoaderCircle, Paperclip, Search, Star, X } from "lucide-react";
@@ -5,7 +7,7 @@ import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
 import { cancelPendingCrossfade, crossfadeSurface } from "../lib/surface-motion";
 import type { ContactHistory, CorrespondenceScope, GroupedMessage, InboxCounts, MailFilter, MailListScope, MailView, MessageGroup, MessageSummary, ReadingMessage, SearchRequest, SelectionScope, SenderSubject } from "../lib/types";
-import { folderLabel, labels, useWorkspace } from "../store";
+import { folderLabel, viewLabel, useWorkspace } from "../store";
 import { changeMail, MailActions, MailRowContext } from "./MailActions";
 import { MessageAttachments } from "./Attachments";
 import { Reader, type ReplyMode } from "./Reader";
@@ -15,11 +17,10 @@ import { senderAvatar } from "../lib/avatar";
 
 const PAGE_SIZE = 100;
 const ROW_HEIGHT = 88;
-const filters: { id: MailFilter; label: string }[] = [
-  { id: "all", label: "全部" }, { id: "unread", label: "未读" }, { id: "starred", label: "星标" },
+const filters: { id: MailFilter; label: MessageKey }[] = [
+  { id: "all", label: "mail.all" }, { id: "unread", label: "mail.unread" }, { id: "starred", label: "mail.starred" },
 ];
-const formatCount = new Intl.NumberFormat("zh-CN").format;
-const directionLabels = { received: "来信", sent: "发信" } as const;
+const directionLabels = { received: "mail.received", sent: "mail.sent" } as const;
 
 function useContactHistory(contactId: string | undefined, revision: number, contactRevision: number) {
   const [retry, setRetry] = useState(0);
@@ -220,12 +221,12 @@ function listRowId(row: GroupedMessage) {
   return row.group ? messageGroupId(row.group) : row.id;
 }
 
-function dateLabel(seconds: number) {
+function dateLabel(seconds: number, { formatRelativeDate, formatTime }: ReturnType<typeof useI18n>) {
   const date = new Date(seconds * 1000);
   const today = new Date();
   return date.toDateString() === today.toDateString()
-    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleDateString([], { month: "numeric", day: "numeric", year: date.getFullYear() !== today.getFullYear() ? "numeric" : undefined });
+    ? formatTime(date)
+    : formatRelativeDate(date, today, { month: "numeric", day: "numeric", year: date.getFullYear() !== today.getFullYear() ? "numeric" : undefined });
 }
 
 function Snippet({ html }: { html: string }) {
@@ -246,6 +247,8 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
   uiStyle: import("../lib/types").UiStyle;
   onReply: (mode: ReplyMode, message: ReadingMessage) => void;
 }) {
+  const i18n = useI18n();
+  const { t, language, plural, formatNumber: formatCount } = i18n;
   const { folders, folderId, filter, setFilter, search, setSearch, revision, contactRevision, selectedMessageId, selectMessage, selection, setSelection, toggleSelection, clearSelection, correspondence: contactScope, setCorrespondenceDirection, setView } = useWorkspace();
   const { accounts, setAccountForm } = useAppStore();
   const showAvatars = useAppStore((state) => state.preferences.show_list_avatars);
@@ -431,65 +434,67 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
 
   const contact = history?.contact;
   const contactName = contact?.display_name || contact?.email;
-  const title = contactName ? `与${contactName}的邮件` : view === "folder" && folder ? folderLabel(folder) : labels[view];
+  const title = contactName ? t("mail.withContact", { name: contactName }) : view === "folder" && folder ? folderLabel(folder, language) : viewLabel(view, language);
   return <><section className={"message-list-pane" + (selection.length || selecting ? " has-mail-selection" : "")} data-crossfade-surface="message-list" style={{ width }} aria-label={title}>
     {correspondence ? <header className="pane-header correspondence-header" data-tauri-drag-region>
-      <button type="button" className="correspondence-back" aria-label="返回联系人" onClick={() => setView("contacts", undefined, true)}><ArrowLeft size={14} aria-hidden="true" />联系人</button>
+      <button type="button" className="correspondence-back" aria-label={t("mail.backToContacts")} onClick={() => setView("contacts", undefined, true)}><ArrowLeft size={14} aria-hidden="true" />{t("navigation.contacts")}</button>
       <h1 className="truncate" title={title}>{title}</h1>
       {contact?.display_name && <p className="correspondence-address truncate" title={contact.email}>{contact.email}</p>}
     </header> : <header className="pane-header" data-tauri-drag-region>
       <h1 className="truncate" title={folder?.name}>{title}</h1>
-      {counts && <span className="list-subtitle">{formatCount(counts.all)} 封邮件 · {formatCount(counts.unread)} 未读</span>}
+      {counts && <span className="list-subtitle">{plural(counts.all, "mail.messageCountOne", "mail.messageCount", { count: formatCount(counts.all) })} · {t("mail.unreadCount", { count: formatCount(counts.unread) })}</span>}
     </header>}
     <div className="list-controls">
-      {correspondence && <div className="list-filters correspondence-directions" role="group" aria-label="往来方向">
+      {correspondence && <div className="list-filters correspondence-directions" role="group" aria-label={t("mail.direction")}>
         {([
           { direction: "received", scopeFilter: "all", label: directionLabels.received, total: contact?.received_count },
-          { direction: "received", scopeFilter: "unread", label: "未读", total: contact?.unread_count },
+          { direction: "received", scopeFilter: "unread", label: "mail.unread", total: contact?.unread_count },
           { direction: "sent", scopeFilter: "all", label: directionLabels.sent, total: contact?.sent_count },
         ] as const).map(({ direction, scopeFilter, label, total }) => {
-          const count = total === undefined ? null : formatCount(total);
+          const totalCount = total;
+          const count = totalCount === undefined ? null : formatCount(totalCount);
           return <button key={label} type="button" aria-pressed={correspondence.direction === direction && filter === scopeFilter}
-            onClick={() => setCorrespondenceDirection(direction, scopeFilter)} aria-label={count === null ? undefined : `${label} ${count} 封`}>
-            {label}{count !== null && <span className="list-filter-count">{count}</span>}
+            onClick={() => setCorrespondenceDirection(direction, scopeFilter)} aria-label={count === null ? undefined : plural(totalCount ?? 0, "mail.countFilterOne", "mail.countFilter", { label: t(label), count })}>
+            {t(label)}{count !== null && <span className="list-filter-count">{count}</span>}
           </button>;
         })}
       </div>}
-      <div className="search-input"><Search size={14.5} aria-hidden="true" /><input ref={searchInput} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={correspondence ? "搜索往来邮件" : folderId ? "搜索此文件夹..." : "搜索邮件、发件人或附件..."} aria-label={correspondence ? "搜索往来邮件" : "搜索邮件"} />
-        {search ? <button type="button" aria-label="清空搜索" onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} /></button> : <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd>}
+      <div className="search-input"><Search size={14.5} aria-hidden="true" /><input ref={searchInput} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={correspondence ? t("mail.searchCorrespondence") : folderId ? t("mail.searchFolder") : t("mail.searchAll")} aria-label={correspondence ? t("mail.searchCorrespondence") : t("mail.search")} />
+        {search ? <button type="button" aria-label={t("mail.clearSearch")} onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} /></button> : <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd>}
       </div>
-      {!correspondence && <div className="list-filters" role="group" aria-label="筛选邮件">
+      {!correspondence && <div className="list-filters" role="group" aria-label={t("mail.filter")}>
         {filters.map(({ id, label }) => {
-          const count = counts ? formatCount(counts[id]) : null;
-          return <button key={id} type="button" aria-pressed={filter === id} aria-label={count === null ? undefined : `${label} ${count} 封`} onClick={() => switchFilter(id)}>
-            <span>{label}</span>
+          const totalCount = counts?.[id];
+          const count = totalCount === undefined ? null : formatCount(totalCount);
+          return <button key={id} type="button" aria-pressed={filter === id} aria-label={count === null ? undefined : plural(totalCount ?? 0, "mail.countFilterOne", "mail.countFilter", { label: t(label), count })} onClick={() => switchFilter(id)}>
+            <span>{t(label)}</span>
             {count !== null && <span className="list-filter-count">{count}</span>}
           </button>;
         })}
       </div>}
     </div>
-    {(actionIds.length > 0 || selecting) && <div className="mail-selection-bar" role="group" aria-label="已选邮件操作">
-      <span className="mail-selection-total" aria-live="polite">{selecting ? "正在选择…" : "已选 " + formatCount(actionIds.length) + " 封"}</span>
-      <Button type="button" size="sm" variant="outline" disabled={selectionBusy} onClick={() => void selectMatchingMessages()}>全选</Button>
+    {(actionIds.length > 0 || selecting) && <div className="mail-selection-bar" role="group" aria-label={t("mail.selectionActions")}>
+      <span className="mail-selection-total" aria-live="polite">{selecting ? t("mail.selecting") : t("mail.selected", { count: formatCount(actionIds.length) })}</span>
+      <Button type="button" size="sm" variant="outline" disabled={selectionBusy} onClick={() => void selectMatchingMessages()}>{t("mail.selectAll")}</Button>
       <Button type="button" size="sm" variant="outline" disabled={selectionBusy} onClick={() => void markSelectedRead()}>
-        {markingRead ? "正在更新…" : allRead ? "标为未读" : "标为已读"}
+        {markingRead ? t("mail.updating") : allRead ? t("mail.markUnread") : t("mail.markRead")}
       </Button>
-      <Button type="button" size="sm" variant="outline" disabled={selectionBusy || folder?.role === "archive" || folder?.role === "all"} onClick={() => void changeMail(actionIds, { type: "archive" })}><Archive />归档</Button>
+      <Button type="button" size="sm" variant="outline" disabled={selectionBusy || folder?.role === "archive" || folder?.role === "all"} onClick={() => void changeMail(actionIds, { type: "archive" })}><Archive />{t("navigation.archive")}</Button>
       <MailActions ids={actionIds} isRead={allRead} isStarred={selected.every((row) => row.is_starred)} accountId={selectedAccount} disabled={selectionBusy} />
-      <Button type="button" size="icon" variant="ghost" aria-label="清除选择" onClick={clearSelection}><X /></Button>
+      <Button type="button" size="icon" variant="ghost" aria-label={t("mail.clearSelection")} onClick={clearSelection}><X /></Button>
     </div>}
     {!search.trim() && extra}
-    {historyError && <div className="list-notice flex items-center gap-2" role="alert"><p className="flex-1">{historyError}</p><Button size="sm" variant="outline" onClick={reloadHistory}>重试</Button></div>}
-    {history?.preparing && <p className="list-notice" role="status">正在整理本地往来邮件…</p>}
-    {(page.note || page.indexing) && <p role="status" className="list-notice">{page.note ?? "正在更新搜索索引…"}</p>}
-    {error && <div className={page.rows.length ? "list-notice flex items-center gap-2" : "empty-state"} role="alert"><p className="flex-1">{error}</p><Button size="sm" variant="outline" onClick={() => refresh.current?.()}>重试</Button></div>}
+    {historyError && <div className="list-notice flex items-center gap-2" role="alert"><p className="flex-1">{historyError}</p><Button size="sm" variant="outline" onClick={reloadHistory}>{t("common.retry")}</Button></div>}
+    {history?.preparing && <p className="list-notice" role="status">{t("mail.preparingCorrespondence")}</p>}
+    {(page.note || page.indexing) && <p role="status" className="list-notice">{page.note ?? t("mail.indexing")}</p>}
+    {error && <div className={page.rows.length ? "list-notice flex items-center gap-2" : "empty-state"} role="alert"><p className="flex-1">{error}</p><Button size="sm" variant="outline" onClick={() => refresh.current?.()}>{t("common.retry")}</Button></div>}
     {!error && !page.rows.length && !extra && <div className="empty-state" role="status">
       {loading ? <LoaderCircle size={24} className="motion-safe:animate-spin" /> : <span className="empty-icon"><Inbox size={25} strokeWidth={1.6} /></span>}
-      <p>{loading ? "正在载入邮件…" : search.trim() ? "未找到符合条件的邮件"
-        : correspondence ? `本地已同步邮件中暂无${filter === "unread" ? "未读来信" : directionLabels[correspondence.direction]}` : accounts.length ? "此视图暂无邮件" : "添加邮箱后即可同步邮件"}</p>
-      {!correspondence && !loading && accounts.length === 0 && <Button size="sm" variant="outline" onClick={() => setAccountForm("new")}>添加邮箱</Button>}
+      <p>{loading ? t("mail.loading") : search.trim() ? t("mail.noSearchResults")
+        : correspondence ? t(filter === "unread" ? "mail.noUnreadReceived" : correspondence.direction === "received" ? "mail.noReceived" : "mail.noSent") : accounts.length ? t("mail.empty") : t("mail.connectAccount")}</p>
+      {!correspondence && !loading && accounts.length === 0 && <Button size="sm" variant="outline" onClick={() => setAccountForm("new")}>{t("sidebar.addAccount")}</Button>}
     </div>}
-    <div ref={scroller} className="message-scroll" hidden={page.rows.length === 0} tabIndex={0} aria-label="邮件列表">
+    <div ref={scroller} className="message-scroll" hidden={page.rows.length === 0} tabIndex={0} aria-label={t("mail.list")}>
       <div className="relative w-full" style={{ height: virtual.getTotalSize() }}>
         {items.map((item) => {
           const row = page.rows[item.index];
@@ -500,7 +505,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
             const group = row.group;
             const account = accounts.find((entry) => entry.id === row.account_id);
             const countLabel = formatCount(group.count);
-            const countDescription = countLabel + " 封邮件";
+            const countDescription = plural(group.count, "mail.messageCountOne", "mail.messageCount", { count: countLabel });
             const countId = "message-group-count-" + row.id;
             const selectedCount = selectedGroupSizes.get(id) ?? 0;
             const checked = selectedCount >= group.count;
@@ -508,8 +513,8 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
             return <div key={id} className="virtual-row" style={style}>
               <article className={"message-row message-group" + (group.unread ? " unread" : "") + (active ? " active" : "") + (checked || partial ? " checked" : "")}>
                 <div className="message-select">
-                  {group.unread > 0 && <span className="unread-dot" role="img" aria-label={formatCount(group.unread) + " 封未读"} />}
-                  <input type="checkbox" aria-label={"选择整组 " + row.subject + "，" + countDescription}
+                  {group.unread > 0 && <span className="unread-dot" role="img" aria-label={t("mail.groupUnread", { count: formatCount(group.unread) })} />}
+                  <input type="checkbox" aria-label={t("mail.selectGroup", { subject: row.subject || t("common.noSubject"), countDescription })}
                     checked={checked} disabled={selectionBusy} ref={(input) => { if (input) input.indeterminate = partial; }}
                     onChange={() => {
                       if (checked) setSelection(selection.filter((message) => !message.group_key || messageGroupId(message.group_key) !== id));
@@ -521,14 +526,14 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
                   <span className="message-row-content">
                     <span className="message-row-top">
                       <span className="message-sender-group">
-                        <span className="message-sender truncate" title={row.sender_address}>{row.sender_name || row.sender_address || "未知发件人"}</span>
+                        <span className="message-sender truncate" title={row.sender_address}>{row.sender_name || row.sender_address || t("mail.unknownSender")}</span>
                         <span className="message-group-count" aria-hidden="true">{countLabel}</span>
                       </span>
                       <span id={countId} hidden>{countDescription}</span>
-                      {row.has_attachments && <Paperclip size={13} role="img" aria-label="有附件" />}
-                      <time dateTime={new Date(row.date * 1000).toISOString()}>{dateLabel(row.date)}</time>
+                      {row.has_attachments && <Paperclip size={13} role="img" aria-label={t("mail.hasAttachments")} />}
+                      <time dateTime={new Date(row.date * 1000).toISOString()}>{dateLabel(row.date, i18n)}</time>
                     </span>
-                    <span className="message-subject truncate">{row.subject || "无主题"}</span>
+                    <span className="message-subject truncate">{row.subject || t("common.noSubject")}</span>
                     <span className="message-preview">
                       <span className="message-preview-text truncate">{row.preview}</span>
                       {account && <span className="account-badge" title={account.email}><span className="account-dot" style={{ background: account.color }} /><span className="truncate">{account.display_name}</span></span>}
@@ -544,22 +549,22 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
           const checked = selectedIds.has(row.id);
           const snippet = page.snippets[row.id];
           const location = correspondence && folders.folders.find((entry) => entry.id === row.folder_id);
-          const locationLabel = location ? folderLabel(location) : null;
+          const locationLabel = location ? folderLabel(location, language) : null;
           return <div key={row.id} className="virtual-row" style={style}>
             <MailRowContext ids={[row.id]} isRead={row.is_read} isStarred={row.is_starred} accountId={row.account_id} effectiveFolderId={row.folder_id}>
               <article className={"message-row" + (active ? " active" : "") + (checked ? " checked" : "") + (row.is_read ? "" : " unread")}>
                 <div className="message-select">
-                  {!row.is_read && <span className="unread-dot" role="img" aria-label="未读" />}
-                  <input type="checkbox" aria-label={"选择 " + (row.subject || "无主题")} checked={checked} disabled={selectionBusy} onChange={() => toggleSelection(row)} />
+                  {!row.is_read && <span className="unread-dot" role="img" aria-label={t("mail.unread")} />}
+                  <input type="checkbox" aria-label={t("mail.selectMessage", { subject: row.subject || t("common.noSubject") })} checked={checked} disabled={selectionBusy} onChange={() => toggleSelection(row)} />
                 </div>
                 <button type="button" className="message-open" aria-current={active ? "true" : undefined} onClick={() => openListRow(row)}>
                   {showAvatars && (() => { const avatar = senderAvatar(row.sender_address, row.sender_name, uiStyle); return <span className="sender-avatar message-avatar" aria-hidden="true" style={{ background: avatar.background, color: avatar.color }}>{avatar.initial}</span>; })()}
                   <span className="message-row-content"><span className="message-row-top">
-                    <span className="message-sender truncate">{row.sender_name || row.sender_address || "未知发件人"}</span>
-                    {row.has_attachments && <Paperclip size={13} role="img" aria-label="有附件" />}
-                    <time dateTime={new Date(row.date * 1000).toISOString()}>{dateLabel(row.date)}</time>
+                    <span className="message-sender truncate">{row.sender_name || row.sender_address || t("mail.unknownSender")}</span>
+                    {row.has_attachments && <Paperclip size={13} role="img" aria-label={t("mail.hasAttachments")} />}
+                    <time dateTime={new Date(row.date * 1000).toISOString()}>{dateLabel(row.date, i18n)}</time>
                   </span>
-                  <span className="message-subject truncate">{row.subject || "无主题"}</span>
+                  <span className="message-subject truncate">{row.subject || t("common.noSubject")}</span>
                   <span className="message-preview">
                     {correspondence && <span className="correspondence-location truncate" title={[account?.email, locationLabel].filter(Boolean).join(" · ")}>
                       {account && <span className="account-dot" style={{ background: account.color }} aria-hidden="true" />}
@@ -569,13 +574,13 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
                     {!correspondence && account && <span className="account-badge" title={account.email}><span className="account-dot" style={{ background: account.color }} /><span className="truncate">{account.display_name}</span></span>}
                   </span></span>
                 </button>
-                <button type="button" className={"star-button" + (row.is_starred ? " starred" : "")} aria-label={row.is_starred ? "取消星标" : "添加星标"} aria-pressed={row.is_starred} onClick={() => void changeMail([row.id], { type: "star", value: !row.is_starred })}><Star size={14} fill={row.is_starred ? "currentColor" : "none"} /></button>
+                <button type="button" className={"star-button" + (row.is_starred ? " starred" : "")} aria-label={row.is_starred ? t("mail.unstar") : t("mail.star")} aria-pressed={row.is_starred} onClick={() => void changeMail([row.id], { type: "star", value: !row.is_starred })}><Star size={14} fill={row.is_starred ? "currentColor" : "none"} /></button>
               </article>
             </MailRowContext>
           </div>;
         })}
       </div>
-      {loading && page.rows.length > 0 && <p className="p-3 text-center text-xs text-muted-foreground">正在加载…</p>}
+      {loading && page.rows.length > 0 && <p className="p-3 text-center text-xs text-muted-foreground">{t("common.loading")}</p>}
     </div>
   </section>
   {divider}

@@ -1,3 +1,4 @@
+use crate::config::UiLanguage;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +27,8 @@ pub enum CoreEvent {
         account_id: String,
         phase: String,
         message: Option<String>,
+        #[serde(default)]
+        language: UiLanguage,
     },
     AttachmentProgress {
         attachment_id: String,

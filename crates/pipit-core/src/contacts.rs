@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{database::Database, mailbox::normalize_address, CoreError, Result};
 use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -122,8 +123,15 @@ pub fn save_message_sender(
     let name = validate_name(display_name)?;
     database.with_connection(|db| {
         let transaction = db.transaction()?;
-        let sender = message_sender_in(&transaction, message_id)?
-            .ok_or_else(|| CoreError::InvalidInput("当前邮件没有可添加的外部发件人".into()))?;
+        let sender = message_sender_in(&transaction, message_id)?.ok_or_else(|| {
+            CoreError::InvalidInput(
+                i18n::pick(
+                    "当前邮件没有可添加的外部发件人",
+                    "This message has no external sender to add",
+                )
+                .into(),
+            )
+        })?;
         let key = normalize_address(&sender.email)?;
         let contact = save_in(&transaction, &sender.email, &key, &name)?;
         transaction.commit()?;
@@ -154,7 +162,9 @@ fn message_sender_in(db: &Connection, id: &str) -> Result<Option<MessageContact>
 pub(super) fn search_term(query: &str) -> Result<String> {
     let term = query.trim().to_lowercase();
     if term.len() > 1000 {
-        return Err(CoreError::InvalidInput("联系人搜索内容过长".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick("联系人搜索内容过长", "The contact search query is too long").into(),
+        ));
     }
     Ok(term)
 }
@@ -208,7 +218,9 @@ pub fn find(database: &Database, email: &str) -> Result<Option<Contact>> {
 }
 
 pub fn get(database: &Database, id: &str) -> Result<Contact> {
-    find(database, id)?.ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))
+    find(database, id)?.ok_or_else(|| {
+        CoreError::NotFound(i18n::pick("联系人已不存在", "Contact no longer exists").into())
+    })
 }
 
 pub fn save(database: &Database, email: &str, display_name: &str) -> Result<Contact> {
@@ -244,9 +256,9 @@ pub fn rename(database: &Database, id: &str, display_name: &str) -> Result<Conta
             params![key, name, name.to_lowercase()],
         )? == 0
         {
-            return Err(CoreError::NotFound("联系人已不存在".into()));
+            return Err(CoreError::NotFound(i18n::pick("联系人已不存在", "Contact no longer exists").into()));
         }
-        let contact = find_saved(&transaction, &key)?.ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))?;
+        let contact = find_saved(&transaction, &key)?.ok_or_else(|| CoreError::NotFound(i18n::pick("联系人已不存在", "Contact no longer exists").into()))?;
         transaction.commit()?;
         Ok(contact)
     })
@@ -256,7 +268,9 @@ pub fn cancel_save(database: &Database, id: &str) -> Result<()> {
     let key = normalize_address(id)?;
     database.with_connection(|db| {
         if db.execute("DELETE FROM contacts WHERE email_key=?1", [&key])? == 0 {
-            return Err(CoreError::NotFound("已保存的联系人已不存在".into()));
+            return Err(CoreError::NotFound(
+                i18n::pick("已保存的联系人已不存在", "Saved contact no longer exists").into(),
+            ));
         }
         Ok(())
     })
@@ -277,15 +291,26 @@ pub fn hide(database: &Database, id: &str) -> Result<()> {
 }
 
 fn require_recognized(db: &Connection, key: &str) -> Result<Contact> {
-    find_recognized(db, key)?
-        .ok_or_else(|| CoreError::NotFound("从邮件识别的联系人已不存在".into()))
+    find_recognized(db, key)?.ok_or_else(|| {
+        CoreError::NotFound(
+            i18n::pick(
+                "从邮件识别的联系人已不存在",
+                "This contact recognized from mail no longer exists",
+            )
+            .into(),
+        )
+    })
 }
 
 fn validate_name(value: &str) -> Result<String> {
     let name = value.trim();
     if name.chars().count() > 200 || name.chars().any(char::is_control) {
         return Err(CoreError::InvalidInput(
-            "联系人名称最多 200 字，且不能包含控制字符".into(),
+            i18n::pick(
+                "联系人名称最多 200 字，且不能包含控制字符",
+                "Use up to 200 characters and no control characters in the contact name",
+            )
+            .into(),
         ));
     }
     Ok(name.to_owned())
@@ -337,5 +362,7 @@ fn save_in(db: &Connection, email: &str, key: &str, name: &str) -> Result<Contac
         ON CONFLICT(email_key) DO NOTHING",
         params![key, email, name, name.to_lowercase()],
     )?;
-    find_saved(db, key)?.ok_or_else(|| CoreError::Internal("联系人保存失败".into()))
+    find_saved(db, key)?.ok_or_else(|| {
+        CoreError::Internal(i18n::pick("联系人保存失败", "Could not save the contact").into())
+    })
 }

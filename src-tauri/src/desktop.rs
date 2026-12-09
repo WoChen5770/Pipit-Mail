@@ -10,7 +10,7 @@ use crate::AppState;
 use pipit_core::{
     error::IpcError,
     events::{CoreEvent, MailNotice, EVENT_NAME},
-    mailbox, CoreError,
+    i18n, mailbox, CoreError,
 };
 use std::{
     sync::{
@@ -85,7 +85,13 @@ impl QuitPreparation {
 }
 
 fn quit_state_error() -> CoreError {
-    CoreError::Internal("暂时无法确认草稿保存状态，请重试退出".into())
+    CoreError::Internal(
+        i18n::pick(
+            "暂时无法确认草稿保存状态，请重试退出",
+            "Could not verify that your draft was saved. Try quitting again.",
+        )
+        .into(),
+    )
 }
 
 #[tauri::command]
@@ -124,23 +130,45 @@ async fn prepare_quit(app: &AppHandle, preparation: &QuitPreparation) -> QuitRep
         preparation.begin().map_err(|error| error.to_string())?;
     let outcome = match window.emit(PREPARE_QUIT, Request { request_id }) {
         Ok(()) => tokio::select! {
-            result = &mut reply => result.unwrap_or_else(|_| Err("写信窗口未确认关闭，请重试退出。".into())),
+            result = &mut reply => result.unwrap_or_else(|_| Err(i18n::pick("写信窗口未确认关闭，请重试退出。", "The composer did not confirm that it closed. Try quitting again.").into())),
             _ = started => match tokio::time::timeout(Duration::from_secs(12), &mut reply).await {
                 Ok(Ok(result)) => result,
-                _ => Err("写信窗口未确认本机保存或撤销。请检查草稿后重试退出。".into()),
+                _ => Err(i18n::pick("写信窗口未确认本机保存或撤销。请检查草稿后重试退出。", "The composer did not confirm saving or discarding the draft. Check the draft and try quitting again.").into()),
             },
         },
-        Err(_) => Err("无法请求写信窗口保存草稿，请重试退出。".into()),
+        Err(_) => Err(i18n::pick(
+            "无法请求写信窗口保存草稿，请重试退出。",
+            "Could not ask the composer to save the draft. Try quitting again.",
+        )
+        .into()),
     };
     let _ = preparation.take(request_id);
     outcome
 }
 
 struct TrayStatus {
+    open: MenuItem<tauri::Wry>,
     status: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
     base: Image<'static>,
     unread: Image<'static>,
     count: AtomicU64,
+}
+
+fn tray_status_text(count: u64) -> String {
+    if count == 0 {
+        i18n::pick("收件箱无未读邮件", "No unread mail in Inbox").into()
+    } else {
+        i18n::format!("收件箱 {count} 封未读", "{count} unread in Inbox")
+    }
+}
+
+fn tray_open_text() -> &'static str {
+    i18n::pick("打开 Pipit Mail", "Open Pipit Mail")
+}
+
+fn tray_quit_text() -> &'static str {
+    i18n::pick("退出 Pipit Mail", "Quit Pipit Mail")
 }
 
 #[cfg(all(target_os = "windows", not(debug_assertions)))]
@@ -165,14 +193,20 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
     let base = tauri::include_image!("icons/64x64.png");
     let unread = unread_icon(&base);
-    let open = MenuItem::with_id(app, "tray-open", "打开 Pipit Mail", true, None::<&str>)?;
-    let status = MenuItem::with_id(app, "tray-unread", "收件箱无未读邮件", false, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "tray-quit", "退出 Pipit Mail", true, None::<&str>)?;
+    let count = mailbox::folders(&app.state::<AppState>().database)?.inbox_unread;
+    let text = tray_status_text(count);
+    let open = MenuItem::with_id(app, "tray-open", tray_open_text(), true, None::<&str>)?;
+    let status = MenuItem::with_id(app, "tray-unread", &text, false, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray-quit", tray_quit_text(), true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&open, &status, &separator, &quit])?;
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(base.clone())
-        .tooltip("Pipit Mail")
+        .icon(if count == 0 {
+            base.clone()
+        } else {
+            unread.clone()
+        })
+        .tooltip(format!("Pipit Mail · {text}"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -194,13 +228,13 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
     app.manage(TrayStatus {
+        open,
         status,
+        quit,
         base,
         unread,
-        count: AtomicU64::new(u64::MAX),
+        count: AtomicU64::new(count),
     });
-    let count = mailbox::folders(&app.state::<AppState>().database)?.inbox_unread;
-    update_tray(app, count);
 
     #[cfg(target_os = "macos")]
     if macos_notifications::install(app) {
@@ -212,7 +246,8 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         if action.action_id() != "tap" && action.action_id() != "open" {
             return;
         }
-        if let Some(todo_id) = action.notification()
+        if let Some(todo_id) = action
+            .notification()
             .and_then(|notification| notification.extra().get("todo_id"))
             .and_then(|value| value.as_str())
         {
@@ -286,27 +321,41 @@ fn unread_icon(base: &Image<'_>) -> Image<'static> {
 }
 
 pub fn update_tray(app: &AppHandle, count: u64) {
-    let Some(state) = app.try_state::<TrayStatus>() else {
-        return;
-    };
-    if state.count.swap(count, Ordering::AcqRel) == count {
-        return;
-    }
-    let Some(tray) = app.tray_by_id(TRAY_ID) else {
-        return;
-    };
-    let text = if count == 0 {
-        "收件箱无未读邮件".into()
-    } else {
-        format!("收件箱 {count} 封未读")
-    };
-    let _ = state.status.set_text(&text);
-    let _ = tray.set_tooltip(Some(format!("Pipit Mail · {text}")));
-    let _ = tray.set_icon(Some(if count == 0 {
-        state.base.clone()
-    } else {
-        state.unread.clone()
-    }));
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let (Some(state), Some(tray)) =
+            (handle.try_state::<TrayStatus>(), handle.tray_by_id(TRAY_ID))
+        else {
+            return;
+        };
+        if state.count.swap(count, Ordering::Relaxed) == count {
+            return;
+        }
+        let text = tray_status_text(count);
+        let _ = state.status.set_text(&text);
+        let _ = tray.set_tooltip(Some(format!("Pipit Mail · {text}")));
+        let _ = tray.set_icon(Some(if count == 0 {
+            state.base.clone()
+        } else {
+            state.unread.clone()
+        }));
+    });
+}
+
+pub fn refresh_tray_language(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let (Some(state), Some(tray)) =
+            (handle.try_state::<TrayStatus>(), handle.tray_by_id(TRAY_ID))
+        else {
+            return;
+        };
+        let _ = state.open.set_text(tray_open_text());
+        let _ = state.quit.set_text(tray_quit_text());
+        let text = tray_status_text(state.count.load(Ordering::Relaxed));
+        let _ = state.status.set_text(&text);
+        let _ = tray.set_tooltip(Some(format!("Pipit Mail · {text}")));
+    });
 }
 
 pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> {
@@ -343,11 +392,15 @@ pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> 
                     first.sender.chars().take(120).collect()
                 }
             } else {
-                format!("Pipit Mail · {} 封新邮件", batch.len())
+                i18n::format!(
+                    "Pipit Mail · {} 封新邮件",
+                    "Pipit Mail · {} new messages",
+                    batch.len()
+                )
             };
             let title: String = title.chars().filter(|c| !c.is_control()).collect();
             let body = if first.subject.trim().is_empty() {
-                "无主题".into()
+                i18n::pick("无主题", "No subject").into()
             } else {
                 first
                     .subject
@@ -375,7 +428,7 @@ async fn show_notification(
             |id| format!("{}{id}", macos_notifications::MAIL_PREFIX),
         );
         if let Err(error) = macos_notifications::send(app, identifier, title, body).await {
-            eprintln!("macOS 通知提交失败 {error}");
+            eprintln!("Failed to submit a macOS notification: {error}");
         }
         return;
     }
@@ -394,8 +447,12 @@ pub async fn test_desktop_notification(app: AppHandle) -> Result<bool, IpcError>
         macos_notifications::send(
             &app,
             macos_notifications::TEST_ID.into(),
-            "Pipit Mail 测试通知".into(),
-            "新邮件通知测试。".into(),
+            i18n::pick("Pipit Mail 测试通知", "Pipit Mail · Test Notification").into(),
+            i18n::pick(
+                "新邮件通知测试。",
+                "This is a test of new mail notifications.",
+            )
+            .into(),
         )
         .await
         .map_err(|error| CoreError::InvalidInput(error).into())
@@ -403,7 +460,14 @@ pub async fn test_desktop_notification(app: AppHandle) -> Result<bool, IpcError>
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
-        Err(CoreError::InvalidInput("请在 macOS 版 Pipit Mail 中测试通知。".into()).into())
+        Err(CoreError::InvalidInput(
+            i18n::pick(
+                "请在 macOS 版 Pipit Mail 中测试通知。",
+                "Test notifications in Pipit Mail for macOS.",
+            )
+            .into(),
+        )
+        .into())
     }
 }
 
@@ -440,8 +504,16 @@ pub fn window_event(window: &Window, event: &WindowEvent) {
             tauri::async_runtime::spawn(async move {
                 show_notification(
                     &app,
-                    "Pipit Mail 仍在后台运行".into(),
-                    "从系统托盘重新打开，或选择退出停止同步。".into(),
+                    i18n::pick(
+                        "Pipit Mail 仍在后台运行",
+                        "Pipit Mail is running in the background",
+                    )
+                    .into(),
+                    i18n::pick(
+                        "从系统托盘重新打开，或选择退出停止同步。",
+                        "Reopen Pipit Mail from the system tray, or choose Quit to stop syncing.",
+                    )
+                    .into(),
                     None,
                 )
                 .await;

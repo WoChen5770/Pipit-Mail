@@ -1,11 +1,12 @@
 use crate::AppState;
+use pipit_core::i18n;
 use pipit_core::{
     email_ai::{
         AutoDigestScope, AutoDigestSelection, ConnectionTest, CredentialUpdate, EmailAi,
         EmailAiAction, EmailAiResult, EmailAiSettings, EmailSummary, FeatureSelection,
         ProviderDraft, SchedulingSelection, ScopePreview, StoredDigest, SummaryFilter, SummaryItem,
-        SummaryProgress, SummaryRunResult, TranslationProviderDraft, TranslationService,
-        TranslationUpdate,
+        SummaryOverviewSection, SummaryProgress, SummaryRunResult, TranslationProviderDraft,
+        TranslationService, TranslationUpdate,
     },
     error::IpcError,
     events::{CoreEvent, EVENT_NAME},
@@ -37,7 +38,13 @@ async fn update_settings(
     let settings = tauri::async_runtime::spawn_blocking(move || operation(&email_ai))
         .await
         .map_err(|_| {
-            IpcError::from(CoreError::Internal("无法完成 AI 设置操作，请重试".into()))
+            IpcError::from(CoreError::Internal(
+                i18n::pick(
+                    "无法完成 AI 设置操作，请重试",
+                    "Could not update AI settings. Try again.",
+                )
+                .into(),
+            ))
         })??;
     let _ = app.emit(EVENT_NAME, CoreEvent::EmailAiSettingsChanged);
     Ok(settings)
@@ -177,9 +184,15 @@ pub async fn run_email_summary(
             &configuration_version,
             regenerate,
             |update| {
-                on_progress
-                    .send(update)
-                    .map_err(|_| CoreError::Internal("无法显示摘要进度，请重试".into()))
+                on_progress.send(update).map_err(|_| {
+                    CoreError::Internal(
+                        i18n::pick(
+                            "无法显示摘要进度，请重试",
+                            "Could not display summary progress. Try again.",
+                        )
+                        .into(),
+                    )
+                })
             },
         )
         .await?)
@@ -210,7 +223,7 @@ pub async fn generate_email_summary_overview(
     run_id: String,
     configuration_version: String,
     on_started: Channel<()>,
-) -> Result<Option<String>, IpcError> {
+) -> Result<Option<Vec<SummaryOverviewSection>>, IpcError> {
     Ok(state
         .email_ai()?
         .generate_summary_overview(
@@ -219,9 +232,15 @@ pub async fn generate_email_summary_overview(
             &run_id,
             &configuration_version,
             || {
-                on_started
-                    .send(())
-                    .map_err(|_| CoreError::Internal("无法显示总览进度，请重试".into()))
+                on_started.send(()).map_err(|_| {
+                    CoreError::Internal(
+                        i18n::pick(
+                            "无法显示邮报生成进度，请重试",
+                            "Could not display mail digest progress. Try again.",
+                        )
+                        .into(),
+                    )
+                })
             },
         )
         .await?)
@@ -302,9 +321,15 @@ pub async fn run_email_ai(
                 action,
                 &configuration_version,
                 |update| {
-                    channel
-                        .send(update)
-                        .map_err(|_| CoreError::Network("无法显示分段译文，请重试".into()))
+                    channel.send(update).map_err(|_| {
+                        CoreError::Network(
+                            i18n::pick(
+                                "无法显示分段译文，请重试",
+                                "Could not display the partial translation. Try again.",
+                            )
+                            .into(),
+                        )
+                    })
                 },
             )
             .await?);

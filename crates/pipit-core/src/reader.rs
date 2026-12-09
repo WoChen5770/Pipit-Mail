@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     mailbox::{headers, MessageHeaders},
     sync::MailSync,
@@ -100,7 +101,13 @@ struct ReaderContent {
 impl ReaderContent {
     fn parse(raw: &[u8]) -> Result<Self> {
         let parsed = MessageParser::default().parse(raw).ok_or_else(|| {
-            CoreError::Storage("无法读取这封邮件的 MIME 正文，仍可导出原文".into())
+            CoreError::Storage(
+                i18n::pick(
+                    "无法读取这封邮件的 MIME 正文，仍可导出原文",
+                    "Could not read the message’s MIME body. You can still export the original.",
+                )
+                .into(),
+            )
         })?;
         let text = extract_body_text(&parsed);
         let markup = extract_body_html(&parsed);
@@ -231,7 +238,11 @@ impl MailSync {
         let address = headers.summary.sender_address.trim().to_lowercase();
         if address.is_empty() {
             return Err(CoreError::InvalidInput(
-                "此邮件没有可识别的发件人地址".into(),
+                i18n::pick(
+                    "此邮件没有可识别的发件人地址",
+                    "This message has no recognizable sender address",
+                )
+                .into(),
             ));
         }
         self.database.with_connection(|db| {
@@ -253,15 +264,28 @@ impl MailSync {
             return Ok(image);
         }
         let raw = self.blobs.read_eml(&path)?;
-        let parsed = MessageParser::default()
-            .parse(&raw)
-            .ok_or_else(|| CoreError::NotFound("无法读取内嵌图片".into()))?;
+        let parsed = MessageParser::default().parse(&raw).ok_or_else(|| {
+            CoreError::NotFound(
+                i18n::pick("无法读取内嵌图片", "Could not read the inline image").into(),
+            )
+        })?;
         let part = parsed
             .part(index)
             .filter(|part| part.content_id().is_some())
-            .ok_or_else(|| CoreError::NotFound("内嵌图片已不存在".into()))?;
-        let mime = safe_image_type(part)
-            .ok_or_else(|| CoreError::InvalidInput("不支持此内嵌图片类型".into()))?;
+            .ok_or_else(|| {
+                CoreError::NotFound(
+                    i18n::pick("内嵌图片已不存在", "Inline image no longer exists").into(),
+                )
+            })?;
+        let mime = safe_image_type(part).ok_or_else(|| {
+            CoreError::InvalidInput(
+                i18n::pick(
+                    "不支持此内嵌图片类型",
+                    "This inline image type is unsupported",
+                )
+                .into(),
+            )
+        })?;
         Ok((mime, part.contents().to_vec()))
     }
 
@@ -273,7 +297,15 @@ impl MailSync {
                 |row| row.get(0),
             )
             .optional()?
-            .ok_or_else(|| CoreError::NotFound("本地暂无该邮件原文".into()))
+            .ok_or_else(|| {
+                CoreError::NotFound(
+                    i18n::pick(
+                        "本地暂无该邮件原文",
+                        "The original message is not available locally",
+                    )
+                    .into(),
+                )
+            })
         })
     }
 }

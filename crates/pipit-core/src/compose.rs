@@ -1,3 +1,4 @@
+use crate::i18n;
 mod delivery;
 pub mod drafts_view;
 mod edit_sessions;
@@ -130,9 +131,15 @@ pub struct Outgoing {
 
 impl MailSync {
     pub(crate) fn lock_compose_assets(&self) -> Result<MutexGuard<'_, ()>> {
-        self.compose_assets_gate
-            .lock()
-            .map_err(|_| CoreError::Internal("草稿附件暂时不可用".into()))
+        self.compose_assets_gate.lock().map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "草稿附件暂时不可用",
+                    "Draft attachments are temporarily unavailable",
+                )
+                .into(),
+            )
+        })
     }
 
     pub fn drafts(&self, account_id: Option<&str>) -> Result<Vec<Draft>> {
@@ -232,7 +239,9 @@ impl MailSync {
             .map(|asset| asset.size)
             .sum::<u64>();
         if selected_ids.len() + files.len() > 100 {
-            return Err(CoreError::InvalidInput("附件数量上限为 100 个".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("附件数量上限为 100 个", "You can add up to 100 attachments").into(),
+            ));
         }
         for file in files {
             total += file.bytes.len() as u64;
@@ -251,7 +260,11 @@ impl MailSync {
                 )
             {
                 return Err(CoreError::InvalidInput(
-                    "请选择 PNG、JPEG、GIF、WebP、BMP 或 AVIF 图片".into(),
+                    i18n::pick(
+                        "请选择 PNG、JPEG、GIF、WebP、BMP 或 AVIF 图片",
+                        "Choose a PNG, JPEG, GIF, WebP, BMP or AVIF image",
+                    )
+                    .into(),
                 ));
             }
         }
@@ -325,7 +338,7 @@ impl MailSync {
         let _assets = self.lock_compose_assets()?;
         let asset = self.database.with_connection(|db| {
             db.query_row("SELECT id,filename,mime_type,size,inline,sha256 FROM compose_assets WHERE id=?1 AND inline=1", [id], asset_row)
-                .optional()?.ok_or_else(|| CoreError::NotFound("内嵌图片已不存在".into()))
+                .optional()?.ok_or_else(|| CoreError::NotFound(i18n::pick("内嵌图片已不存在", "Inline image no longer exists").into()))
         })?;
         let bytes = self.asset_bytes(&asset)?;
         Ok((asset.mime_type, bytes))
@@ -352,7 +365,15 @@ impl MailSync {
                     |row| row.get::<_, String>(0),
                 )
                 .optional()?;
-            account.ok_or_else(|| CoreError::InvalidInput("邮件正在发送或已不存在".into()))
+            account.ok_or_else(|| {
+                CoreError::InvalidInput(
+                    i18n::pick(
+                        "邮件正在发送或已不存在",
+                        "The message is being sent or no longer exists",
+                    )
+                    .into(),
+                )
+            })
         })?;
         self.changed(&account);
         Ok(())
@@ -371,7 +392,13 @@ impl MailSync {
                 )
                 .optional()?
                 .ok_or_else(|| {
-                    CoreError::InvalidInput("邮件正在发送、已提交给 SMTP，或已不存在".into())
+                    CoreError::InvalidInput(
+                        i18n::pick(
+                            "邮件正在发送、已提交给 SMTP，或已不存在",
+                            "The message is being sent, was submitted to SMTP or no longer exists",
+                        )
+                        .into(),
+                    )
                 })?;
             persist_draft(&transaction, &draft, false)?;
             edit_sessions::begin_session_in(&transaction, &draft, "outbox")?;
@@ -460,7 +487,12 @@ impl MailSync {
                         Some(parse_address(&account.settings.email)?),
                         vec![parse_address(&account.settings.email)?],
                     )
-                    .map_err(|_| CoreError::InvalidInput("发件账户地址无效".into()))?,
+                    .map_err(|_| {
+                        CoreError::InvalidInput(
+                            i18n::pick("发件账户地址无效", "Invalid sending account address")
+                                .into(),
+                        )
+                    })?,
                 );
             }
         }
@@ -472,10 +504,11 @@ impl MailSync {
         };
         let mut size = 0;
         for id in &draft.asset_ids {
-            let asset = assets
-                .iter()
-                .find(|asset| &asset.id == id)
-                .ok_or_else(|| CoreError::NotFound("草稿附件已不存在".into()))?;
+            let asset = assets.iter().find(|asset| &asset.id == id).ok_or_else(|| {
+                CoreError::NotFound(
+                    i18n::pick("草稿附件已不存在", "Draft attachment no longer exists").into(),
+                )
+            })?;
             size += asset.size;
             if size > MAX_COMPOSE_ATTACHMENT_BYTES {
                 return Err(attachment_size_error());
@@ -515,14 +548,26 @@ impl MailSync {
             }
             mixed
         };
-        builder
-            .multipart(content)
-            .map_err(|_| CoreError::InvalidInput("无法生成邮件，请检查收件人地址及邮件内容".into()))
+        builder.multipart(content).map_err(|_| {
+            CoreError::InvalidInput(
+                i18n::pick(
+                    "无法生成邮件，请检查收件人地址及邮件内容",
+                    "Could not create the message. Check the recipients and message content.",
+                )
+                .into(),
+            )
+        })
     }
 }
 
 fn attachment_size_error() -> CoreError {
-    CoreError::InvalidInput("附件合计大小上限为 25 MB".into())
+    CoreError::InvalidInput(
+        i18n::pick(
+            "附件合计大小上限为 25 MB",
+            "Attachments can total up to 25 MiB",
+        )
+        .into(),
+    )
 }
 
 fn validate_draft(draft: &Draft) -> Result<()> {
@@ -537,18 +582,32 @@ fn validate_draft(draft: &Draft) -> Result<()> {
             > 128_000
     {
         return Err(CoreError::InvalidInput(
-            "邮件正文、主题或收件人数量超出支持范围".into(),
+            i18n::pick(
+                "邮件正文、主题或收件人数量超出支持范围",
+                "The message body, subject or recipient count exceeds the supported size",
+            )
+            .into(),
         ));
     }
     if draft.send_separately && (!draft.cc.is_empty() || !draft.bcc.is_empty()) {
         return Err(CoreError::InvalidInput(
-            "清空抄送和密送后才能分别发送".into(),
+            i18n::pick(
+                "清空抄送和密送后才能分别发送",
+                "Clear the Cc and Bcc fields to send separately",
+            )
+            .into(),
         ));
     }
     if let Some(sender) = &draft.sender {
         parse_address(&sender.email)?;
         if sender.display_name.chars().any(char::is_control) {
-            return Err(CoreError::InvalidInput("发件人名称含有无效字符".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick(
+                    "发件人名称含有无效字符",
+                    "The sender name contains invalid characters",
+                )
+                .into(),
+            ));
         }
     }
     Ok(())
@@ -556,21 +615,31 @@ fn validate_draft(draft: &Draft) -> Result<()> {
 
 fn validate_sender(db: &Connection, account: &Account, draft: &Draft) -> Result<()> {
     if draft.account_id != account.id {
-        return Err(CoreError::InvalidInput("发件地址不属于此邮箱账户".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "发件地址不属于此邮箱账户",
+                "The sender address does not belong to this account",
+            )
+            .into(),
+        ));
     }
     let Some(sender) = &draft.sender else {
         return Ok(());
     };
     if let Some(alias_id) = &sender.alias_id {
         if !crate::aliases::can_send(db, &account.id, alias_id, &sender.email)? {
-            return Err(CoreError::InvalidInput(format!(
-                "发件别名 {} 已不可用。请编辑邮件并选择其他发件地址，或在邮箱账户设置中恢复此别名的发信权限。",
+            return Err(CoreError::InvalidInput(i18n::format!(
+                "发件别名 {} 已不可用。请编辑邮件并选择其他发件地址，或在邮箱账户设置中恢复此别名的发信权限。", "The sending alias {} is unavailable. Edit the message and choose another address, or restore sending permission for this alias in account settings.",
                 sender.email
             )));
         }
     } else if sender.email != account.settings.email {
         return Err(CoreError::InvalidInput(
-            "发件地址已不可用，请重新选择发件地址".into(),
+            i18n::pick(
+                "发件地址已不可用，请重新选择发件地址",
+                "The sender address is unavailable. Choose another address.",
+            )
+            .into(),
         ));
     }
     Ok(())
@@ -579,12 +648,18 @@ fn validate_sender(db: &Connection, account: &Account, draft: &Draft) -> Result<
 fn validate_id(id: &str) -> Result<()> {
     Uuid::parse_str(id)
         .map(|_| ())
-        .map_err(|_| CoreError::InvalidInput("草稿 ID 无效".into()))
+        .map_err(|_| CoreError::InvalidInput(i18n::pick("草稿 ID 无效", "Invalid draft ID").into()))
 }
 
 fn mailbox(value: &MailAddress) -> Result<Mailbox> {
     if value.name.chars().any(char::is_control) {
-        return Err(CoreError::InvalidInput("收件人名称含有无效字符".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "收件人名称含有无效字符",
+                "The recipient name contains invalid characters",
+            )
+            .into(),
+        ));
     }
     Ok(Mailbox::new(
         (!value.name.is_empty()).then(|| value.name.clone()),
@@ -615,7 +690,9 @@ fn ensure_draft_not_queued(db: &Connection, id: &str) -> Result<()> {
         [id],
         |row| row.get::<_, bool>(0),
     )? {
-        return Err(CoreError::InvalidInput("邮件已进入发件箱".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick("邮件已进入发件箱", "This message is already in the Outbox").into(),
+        ));
     }
     Ok(())
 }
@@ -678,7 +755,9 @@ fn persist_draft(db: &Connection, draft: &Draft, immediate: bool) -> Result<bool
         |row| row.get(0),
     )?;
     if missing_asset {
-        return Err(CoreError::NotFound("草稿附件已不存在".into()));
+        return Err(CoreError::NotFound(
+            i18n::pick("草稿附件已不存在", "Draft attachment no longer exists").into(),
+        ));
     }
     db.execute(
         "DELETE FROM compose_assets WHERE compose_id=?1
@@ -777,7 +856,9 @@ fn retire_remote_draft(db: &Connection, id: &str) -> Result<()> {
 }
 
 fn encode(value: &(impl Serialize + ?Sized)) -> Result<String> {
-    serde_json::to_string(value).map_err(|_| CoreError::Internal("无法保存草稿".into()))
+    serde_json::to_string(value).map_err(|_| {
+        CoreError::Internal(i18n::pick("无法保存草稿", "Could not save the draft").into())
+    })
 }
 
 fn decode_json<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
@@ -871,8 +952,14 @@ pub fn recover_outbox(database: &Database) -> Result<()> {
 
 pub(crate) fn recover_outbox_for(database: &Database, account_id: Option<&str>) -> Result<()> {
     database.with_connection(|db| {
-        db.execute("UPDATE outbox SET state='uncertain',last_error='应用在发送中断开，请确认是否已投递后再试'
-            WHERE state='sending' AND smtp_accepted=0 AND (?1 IS NULL OR account_id=?1)", [account_id])?;
+        db.execute(
+            "UPDATE outbox SET state='uncertain',last_error=?2
+            WHERE state='sending' AND smtp_accepted=0 AND (?1 IS NULL OR account_id=?1)",
+            params![account_id, i18n::pick(
+                "应用在发送中断开，请确认是否已投递后再试",
+                "The app closed while sending. Check whether the message was delivered before trying again.",
+            )],
+        )?;
         db.execute("UPDATE outbox SET state='queued' WHERE (state='preparing' OR (state='sending' AND smtp_accepted=1)) AND (?1 IS NULL OR account_id=?1)", [account_id])?;
         db.execute(
             "UPDATE outbox SET state='queued',next_attempt_at=0,last_error=NULL

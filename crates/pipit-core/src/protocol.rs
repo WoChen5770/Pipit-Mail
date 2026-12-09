@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     provider::{AuthType, Endpoint, ProviderDialect, TlsMode},
     secrets::Secret,
@@ -96,7 +97,15 @@ impl ImapConnection {
             Self::connect_inner(endpoint, provider, username, kind, secret),
         )
         .await
-        .map_err(|_| CoreError::Network("IMAP 连接超时，请检查地址和网络".into()))?
+        .map_err(|_| {
+            CoreError::Network(
+                i18n::pick(
+                    "IMAP 连接超时，请检查地址和网络",
+                    "The IMAP connection timed out. Check the address and network.",
+                )
+                .into(),
+            )
+        })?
     }
 
     async fn connect_inner(
@@ -109,7 +118,13 @@ impl ImapConnection {
         let mut stream = TcpStream::connect((endpoint.host.as_str(), endpoint.port))
             .await
             .map_err(|_| {
-                CoreError::Network("无法连接 IMAP，请检查服务器地址、端口和网络".into())
+                CoreError::Network(
+                    i18n::pick(
+                        "无法连接 IMAP，请检查服务器地址、端口和网络",
+                        "Could not connect to IMAP. Check the server address, port and network.",
+                    )
+                    .into(),
+                )
             })?;
         if endpoint.tls == TlsMode::Starttls {
             let mut plain = Client::new(stream);
@@ -118,16 +133,27 @@ impl ImapConnection {
                 .run_command_and_check_ok("STARTTLS", None)
                 .await
                 .map_err(|_| {
-                    CoreError::Network("IMAP 服务器未能启动 STARTTLS，请检查端口和加密方式".into())
+                    CoreError::Network(i18n::pick("IMAP 服务器未能启动 STARTTLS，请检查端口和加密方式", "The IMAP server could not start STARTTLS. Check the port and encryption settings.").into())
                 })?;
             stream = plain.into_inner();
         }
-        let connector =
-            mail_tls_connector().map_err(|_| CoreError::Internal("无法初始化 IMAP TLS".into()))?;
+        let connector = mail_tls_connector().map_err(|_| {
+            CoreError::Internal(
+                i18n::pick("无法初始化 IMAP TLS", "Could not initialize IMAP TLS").into(),
+            )
+        })?;
         let stream = connector
             .connect(&endpoint.host, stream)
             .await
-            .map_err(|_| CoreError::Network("IMAP TLS 握手失败，请检查证书和加密方式".into()))?;
+            .map_err(|_| {
+                CoreError::Network(
+                    i18n::pick(
+                        "IMAP TLS 握手失败，请检查证书和加密方式",
+                        "IMAP TLS handshake failed. Check the certificate and encryption settings.",
+                    )
+                    .into(),
+                )
+            })?;
         let mut client = Client::new(stream);
         if endpoint.tls == TlsMode::Tls {
             read_greeting(&mut client).await?;
@@ -167,11 +193,11 @@ impl ImapConnection {
                 if kind == AuthType::Oauth2 && provider == ProviderDialect::Outlook =>
             {
                 CoreError::Authentication(
-                    "Microsoft IMAP 拒绝了登录，请确认浏览器授权使用了对应的 Microsoft 账户，并检查邮箱的 IMAP 设置".into(),
+                    i18n::pick("Microsoft IMAP 拒绝了登录，请确认浏览器授权使用了对应的 Microsoft 账户，并检查邮箱的 IMAP 设置", "Microsoft IMAP rejected the sign-in. Check that you authorized the correct Microsoft account and that IMAP is enabled.").into(),
                 )
             }
             ImapError::No(_) | ImapError::Bad(_) => CoreError::Authentication(
-                "IMAP 登录被拒绝，请检查账户凭据并确保服务商已启用 IMAP".into(),
+                i18n::pick("IMAP 登录被拒绝，请检查账户凭据并确保服务商已启用 IMAP", "IMAP rejected the sign-in. Check the account credentials and confirm that the provider has enabled IMAP.").into(),
             ),
             _ => imap_error(error),
         })?;
@@ -363,7 +389,13 @@ where
             ..
         })
     ) {
-        return Err(CoreError::Network("IMAP 服务器未返回可用的欢迎响应".into()));
+        return Err(CoreError::Network(
+            i18n::pick(
+                "IMAP 服务器未返回可用的欢迎响应",
+                "The IMAP server did not send a valid greeting",
+            )
+            .into(),
+        ));
     }
     Ok(())
 }
@@ -395,23 +427,56 @@ impl AsRef<[u8]> for SaslResponse {
 
 pub fn imap_error(error: ImapError) -> CoreError {
     match error {
-        ImapError::Validate(_) => CoreError::InvalidInput("IMAP 请求含有无效字符".into()),
-        ImapError::No(_) | ImapError::Bad(_) => CoreError::Network("IMAP 服务器拒绝了请求".into()),
-        ImapError::Parse(ParseError::ExpectedResponseNotFound(_)) => {
-            CoreError::Network("IMAP 服务器未返回预期的响应".into())
-        }
-        ImapError::Parse(_) => CoreError::Network("IMAP 服务器返回了无法解析的响应".into()),
+        ImapError::Validate(_) => CoreError::InvalidInput(
+            i18n::pick(
+                "IMAP 请求含有无效字符",
+                "The IMAP request contains invalid characters",
+            )
+            .into(),
+        ),
+        ImapError::No(_) | ImapError::Bad(_) => CoreError::Network(
+            i18n::pick(
+                "IMAP 服务器拒绝了请求",
+                "The IMAP server rejected the request",
+            )
+            .into(),
+        ),
+        ImapError::Parse(ParseError::ExpectedResponseNotFound(_)) => CoreError::Network(
+            i18n::pick(
+                "IMAP 服务器未返回预期的响应",
+                "The IMAP server did not return the expected response",
+            )
+            .into(),
+        ),
+        ImapError::Parse(_) => CoreError::Network(
+            i18n::pick(
+                "IMAP 服务器返回了无法解析的响应",
+                "The IMAP server returned a response that could not be parsed",
+            )
+            .into(),
+        ),
         ImapError::Io(error) if error.kind() == io::ErrorKind::TimedOut => {
-            CoreError::Network("IMAP 请求超时".into())
+            CoreError::Network(i18n::pick("IMAP 请求超时", "The IMAP request timed out").into())
         }
         ImapError::Io(error) => {
             if let Some(kind) = imap_decode_error(&error) {
-                CoreError::Network(format!("IMAP 服务器响应无法解析（{kind}）"))
+                CoreError::Network(i18n::format!(
+                    "IMAP 服务器响应无法解析（{kind}）",
+                    "Could not parse the IMAP response ({kind})"
+                ))
             } else {
-                CoreError::Network("IMAP 连接中断".into())
+                CoreError::Network(
+                    i18n::pick("IMAP 连接中断", "The IMAP connection was interrupted").into(),
+                )
             }
         }
-        _ => CoreError::Network("IMAP 连接中断或服务器响应无效".into()),
+        _ => CoreError::Network(
+            i18n::pick(
+                "IMAP 连接中断或服务器响应无效",
+                "The IMAP connection was interrupted or the server response was invalid",
+            )
+            .into(),
+        ),
     }
 }
 
@@ -424,7 +489,7 @@ fn imap_decode_error(error: &io::Error) -> Option<&'static str> {
     let (_, response) = error.split_once(" during parsing of ")?;
     let mut atoms = response.trim_start_matches('"').split_ascii_whitespace();
     if atoms.next() != Some("*") {
-        return Some("命令状态");
+        return Some(i18n::pick("命令状态", "Command status"));
     }
     let first = atoms.next().unwrap_or_default();
     let keyword = if !first.is_empty() && first.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -444,7 +509,7 @@ fn imap_decode_error(error: &io::Error) -> Option<&'static str> {
         "OK" => "OK",
         "LIST" => "LIST",
         "STATUS" => "STATUS",
-        _ => "未识别的响应",
+        _ => i18n::pick("未识别的响应", "Unknown response"),
     })
 }
 
@@ -496,13 +561,13 @@ pub fn smtp_transport(
 pub fn smtp_error(error: lettre::transport::smtp::Error) -> CoreError {
     match error.status().map(u16::from) {
         Some(530 | 534 | 535 | 538) => CoreError::Authentication(
-            "SMTP 登录被拒绝，请检查账户凭据并确保服务商已启用 SMTP AUTH".into(),
+            i18n::pick("SMTP 登录被拒绝，请检查账户凭据并确保服务商已启用 SMTP AUTH", "SMTP rejected the sign-in. Check the account credentials and confirm that the provider has enabled SMTP AUTH.").into(),
         ),
         Some(code @ 500..=599) => {
-            CoreError::InvalidInput(format!("SMTP 服务器拒绝请求（状态码 {code}）"))
+            CoreError::InvalidInput(i18n::format!("SMTP 服务器拒绝请求（状态码 {code}）", "The SMTP server rejected the request (status code {code})"))
         }
         _ => {
-            CoreError::Network("SMTP 连接或请求失败，请检查服务器地址、端口、加密方式及网络".into())
+            CoreError::Network(i18n::pick("SMTP 连接或请求失败，请检查服务器地址、端口、加密方式及网络", "The SMTP connection or request failed. Check the address, port, encryption and network.").into())
         }
     }
 }

@@ -3,6 +3,7 @@ use super::{
     encode, ensure_draft_not_queued, insert_compose_asset, outgoing_message_id, remove_draft,
     rewrite_compose_asset_urls, validate_draft, validate_sender, ComposeAsset, Draft,
 };
+use crate::i18n;
 use crate::{
     accounts::Account,
     blobs::StoredBlob,
@@ -34,12 +35,20 @@ impl MailSync {
     fn queue_send_with_session(&self, draft: &Draft, token: Option<&str>) -> Result<()> {
         validate_draft(draft)?;
         if draft.recipient_input.is_pending() {
-            return Err(CoreError::InvalidInput("请先确认收件人地址".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick(
+                    "请先确认收件人地址",
+                    "Confirm the recipient addresses first",
+                )
+                .into(),
+            ));
         }
         let _assets = self.lock_compose_assets()?;
         let account = self.accounts.get(&draft.account_id)?;
         if !account.settings.enabled {
-            return Err(CoreError::InvalidInput("请先启用发件账户".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("请先启用发件账户", "Enable the sending account first").into(),
+            ));
         }
         let already_submitted = self.database.with_connection(|db| {
             if let Some(token) = token {
@@ -97,7 +106,9 @@ impl MailSync {
         month: &str,
     ) -> Result<()> {
         if draft.to.is_empty() {
-            return Err(CoreError::InvalidInput("请至少填写一位收件人".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("请至少填写一位收件人", "Enter at least one recipient").into(),
+            ));
         }
         let mut seen = HashSet::new();
         let mut recipients = Vec::new();
@@ -113,7 +124,12 @@ impl MailSync {
                 available_assets
                     .iter()
                     .find(|asset| &asset.id == id)
-                    .ok_or_else(|| CoreError::NotFound("草稿附件已不存在".into()))
+                    .ok_or_else(|| {
+                        CoreError::NotFound(
+                            i18n::pick("草稿附件已不存在", "Draft attachment no longer exists")
+                                .into(),
+                        )
+                    })
             })
             .collect::<Result<Vec<_>>>()?;
 

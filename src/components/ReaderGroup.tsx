@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import { useEffect, useId, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, Layers2, Paperclip, Star } from "lucide-react";
@@ -8,8 +9,6 @@ import { Button } from "./ui/button";
 
 const ROW_HEIGHT = 42;
 const HTML_FORMAT_NOTICE = /^\s*please\s+view\s+this\s+mail\s+in\s+html\s+format\.?\s*$/i;
-const formatCount = new Intl.NumberFormat("zh-CN").format;
-const mailTime = new Intl.DateTimeFormat([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export function ReaderGroup({
   count, rows, accounts, activeId, selectedIds, selectionDisabled, loading, error, loadMore, retry, select, toggleSelection,
@@ -27,6 +26,7 @@ export function ReaderGroup({
   select: (row: MessageSummary) => void;
   toggleSelection: (row: MessageSummary) => void;
 }) {
+  const { t, plural, formatNumber, formatDateTime } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
   const scroller = useRef<HTMLDivElement>(null);
@@ -42,11 +42,11 @@ export function ReaderGroup({
   }, [expanded, virtual]);
   const multipleSenders = new Set(rows.map((row) => row.sender_address.trim().toLowerCase()).filter(Boolean)).size > 1;
 
-  return <section className="reader-group" aria-label="聚合邮件">
+  return <section className="reader-group" aria-label={t("reader.group")}>
     <button type="button" className="reader-group-toggle" aria-controls={listId} aria-expanded={expanded}
       onClick={() => crossfadeSurface("reader", () => setExpanded(!expanded))}>
       <Layers2 size={15} aria-hidden="true" />
-      <span>聚合邮件</span><span className="message-group-count">{formatCount(count)} 封</span>
+      <span>{t("reader.group")}</span><span className="message-group-count">{plural(count, "reader.groupCountOne", "reader.groupCount", { count: formatNumber(count) })}</span>
       <ChevronRight size={15} className="reader-group-chevron" data-expanded={expanded ? "true" : "false"} aria-hidden="true" />
     </button>
     <div className="reader-group-collapse" data-expanded={expanded ? "true" : "false"} aria-hidden={!expanded}>
@@ -59,23 +59,23 @@ export function ReaderGroup({
           const active = row.id === activeId;
           const checked = selectedIds.has(row.id);
           const date = new Date(row.date * 1000);
-          const time = mailTime.format(date);
+          const time = formatDateTime(date, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
           return <div key={row.id} className="virtual-row" style={{ height: item.size, transform: "translateY(" + item.start + "px)" }}>
             <MailRowContext ids={[row.id]} isRead={row.is_read} isStarred={row.is_starred} accountId={row.account_id}>
               <div className={"reader-group-member" + (active ? " active" : "") + (checked ? " checked" : "")}>
                 <div className="message-select">
-                  {!row.is_read && <span className="unread-dot" role="img" aria-label="未读" />}
-                  <input type="checkbox" aria-label={"选择 " + row.subject + " " + time} checked={checked} disabled={selectionDisabled} onChange={() => toggleSelection(row)} />
+                  {!row.is_read && <span className="unread-dot" role="img" aria-label={t("mail.unread")} />}
+                  <input type="checkbox" aria-label={t("reader.selectGroupMessage", { subject: row.subject || t("common.noSubject"), time })} checked={checked} disabled={selectionDisabled} onChange={() => toggleSelection(row)} />
                 </div>
                 <button type="button" className="reader-group-message" aria-current={active ? "true" : undefined} onClick={() => select(row)}>
                   <time dateTime={date.toISOString()}>{time}</time>
-                  {multipleSenders && <span className="reader-group-sender truncate" title={row.sender_address}>{row.sender_name || row.sender_address || "未知发件人"}</span>}
+                  {multipleSenders && <span className="reader-group-sender truncate" title={row.sender_address}>{row.sender_name || row.sender_address || t("mail.unknownSender")}</span>}
                   <span className="truncate">{preview || row.subject || row.sender_name || row.sender_address}</span>
-                  {row.has_attachments && <Paperclip size={12} aria-label="有附件" role="img" />}
+                  {row.has_attachments && <Paperclip size={12} aria-label={t("mail.hasAttachments")} role="img" />}
                   {account && <span className="account-badge" title={account.email}><span className="account-dot" style={{ background: account.color }} /><span className="truncate">{account.display_name}</span></span>}
                 </button>
                 <button type="button" className={"star-button reader-group-star" + (row.is_starred ? " starred" : "")}
-                  aria-label={row.is_starred ? "取消星标" : "添加星标"} aria-pressed={row.is_starred}
+                  aria-label={row.is_starred ? t("mail.unstar") : t("mail.star")} aria-pressed={row.is_starred}
                   onClick={() => void changeMail([row.id], { type: "star", value: !row.is_starred })}>
                   <Star size={13} fill={row.is_starred ? "currentColor" : "none"} />
                 </button>
@@ -85,9 +85,9 @@ export function ReaderGroup({
         })}
       </div>
       {(loading || error || loadMore) && <div className="reader-group-status">
-        {loading ? <span role="status">正在加载聚合邮件…</span> : error
-          ? <><span role="alert">{error}</span><Button size="sm" variant="ghost" onClick={retry}>重试</Button></>
-          : <Button size="sm" variant="ghost" onClick={loadMore}>加载更多聚合邮件</Button>}
+        {loading ? <span role="status">{t("reader.loadingGroup")}</span> : error
+          ? <><span role="alert">{error}</span><Button size="sm" variant="ghost" onClick={retry}>{t("common.retry")}</Button></>
+          : <Button size="sm" variant="ghost" onClick={loadMore}>{t("reader.loadGroup")}</Button>}
       </div>}
       </div>
     </div>

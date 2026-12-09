@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{CoreError, Result};
 use std::{collections::HashMap, fmt, sync::Mutex};
 use zeroize::Zeroizing;
@@ -90,15 +91,23 @@ impl OsSecretStore {
 #[cfg(target_os = "windows")]
 impl OsSecretStore {
     fn entry(account_id: &str, kind: SecretKind) -> Result<keyring::Entry> {
-        uuid::Uuid::parse_str(account_id)
-            .map_err(|_| CoreError::InvalidInput("账户 ID 无效".into()))?;
+        uuid::Uuid::parse_str(account_id).map_err(|_| {
+            CoreError::InvalidInput(i18n::pick("账户 ID 无效", "Invalid account ID").into())
+        })?;
         let service = if kind == SecretKind::ModelApiKey {
             "io.pipit.mail.email-ai"
         } else {
             "io.pipit.mail"
         };
-        keyring::Entry::new(service, &format!("{account_id}:{}", kind.name()))
-            .map_err(|_| CoreError::Authentication("无法打开系统凭据库".into()))
+        keyring::Entry::new(service, &format!("{account_id}:{}", kind.name())).map_err(|_| {
+            CoreError::Authentication(
+                i18n::pick(
+                    "无法打开系统凭据库",
+                    "Could not open the system credential store",
+                )
+                .into(),
+            )
+        })
     }
 }
 
@@ -110,7 +119,7 @@ impl SecretStore for OsSecretStore {
         }
         Self::entry(account_id, kind)?
             .set_password(value)
-            .map_err(|_| CoreError::Authentication("无法保存凭据，请允许访问系统凭据库".into()))
+            .map_err(|_| CoreError::Authentication(i18n::pick("无法保存凭据，请允许访问系统凭据库", "Could not save the credential. Allow access to the system credential store.").into()))
     }
     fn get(&self, account_id: &str, kind: SecretKind) -> Result<Option<Secret>> {
         if kind == SecretKind::MailCredential {
@@ -120,7 +129,7 @@ impl SecretStore for OsSecretStore {
             Ok(value) => Ok(Some(Secret::new(value))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(_) => Err(CoreError::Authentication(
-                "无法读取凭据，请检查系统凭据库权限".into(),
+                i18n::pick("无法读取凭据，请检查系统凭据库权限", "Could not read the credential. Check permissions for the system credential store.").into(),
             )),
         }
     }
@@ -131,7 +140,7 @@ impl SecretStore for OsSecretStore {
         match Self::entry(account_id, kind)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => Err(CoreError::Authentication(
-                "无法删除系统凭据，请检查访问权限".into(),
+                i18n::pick("无法删除系统凭据，请检查访问权限", "Could not delete the credential. Check permissions for the system credential store.").into(),
             )),
         }
     }
@@ -140,13 +149,31 @@ impl SecretStore for OsSecretStore {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl SecretStore for OsSecretStore {
     fn set(&self, _: &str, _: SecretKind, _: &str) -> Result<()> {
-        Err(CoreError::Authentication("此平台没有配置原生凭据库".into()))
+        Err(CoreError::Authentication(
+            i18n::pick(
+                "此平台没有配置原生凭据库",
+                "The system credential store is not configured on this platform",
+            )
+            .into(),
+        ))
     }
     fn get(&self, _: &str, _: SecretKind) -> Result<Option<Secret>> {
-        Err(CoreError::Authentication("此平台没有配置原生凭据库".into()))
+        Err(CoreError::Authentication(
+            i18n::pick(
+                "此平台没有配置原生凭据库",
+                "The system credential store is not configured on this platform",
+            )
+            .into(),
+        ))
     }
     fn delete(&self, _: &str, _: SecretKind) -> Result<()> {
-        Err(CoreError::Authentication("此平台没有配置原生凭据库".into()))
+        Err(CoreError::Authentication(
+            i18n::pick(
+                "此平台没有配置原生凭据库",
+                "The system credential store is not configured on this platform",
+            )
+            .into(),
+        ))
     }
 }
 
@@ -159,7 +186,15 @@ impl SecretStore for MemorySecretStore {
     fn set(&self, account_id: &str, kind: SecretKind, value: &str) -> Result<()> {
         self.secrets
             .lock()
-            .map_err(|_| CoreError::Internal("凭据锁不可用".into()))?
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "凭据锁不可用",
+                        "Credential access is temporarily unavailable",
+                    )
+                    .into(),
+                )
+            })?
             .insert((account_id.into(), kind), Secret::new(value.into()));
         Ok(())
     }
@@ -167,14 +202,30 @@ impl SecretStore for MemorySecretStore {
         Ok(self
             .secrets
             .lock()
-            .map_err(|_| CoreError::Internal("凭据锁不可用".into()))?
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "凭据锁不可用",
+                        "Credential access is temporarily unavailable",
+                    )
+                    .into(),
+                )
+            })?
             .get(&(account_id.into(), kind))
             .cloned())
     }
     fn delete(&self, account_id: &str, kind: SecretKind) -> Result<()> {
         self.secrets
             .lock()
-            .map_err(|_| CoreError::Internal("凭据锁不可用".into()))?
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "凭据锁不可用",
+                        "Credential access is temporarily unavailable",
+                    )
+                    .into(),
+                )
+            })?
             .remove(&(account_id.into(), kind));
         Ok(())
     }

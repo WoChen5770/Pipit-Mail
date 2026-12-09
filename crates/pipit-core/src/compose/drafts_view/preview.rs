@@ -2,6 +2,7 @@ use super::{
     draft_changed, draft_not_found, item_from_row, local_draft, mime_addresses, remote_draft,
     scoped_items, DraftItem, COMPOSE_CID_ORIGIN, ITEM_FIELDS,
 };
+use crate::i18n;
 use crate::{
     compose::{rewrite_compose_asset_urls, DraftRecipientInput, SIGNATURE_SLOT},
     mailbox::MailAddress,
@@ -92,8 +93,10 @@ impl MailSync {
                         index,
                         DraftPreviewAsset {
                             id: id.clone(),
-                            filename: asset
-                                .map_or_else(|| "缺失附件".into(), |asset| asset.filename.clone()),
+                            filename: asset.map_or_else(
+                                || i18n::pick("缺失附件", "Missing attachment").into(),
+                                |asset| asset.filename.clone(),
+                            ),
                             mime_type: asset.map_or_else(
                                 || "application/octet-stream".into(),
                                 |asset| asset.mime_type.clone(),
@@ -168,9 +171,15 @@ impl MailSync {
         // Downloads and MIME cache updates are allowed; editing/importing a draft is not.
         let message = self.read_message(id, load_images, cid_origin).await?;
         let raw = self.blobs.read_eml(&self.cached_path(id)?)?;
-        let parsed = MessageParser::default()
-            .parse(&raw)
-            .ok_or_else(|| CoreError::Storage("无法读取草稿原文，请重试".into()))?;
+        let parsed = MessageParser::default().parse(&raw).ok_or_else(|| {
+            CoreError::Storage(
+                i18n::pick(
+                    "无法读取草稿原文，请重试",
+                    "Could not read the original draft. Try again.",
+                )
+                .into(),
+            )
+        })?;
         if let (Some(raw), Some(cached)) = (parsed.message_id(), source.message_id.as_deref()) {
             if raw.trim().trim_matches(['<', '>']) != cached.trim().trim_matches(['<', '>']) {
                 return Err(draft_changed());
@@ -191,9 +200,10 @@ impl MailSync {
                 (inline || parsed.attachments.contains(&(index as u32))).then(|| {
                     DraftPreviewAsset {
                         id: format!("{id}/{index}"),
-                        filename: part
-                            .attachment_name()
-                            .map_or_else(|| format!("附件 {index}"), str::to_owned),
+                        filename: part.attachment_name().map_or_else(
+                            || i18n::format!("附件 {index}", "Attachment {index}"),
+                            str::to_owned,
+                        ),
                         mime_type: part.content_type().map_or_else(
                             || "application/octet-stream".into(),
                             |mime| {

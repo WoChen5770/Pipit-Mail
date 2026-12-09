@@ -1,4 +1,5 @@
 use super::config::*;
+use crate::i18n;
 use crate::{
     secrets::{Secret, SecretKind, SecretStore},
     CoreError, Result,
@@ -244,20 +245,21 @@ impl StoredSettings {
             EmailAiAction::Translate => (
                 self.translation_enabled,
                 &self.translation_version,
-                "邮件翻译",
+                i18n::pick("邮件翻译", "Mail Translation"),
             ),
             EmailAiAction::Summarize => (
                 self.summarization_enabled,
                 &self.summarization_version,
-                "摘要总结",
+                i18n::pick("摘要总结", "Summary"),
             ),
         };
         if current_version != version {
             return Err(stale_error());
         }
         if !enabled {
-            return Err(CoreError::InvalidInput(format!(
-                "此邮件功能已关闭，请在「{page}」中启用"
+            return Err(CoreError::InvalidInput(i18n::format!(
+                "此邮件功能已关闭，请在「{page}」中启用",
+                "This mail feature is off. Enable it in {page}."
             )));
         }
         Ok(())
@@ -401,9 +403,11 @@ impl SettingsStore {
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, StoredSettings>> {
-        self.current
-            .lock()
-            .map_err(|_| CoreError::Internal("AI 设置锁不可用".into()))
+        self.current.lock().map_err(|_| {
+            CoreError::Internal(
+                i18n::pick("AI 设置锁不可用", "AI settings are temporarily unavailable").into(),
+            )
+        })
     }
 
     pub fn get(&self) -> Result<EmailAiSettings> {
@@ -433,11 +437,11 @@ impl SettingsStore {
             CredentialUpdate::Replace { key } => Ok(Some(key.clone())),
             CredentialUpdate::Keep => {
                 let provider = previous.ok_or_else(|| {
-                    CoreError::InvalidInput("新增模型商时请选择输入 API Key 或无密钥访问".into())
+                    CoreError::InvalidInput(i18n::pick("新增模型商时请选择输入 API Key 或无密钥访问", "Enter an API key or select access without a key when adding a provider").into())
                 })?;
                 if provider.endpoint != endpoint.as_str() {
                     return Err(CoreError::InvalidInput(
-                        "接口地址已改变，请输入新 API Key 或明确选择无密钥访问".into(),
+                        i18n::pick("接口地址已改变，请输入新 API Key 或明确选择无密钥访问", "The endpoint changed. Enter a new API key or select access without a key.").into(),
                     ));
                 }
                 self.read_key(provider)
@@ -448,7 +452,10 @@ impl SettingsStore {
     fn read_key(&self, provider: &StoredProvider) -> Result<Option<Secret>> {
         self.read_credential(
             provider.credential_ref.as_deref(),
-            "模型 API Key 已不可用，请在「模型配置」中重新保存密钥",
+            i18n::pick(
+                "模型 API Key 已不可用，请在「模型配置」中重新保存密钥",
+                "The model API key is unavailable. Save it again in Model Configuration.",
+            ),
         )
     }
 
@@ -466,7 +473,10 @@ impl SettingsStore {
     fn read_translation_key(&self, provider: &StoredTranslationProvider) -> Result<Secret> {
         self.read_credential(
             provider.credential_ref.as_deref(),
-            "翻译 API Key 已不可用，请在「翻译服务」中重新保存密钥",
+            i18n::pick(
+                "翻译 API Key 已不可用，请在「翻译服务」中重新保存密钥",
+                "The translation API key is unavailable. Save it again in Mail Translation.",
+            ),
         )?
         .ok_or_else(no_translation_key)
     }
@@ -506,7 +516,11 @@ impl SettingsStore {
         let model = model.trim();
         if !draft.models.iter().any(|entry| entry.model.trim() == model) {
             return Err(CoreError::InvalidInput(
-                "请选择此模型商下要测试的模型".into(),
+                i18n::pick(
+                    "请选择此模型商下要测试的模型",
+                    "Select a model from this provider to test",
+                )
+                .into(),
             ));
         }
         let current = self.lock()?;
@@ -552,7 +566,11 @@ impl SettingsStore {
                     .ok_or_else(no_translation_key)?;
                 if service == TranslationService::Azure && provider.endpoint != endpoint.as_str() {
                     return Err(CoreError::InvalidInput(
-                        "Azure 终结点已改变，请重新输入 API Key".into(),
+                        i18n::pick(
+                            "Azure 终结点已改变，请重新输入 API Key",
+                            "The Azure endpoint changed. Re-enter the API key.",
+                        )
+                        .into(),
                     ));
                 }
                 endpoint = Url::parse(&provider.endpoint).map_err(|_| storage_error())?;
@@ -719,7 +737,15 @@ impl SettingsStore {
                 .models
                 .iter_mut()
                 .find(|entry| entry.model == model)
-                .ok_or_else(|| CoreError::NotFound("此模型已从模型商中移除".into()))?;
+                .ok_or_else(|| {
+                    CoreError::NotFound(
+                        i18n::pick(
+                            "此模型已从模型商中移除",
+                            "This model was removed from the provider",
+                        )
+                        .into(),
+                    )
+                })?;
             entry.enabled = true;
         }
         self.commit(&mut current, next)?;
@@ -762,7 +788,13 @@ impl SettingsStore {
         apply_limit: impl FnOnce(usize),
     ) -> Result<EmailAiSettings> {
         if !(2..=10).contains(&selection.max_concurrency) {
-            return Err(CoreError::InvalidInput("并发数必须在 2 到 10 之间".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick(
+                    "并发数必须在 2 到 10 之间",
+                    "Concurrent requests must be between 2 and 10",
+                )
+                .into(),
+            ));
         }
         let mut current = self.lock()?;
         let mut next = current.clone();
@@ -785,13 +817,21 @@ impl SettingsStore {
         let mut current = self.lock()?;
         if selection.enabled && !current.summarization_enabled {
             return Err(CoreError::InvalidInput(
-                "请先启用「摘要总结」并选择模型".into(),
+                i18n::pick(
+                    "请先启用「摘要总结」并选择模型",
+                    "Enable Summary and choose a model first",
+                )
+                .into(),
             ));
         }
         if selection.enabled && selection.scope != AutoDigestScope::NewOnly && !selection.confirmed
         {
             return Err(CoreError::InvalidInput(
-                "请确认历史邮件范围及 Token 消耗".into(),
+                i18n::pick(
+                    "请确认历史邮件范围及 Token 消耗",
+                    "Confirm the historical mail date range and token usage",
+                )
+                .into(),
             ));
         }
         let mut next = current.clone();
@@ -890,7 +930,9 @@ impl SettingsStore {
         current.check_action(action, version)?;
         if let Some(since) = background_since {
             if current.auto_digest_since != Some(since) || current.auto_digest_error.is_some() {
-                return Err(CoreError::InvalidInput("后台自动摘要已停止".into()));
+                return Err(CoreError::InvalidInput(
+                    i18n::pick("后台自动摘要已停止", "Automatic summaries are stopped").into(),
+                ));
             }
         }
         apply()
@@ -938,7 +980,11 @@ fn write_atomic(path: &Path, settings: &StoredSettings) -> Result<()> {
         let data = toml::to_string_pretty(settings).map_err(|_| storage_error())?;
         if data.len() > MAX_SETTINGS_BYTES {
             return Err(CoreError::Storage(
-                "AI 设置超出容量限制，请移除不再使用的模型后重试".into(),
+                i18n::pick(
+                    "AI 设置超出容量限制，请移除不再使用的模型后重试",
+                    "AI settings exceed the size limit. Remove unused models and try again.",
+                )
+                .into(),
             ));
         }
         let mut options = fs::OpenOptions::new();
@@ -964,21 +1010,45 @@ fn write_atomic(path: &Path, settings: &StoredSettings) -> Result<()> {
 
 fn storage_error() -> CoreError {
     CoreError::Storage(
-        "无法读取或保存邮件工具设置，请检查配置文件格式和应用数据目录的写入权限".into(),
+        i18n::pick("无法读取或保存邮件工具设置，请检查配置文件格式和应用数据目录的写入权限", "Could not read or save mail tool settings. Check the configuration file and write permissions for the app data directory.").into(),
     )
 }
 fn credential_error() -> CoreError {
-    CoreError::Authentication("无法访问模型凭据，请解锁系统凭据库或检查访问权限后重试".into())
+    CoreError::Authentication(i18n::pick("无法访问模型凭据，请解锁系统凭据库或检查访问权限后重试", "Could not access model credentials. Unlock the system credential store or check its permissions, then try again.").into())
 }
 fn provider_not_found() -> CoreError {
-    CoreError::NotFound("模型商已不存在，请重新打开设置".into())
+    CoreError::NotFound(
+        i18n::pick(
+            "模型商已不存在，请重新打开设置",
+            "This model provider no longer exists. Reopen Settings.",
+        )
+        .into(),
+    )
 }
 fn no_models() -> CoreError {
-    CoreError::InvalidInput("请先在「模型配置」中选择要使用的模型".into())
+    CoreError::InvalidInput(
+        i18n::pick(
+            "请先在「模型配置」中选择要使用的模型",
+            "Choose a model in Model Configuration first",
+        )
+        .into(),
+    )
 }
 fn no_translation_key() -> CoreError {
-    CoreError::InvalidInput("请先保存所选翻译服务的 API Key".into())
+    CoreError::InvalidInput(
+        i18n::pick(
+            "请先保存所选翻译服务的 API Key",
+            "Save the API key for the selected translation service first",
+        )
+        .into(),
+    )
 }
 pub(super) fn stale_error() -> CoreError {
-    CoreError::InvalidInput("AI 设置已改变，请使用当前设置重新操作".into())
+    CoreError::InvalidInput(
+        i18n::pick(
+            "AI 设置已改变，请使用当前设置重新操作",
+            "AI settings changed. Repeat the action with the current settings.",
+        )
+        .into(),
+    )
 }

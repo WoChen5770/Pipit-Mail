@@ -1,3 +1,5 @@
+import type { MessageKey } from "../lib/i18n/types";
+import { useI18n } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Download, ExternalLink, File, FileImage, FileText, FolderOpen, Paperclip, RotateCcw, Search, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
@@ -8,17 +10,12 @@ import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Select } from "./ui/select";
 
-const categories: [AttachmentCategory, string][] = [["all", "全部类型"], ["documents", "文档"], ["images", "图片"], ["archives", "压缩包"], ["other", "其他"]];
-const sorts: [AttachmentSort, string][] = [["newest", "最新邮件"], ["oldest", "最早邮件"], ["name", "文件名"], ["size", "文件大小"]];
+const categories: [AttachmentCategory, MessageKey][] = [["all", "attachments.allTypes"], ["documents", "attachments.documents"], ["images", "attachments.images"], ["archives", "attachments.archives"], ["other", "attachments.other"]];
+const sorts: [AttachmentSort, MessageKey][] = [["newest", "attachments.newest"], ["oldest", "attachments.oldest"], ["name", "attachments.filename"], ["size", "attachments.size"]];
 const images = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/avif"]);
 
-function fileSize(size: number) {
-  if (size < 1024) return size + " B";
-  if (size < 1048576) return (size / 1024).toFixed(1) + " KB";
-  return (size / 1048576).toFixed(1) + " MB";
-}
-
 function AttachmentDialog({ entry, close, jump }: { entry: AttachmentEntry; close: () => void; jump?: () => void }) {
+  const { t, formatBytes } = useI18n();
   const [preview, setPreview] = useState<AttachmentPreview | null>(null);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
@@ -53,15 +50,15 @@ function AttachmentDialog({ entry, close, jump }: { entry: AttachmentEntry; clos
   };
   return <Dialog open onOpenChange={(open) => { if (!open) close(); }} title={entry.filename} wide>
     <div className="mt-3 space-y-3">
-      <p className="text-xs text-muted-foreground">{fileSize(entry.size)} · {entry.sender_name || entry.sender_address} · {entry.subject || "无主题"}</p>
+      <p className="text-xs text-muted-foreground">{formatBytes(entry.size)} · {entry.sender_name || entry.sender_address} · {entry.subject || t("common.noSubject")}</p>
       <div className="flex flex-wrap gap-2">
-        {supported && <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void run("preview")}><FileImage />预览</Button>}
-        <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void run("save")}><Download />另存为</Button>
-        <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void run("open")}><FolderOpen />用系统应用打开</Button>
-        {jump && <Button variant="ghost" size="sm" className="ml-auto" onClick={jump}><ExternalLink />打开原邮件</Button>}
+        {supported && <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void run("preview")}><FileImage />{t("attachments.preview")}</Button>}
+        <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void run("save")}><Download />{t("attachments.saveAs")}</Button>
+        <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void run("open")}><FolderOpen />{t("attachments.openExternal")}</Button>
+        {jump && <Button variant="ghost" size="sm" className="ml-auto" onClick={jump}><ExternalLink />{t("attachments.openMail")}</Button>}
       </div>
-      {busy && <div className="text-xs text-muted-foreground" role="status">正在处理附件 {progress > 0 ? progress + "%" : ""}{progress > 0 && <progress className="mt-1 block w-full" max={100} value={progress} />}</div>}
-      {saved && <p role="status" className="text-xs text-primary">附件已保存。</p>}
+      {busy && <div className="text-xs text-muted-foreground" role="status">{t("attachments.working")} {progress > 0 ? progress + "%" : ""}{progress > 0 && <progress className="mt-1 block w-full" max={100} value={progress} />}</div>}
+      {saved && <p role="status" className="text-xs text-primary">{t("attachments.saved")}</p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {preview && (preview.mime_type === "application/pdf"
         ? <iframe className="h-[55vh] w-full rounded-lg border border-border" title={entry.filename} sandbox="" src={preview.url} />
@@ -71,6 +68,7 @@ function AttachmentDialog({ entry, close, jump }: { entry: AttachmentEntry; clos
 }
 
 export function AttachmentCenter() {
+  const { t, formatBytes, formatDate, formatNumber, plural } = useI18n();
   const accounts = useAppStore((state) => state.accounts);
   const revision = useWorkspace((state) => state.revision);
   const openMessage = useWorkspace((state) => state.openMessage);
@@ -105,25 +103,25 @@ export function AttachmentCenter() {
   }, [query, account, category, sort, page, revision]);
   return <main className="utility-pane attachment-center">
     <header className="pane-header attachment-header" data-tauri-drag-region>
-      <h1>附件中心</h1>
+      <h1>{t("navigation.attachments")}</h1>
       <div className="attachment-header-actions">
-        <span className="list-subtitle" role="status">{loading ? "正在载入…" : `已显示 ${rows.length} 个附件`}</span>
-        {filtered && <Button variant="ghost" size="sm" onClick={reset}><RotateCcw />重置筛选</Button>}
+        <span className="list-subtitle" role="status">{loading ? t("drafts.loadingMore") : plural(rows.length, "attachments.showingOne", "attachments.showing", { count: formatNumber(rows.length) })}</span>
+        {filtered && <Button variant="ghost" size="sm" onClick={reset}><RotateCcw />{t("attachments.reset")}</Button>}
       </div>
     </header>
     <div className="attachment-toolbar">
       <label className="search-input attachment-search">
         <Search size={14.5} />
-        <input ref={searchInput} value={query} aria-label="搜索附件" placeholder="搜索文件名或发件人" onChange={(event) => { setPage(0); setQuery(event.target.value); }} />
-        {query && <button type="button" aria-label="清除附件搜索" onClick={() => { setPage(0); setQuery(""); searchInput.current?.focus(); }}><X size={14} /></button>}
+        <input ref={searchInput} value={query} aria-label={t("attachments.search")} placeholder={t("attachments.searchHint")} onChange={(event) => { setPage(0); setQuery(event.target.value); }} />
+        {query && <button type="button" aria-label={t("attachments.clearSearch")} onClick={() => { setPage(0); setQuery(""); searchInput.current?.focus(); }}><X size={14} /></button>}
       </label>
-      <div className="attachment-filters" role="group" aria-label="附件筛选与排序">
-        <Select ariaLabel="按账户筛选" value={account} onValueChange={(value) => { setPage(0); setAccount(value); }} options={[{ value: "", label: "全部账户" }, ...accounts.map((item) => ({ value: item.id, label: item.display_name }))]} />
-        <Select ariaLabel="按类型筛选" value={category} onValueChange={(value) => { setPage(0); setCategory(value as AttachmentCategory); }} options={categories.map(([id, label]) => ({ value: id, label }))} />
-        <Select className="attachment-sort" ariaLabel="附件排序" align="end" value={sort} onValueChange={(value) => { setPage(0); setSort(value as AttachmentSort); }} options={sorts.map(([id, label]) => ({ value: id, label }))} />
+      <div className="attachment-filters" role="group" aria-label={t("attachments.filters")}>
+        <Select ariaLabel={t("attachments.filterAccount")} value={account} onValueChange={(value) => { setPage(0); setAccount(value); }} options={[{ value: "", label: t("attachments.allAccounts") }, ...accounts.map((item) => ({ value: item.id, label: item.display_name }))]} />
+        <Select ariaLabel={t("attachments.filterType")} value={category} onValueChange={(value) => { setPage(0); setCategory(value as AttachmentCategory); }} options={categories.map(([id, label]) => ({ value: id, label: t(label) }))} />
+        <Select className="attachment-sort" ariaLabel={t("attachments.sort")} align="end" value={sort} onValueChange={(value) => { setPage(0); setSort(value as AttachmentSort); }} options={sorts.map(([id, label]) => ({ value: id, label: t(label) }))} />
       </div>
     </div>
-    {!rows.length && <div className="empty-state"><Paperclip size={28} strokeWidth={1.4} /><p role={error ? "alert" : "status"}>{error || (loading ? "正在载入附件…" : "未找到附件")}</p></div>}
+    {!rows.length && <div className="empty-state"><Paperclip size={28} strokeWidth={1.4} /><p role={error ? "alert" : "status"}>{error || (loading ? t("attachments.loading") : t("attachments.none"))}</p></div>}
     {rows.length > 0 && <div className="utility-scroll space-y-2">
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
       {rows.map((entry) => {
@@ -133,21 +131,22 @@ export function AttachmentCenter() {
           <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => setActive(entry)}>
             <Icon size={22} className="shrink-0 text-primary" />
             <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{entry.filename}</span>
-              <span className="block truncate text-xs text-muted-foreground">{entry.sender_name || entry.sender_address} · {entry.subject || "无主题"}</span></span>
+              <span className="block truncate text-xs text-muted-foreground">{entry.sender_name || entry.sender_address} · {entry.subject || t("common.noSubject")}</span></span>
             <span className="hidden text-xs text-muted-foreground lg:inline">{account?.display_name}</span>
-            <time className="text-xs text-muted-foreground">{new Date(entry.date * 1000).toLocaleDateString()}</time>
-            <span className="min-w-14 text-right text-xs tabular-nums text-muted-foreground">{fileSize(entry.size)}</span>
+            <time className="text-xs text-muted-foreground">{formatDate(entry.date * 1000)}</time>
+            <span className="min-w-14 text-right text-xs tabular-nums text-muted-foreground">{formatBytes(entry.size)}</span>
           </button>
-          <Button variant="ghost" size="icon" aria-label="打开原邮件" title="打开原邮件" onClick={() => openMessage(entry.message_id, true)}><ExternalLink /></Button>
+          <Button variant="ghost" size="icon" aria-label={t("attachments.openMail")} title={t("attachments.openMail")} onClick={() => openMessage(entry.message_id, true)}><ExternalLink /></Button>
         </article>;
       })}
-      {more && <Button className="mx-auto block" variant="outline" size="sm" disabled={loading} onClick={() => setPage(page + 1)}>{loading ? "正在载入…" : "显示更多"}</Button>}
+      {more && <Button className="mx-auto block" variant="outline" size="sm" disabled={loading} onClick={() => setPage(page + 1)}>{loading ? t("drafts.loadingMore") : t("attachments.more")}</Button>}
     </div>}
     {active && <AttachmentDialog entry={active} close={() => setActive(null)} jump={() => openMessage(active.message_id, true)} />}
   </main>;
 }
 
 export function MessageAttachments({ messageId }: { messageId: string }) {
+  const { t, formatBytes } = useI18n();
   const [rows, setRows] = useState<AttachmentEntry[]>([]);
   const [active, setActive] = useState<AttachmentEntry | null>(null);
   useEffect(() => {
@@ -169,7 +168,7 @@ export function MessageAttachments({ messageId }: { messageId: string }) {
         <span className={"attach-badge " + tone}>{ext}</span>
         <span className="attach-info">
           <span className="attach-name">{entry.filename}</span>
-          <span className="attach-size">{fileSize(entry.size)} · 点击预览</span>
+          <span className="attach-size">{formatBytes(entry.size)} {t("attachments.clickToPreview")}</span>
         </span>
       </button>;
     })}

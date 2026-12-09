@@ -11,6 +11,7 @@ pub mod discovery;
 pub mod email_ai;
 pub mod error;
 pub mod events;
+pub mod i18n;
 pub mod mailbox;
 mod oauth;
 pub mod protocol;

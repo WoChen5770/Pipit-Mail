@@ -1,4 +1,5 @@
 use super::{OsSecretStore, Secret, SecretKind};
+use crate::i18n;
 use crate::{CoreError, Result};
 use keyring::Entry;
 use uuid::Uuid;
@@ -54,7 +55,11 @@ pub(super) fn write(account_id: &str, value: &str) -> Result<()> {
     };
     if !(1..=MAX_CHUNKS).contains(&record.count) {
         return Err(CoreError::Authentication(
-            "账户凭据超出系统凭据库允许的大小".into(),
+            i18n::pick(
+                "账户凭据超出系统凭据库允许的大小",
+                "The account credential exceeds the system credential store’s size limit",
+            )
+            .into(),
         ));
     }
     let result = (|| {
@@ -112,5 +117,5 @@ fn remove(entry: &Entry) -> Result<()> {
 }
 
 fn error() -> CoreError {
-    CoreError::Authentication("无法访问账户凭据，请检查 Windows 凭据管理器权限".into())
+    CoreError::Authentication(i18n::pick("无法访问账户凭据，请检查 Windows 凭据管理器权限", "Could not access the account credential. Check Windows Credential Manager permissions.").into())
 }

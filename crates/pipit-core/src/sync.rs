@@ -1,3 +1,4 @@
+use crate::i18n;
 mod envelope;
 mod folder_management;
 mod mutations;
@@ -281,10 +282,21 @@ impl MailSync {
     }
 
     fn status(&self, id: &str, phase: &str, message: Option<String>) {
+        let language = i18n::current_language();
+        let message = message.or_else(|| {
+            let (zh_cn, en) = match phase {
+                "syncing" => ("正在同步", "Syncing"),
+                "online" => ("已连接", "Connected"),
+                "paused" => ("已暂停", "Paused"),
+                _ => return None,
+            };
+            Some(i18n::pick_for(language, zh_cn, en).into())
+        });
         self.emit(CoreEvent::SyncStatus {
             account_id: id.into(),
             phase: phase.into(),
             message,
+            language,
         });
     }
 
@@ -468,7 +480,9 @@ impl MailSync {
                 },
             )
             .optional()?
-            .ok_or_else(|| CoreError::NotFound("邮件已不存在".into()))
+            .ok_or_else(|| {
+                CoreError::NotFound(i18n::pick("邮件已不存在", "Message no longer exists").into())
+            })
         })
     }
 
@@ -508,7 +522,11 @@ impl MailSync {
             }
         }
         Err(CoreError::NotFound(
-            "服务器上的邮件已移动或不存在，请刷新后再试".into(),
+            i18n::pick(
+                "服务器上的邮件已移动或不存在，请刷新后再试",
+                "The message moved on the server or no longer exists. Refresh and try again.",
+            )
+            .into(),
         ))
     }
 

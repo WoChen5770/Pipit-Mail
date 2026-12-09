@@ -1,4 +1,6 @@
-import type { EmailSummary } from "./types";
+import type { EmailSummary, UiLanguage } from "./types";
+import { translate } from "./i18n/catalog.ts";
+import { formatters } from "./i18n/format.ts";
 
 export type ReminderMode = "off" | "relative" | "custom";
 export type ReminderStatus = "processed" | "missed" | "denied" | "failed";
@@ -82,7 +84,7 @@ export function draftFrom(item: TodoContent | Todo, now = nowSeconds()): TodoDra
   };
 }
 
-export function getTodoFields(draft: TodoDraft, original: TodoContent | Todo, now: number) {
+export function getTodoFields(draft: TodoDraft, original: TodoContent | Todo, now: number, language: UiLanguage = "zh_cn") {
   const previous = "reminder_mode" in original ? original : null;
   const title = draft.title.trim();
   const time = draft.time || (draft.date ? DEFAULT_DEADLINE_TIME : "");
@@ -92,11 +94,11 @@ export function getTodoFields(draft: TodoDraft, original: TodoContent | Todo, no
     draft.reminder === "off" || (draft.reminder === "relative" ? exact === previous.deadline_at : custom === previous.reminder_at)
   );
   let error = "";
-  if (!title || Array.from(title).length > 500) error = "标题须为 1–500 个字符";
-  else if (draft.date && !validDate(draft.date)) error = "请选择有效的截止日期";
-  else if (time && exact == null) error = "请选择有效的截止日期和时刻";
-  else if (draft.reminder === "relative" && exact == null) error = "提前 6 小时提醒需要具体截止时间";
-  else if (draft.reminder === "custom" && !unchanged && (custom == null || custom <= now)) error = "自定义提醒须选择未来的日期和时刻";
+  if (!title || Array.from(title).length > 500) error = translate(language, "todos.invalidTitle");
+  else if (draft.date && !validDate(draft.date)) error = translate(language, "todos.invalidDate");
+  else if (time && exact == null) error = translate(language, "todos.invalidTime");
+  else if (draft.reminder === "relative" && exact == null) error = translate(language, "todos.deadlineRequired");
+  else if (draft.reminder === "custom" && !unchanged && (custom == null || custom <= now)) error = translate(language, "todos.futureReminder");
   const relativeAt = draft.reminder === "relative" && exact != null && exact > now ? Math.max(now, exact - SIX_HOURS) : null;
   const effective = unchanged ? previous.reminder_at : draft.reminder === "custom" ? custom : relativeAt;
   const fields: TodoFields = {
@@ -121,35 +123,36 @@ export function todoOverdue(item: Deadline, now: number) {
     : item.deadline_at <= now;
 }
 
-export function displayDeadline(item: Deadline) {
-  return item.deadline_at == null ? item.deadline_date ?? "无截止时间" : displayMoment(item.deadline_at);
+export function displayDeadline(item: Deadline, language: UiLanguage) {
+  if (item.deadline_at != null) return displayMoment(item.deadline_at, language);
+  return item.deadline_date ? formatters[language].formatCalendarDate(item.deadline_date) : translate(language, "todos.noDeadline");
 }
 
-export function displayMoment(value: number) {
-  return new Date(value * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+export function displayMoment(value: number, language: UiLanguage) {
+  return formatters[language].formatDateTime(value * 1000);
 }
 
-export function reminderStatus(status: ReminderStatus | null) {
-  if (status === "processed") return "已处理";
-  if (status === "missed") return "提醒已过期";
-  if (status === "denied") return "系统通知已关闭。请在系统设置的「通知」中允许 Pipit Mail 发送通知，再设置新的提醒。";
-  if (status === "failed") return "系统未能接收提醒。请检查系统通知后重新设置提醒。";
+export function reminderStatus(status: ReminderStatus | null, language: UiLanguage) {
+  if (status === "processed") return translate(language, "todos.processed");
+  if (status === "missed") return translate(language, "todos.missed");
+  if (status === "denied") return translate(language, "todos.denied");
+  if (status === "failed") return translate(language, "todos.failed");
   return null;
 }
 
-export function todoGroups(todos: Todo[], scope: TodoScope, query: string, now: number) {
+export function todoGroups(todos: Todo[], scope: TodoScope, query: string, now: number, language: UiLanguage) {
   const search = query.trim().toLocaleLowerCase();
   const items = todos.filter((todo) => (todo.completed_at == null) === (scope === "pending") &&
     (!search || todo.title.toLocaleLowerCase().includes(search) || todo.source_subject.toLocaleLowerCase().includes(search)));
   if (scope === "completed") {
     items.sort((left, right) => right.completed_at! - left.completed_at!);
-    return [{ name: "", items }].filter((group) => group.items.length);
+    return [{ id: "completed", name: "", items }].filter((group) => group.items.length);
   }
   const groups = [
-    { name: "逾期", items: [] as Todo[] },
-    { name: "今天", items: [] as Todo[] },
-    { name: "之后", items: [] as Todo[] },
-    { name: "无截止时间", items: [] as Todo[] },
+    { id: "overdue", name: translate(language, "todos.overdue"), items: [] as Todo[] },
+    { id: "today", name: translate(language, "common.today"), items: [] as Todo[] },
+    { id: "later", name: translate(language, "todos.later"), items: [] as Todo[] },
+    { id: "no-deadline", name: translate(language, "todos.noDeadline"), items: [] as Todo[] },
   ];
   items.sort((left, right) => {
     const a = todoDate(left);

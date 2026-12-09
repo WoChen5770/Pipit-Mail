@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     accounts::Account,
     config::DataPaths,
@@ -66,7 +67,11 @@ impl AvatarStore {
                 .optional()
                 .map_err(CoreError::from)
             })?
-            .ok_or_else(|| CoreError::NotFound("邮箱账户已不存在".into()))?;
+            .ok_or_else(|| {
+                CoreError::NotFound(
+                    i18n::pick("邮箱账户已不存在", "Mail account no longer exists").into(),
+                )
+            })?;
         let (Some(source), Some(path), Some(updated_at)) = record else {
             return Ok(None);
         };
@@ -89,10 +94,23 @@ impl AvatarStore {
     }
 
     pub fn upload(&self, account_id: &str, path: &Path) -> Result<Option<AccountAvatar>> {
-        let bytes =
-            fs::read(path).map_err(|_| CoreError::InvalidInput("无法读取所选头像文件".into()))?;
+        let bytes = fs::read(path).map_err(|_| {
+            CoreError::InvalidInput(
+                i18n::pick(
+                    "无法读取所选头像文件",
+                    "Could not read the selected avatar file",
+                )
+                .into(),
+            )
+        })?;
         let format = validate_image(&bytes, MAX_CUSTOM_BYTES, false).ok_or_else(|| {
-            CoreError::InvalidInput("请选择不超过 512 KiB 的 PNG、JPEG 或 WebP 图片".into())
+            CoreError::InvalidInput(
+                i18n::pick(
+                    "请选择不超过 512 KiB 的 PNG、JPEG 或 WebP 图片",
+                    "Choose a PNG, JPEG or WebP image up to 512 KiB",
+                )
+                .into(),
+            )
         })?;
         self.store(account_id, &bytes, format, "custom")?;
         self.get(account_id)
@@ -176,7 +194,9 @@ impl AvatarStore {
         source: &str,
     ) -> Result<()> {
         if !uuid::Uuid::parse_str(account_id).is_ok() {
-            return Err(CoreError::InvalidInput("账户标识无效".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("账户标识无效", "Invalid account identifier").into(),
+            ));
         }
         let name = format!("{account_id}.{}", format.extension);
         let path = self.paths.avatars.join(&name);
@@ -198,7 +218,7 @@ impl AvatarStore {
         result?;
         self.database.with_connection(|db| {
             if db.execute("UPDATE accounts SET avatar_source=?2,avatar_path=?3,avatar_updated_at=unixepoch() WHERE id=?1", params![account_id,source,name])? == 0 {
-                return Err(CoreError::NotFound("邮箱账户已不存在".into()));
+                return Err(CoreError::NotFound(i18n::pick("邮箱账户已不存在", "Mail account no longer exists").into()));
             }
             Ok(())
         })?;
@@ -325,19 +345,21 @@ fn public_ip(ip: IpAddr) -> bool {
 
 async fn public_addresses(url: &Url) -> Result<(String, Vec<SocketAddr>)> {
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(CoreError::InvalidInput("头像地址协议无效".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick("头像地址协议无效", "Invalid protocol for the avatar URL").into(),
+        ));
     }
-    let host = url
-        .host()
-        .ok_or_else(|| CoreError::InvalidInput("头像地址无效".into()))?;
+    let host = url.host().ok_or_else(|| {
+        CoreError::InvalidInput(i18n::pick("头像地址无效", "Invalid avatar URL").into())
+    })?;
     let host = match host {
         Host::Domain(domain) => domain.to_owned(),
         Host::Ipv4(ip) => ip.to_string(),
         Host::Ipv6(ip) => ip.to_string(),
     };
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| CoreError::InvalidInput("头像端口无效".into()))?;
+    let port = url.port_or_known_default().ok_or_else(|| {
+        CoreError::InvalidInput(i18n::pick("头像端口无效", "Invalid avatar URL port").into())
+    })?;
     let addresses = match url.host() {
         Some(Host::Ipv4(ip)) => vec![SocketAddr::new(IpAddr::V4(ip), port)],
         Some(Host::Ipv6(ip)) => vec![SocketAddr::new(IpAddr::V6(ip), port)],
@@ -346,13 +368,21 @@ async fn public_addresses(url: &Url) -> Result<(String, Vec<SocketAddr>)> {
             .collect(),
     };
     if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
-        return Err(CoreError::Network("头像服务地址不是公共网络地址".into()));
+        return Err(CoreError::Network(
+            i18n::pick(
+                "头像服务地址不是公共网络地址",
+                "The avatar service address is not publicly reachable",
+            )
+            .into(),
+        ));
     }
     Ok((host, addresses))
 }
 
 async fn fetch_image(url: &str) -> Result<Option<(Vec<u8>, ImageFormat)>> {
-    let mut url = Url::parse(url).map_err(|_| CoreError::InvalidInput("头像地址无效".into()))?;
+    let mut url = Url::parse(url).map_err(|_| {
+        CoreError::InvalidInput(i18n::pick("头像地址无效", "Invalid avatar URL").into())
+    })?;
     for _ in 0..=3 {
         let (host, addresses) = public_addresses(&url).await?;
         let client = reqwest::Client::builder()
@@ -360,12 +390,14 @@ async fn fetch_image(url: &str) -> Result<Option<(Vec<u8>, ImageFormat)>> {
             .resolve_to_addrs(&host, &addresses)
             .timeout(FETCH_TIMEOUT)
             .build()
-            .map_err(|_| CoreError::Internal("无法初始化头像下载".into()))?;
-        let mut response = client
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(|_| CoreError::Network("头像下载失败".into()))?;
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick("无法初始化头像下载", "Could not start the avatar download").into(),
+                )
+            })?;
+        let mut response = client.get(url.clone()).send().await.map_err(|_| {
+            CoreError::Network(i18n::pick("头像下载失败", "Avatar download failed").into())
+        })?;
         if response.status().is_redirection() {
             let Some(location) = response
                 .headers()
@@ -374,20 +406,20 @@ async fn fetch_image(url: &str) -> Result<Option<(Vec<u8>, ImageFormat)>> {
             else {
                 return Ok(None);
             };
-            url = url
-                .join(location)
-                .map_err(|_| CoreError::InvalidInput("头像重定向无效".into()))?;
+            url = url.join(location).map_err(|_| {
+                CoreError::InvalidInput(
+                    i18n::pick("头像重定向无效", "Invalid avatar redirect").into(),
+                )
+            })?;
             continue;
         }
         if !response.status().is_success() {
             return Ok(None);
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| CoreError::Network("头像下载中断".into()))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
+            CoreError::Network(i18n::pick("头像下载中断", "Avatar download was interrupted").into())
+        })? {
             if bytes.len().saturating_add(chunk.len()) > MAX_REMOTE_BYTES {
                 return Ok(None);
             }
@@ -424,7 +456,9 @@ async fn fetch_domain_icon(domain: &str) -> Option<(Vec<u8>, ImageFormat)> {
 }
 
 async fn fetch_html(url: &str) -> Result<Option<(String, Url)>> {
-    let mut url = Url::parse(url).map_err(|_| CoreError::InvalidInput("头像地址无效".into()))?;
+    let mut url = Url::parse(url).map_err(|_| {
+        CoreError::InvalidInput(i18n::pick("头像地址无效", "Invalid avatar URL").into())
+    })?;
     for _ in 0..=3 {
         let (host, addresses) = public_addresses(&url).await?;
         let client = reqwest::Client::builder()
@@ -432,12 +466,16 @@ async fn fetch_html(url: &str) -> Result<Option<(String, Url)>> {
             .resolve_to_addrs(&host, &addresses)
             .timeout(FETCH_TIMEOUT)
             .build()
-            .map_err(|_| CoreError::Internal("无法初始化头像下载".into()))?;
-        let mut response = client
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(|_| CoreError::Network("网站图标发现失败".into()))?;
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick("无法初始化头像下载", "Could not start the avatar download").into(),
+                )
+            })?;
+        let mut response = client.get(url.clone()).send().await.map_err(|_| {
+            CoreError::Network(
+                i18n::pick("网站图标发现失败", "Could not find the site icon").into(),
+            )
+        })?;
         if response.status().is_redirection() {
             let Some(location) = response
                 .headers()
@@ -446,20 +484,22 @@ async fn fetch_html(url: &str) -> Result<Option<(String, Url)>> {
             else {
                 return Ok(None);
             };
-            url = url
-                .join(location)
-                .map_err(|_| CoreError::InvalidInput("头像重定向无效".into()))?;
+            url = url.join(location).map_err(|_| {
+                CoreError::InvalidInput(
+                    i18n::pick("头像重定向无效", "Invalid avatar redirect").into(),
+                )
+            })?;
             continue;
         }
         if !response.status().is_success() {
             return Ok(None);
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| CoreError::Network("网站图标发现中断".into()))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
+            CoreError::Network(
+                i18n::pick("网站图标发现中断", "The site icon lookup was interrupted").into(),
+            )
+        })? {
             if bytes.len().saturating_add(chunk.len()) > 64 * 1024 {
                 bytes.extend_from_slice(&chunk[..64 * 1024 - bytes.len()]);
                 break;
@@ -525,23 +565,48 @@ async fn gmail_picture(token: Secret) -> Result<String> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(FETCH_TIMEOUT)
         .build()
-        .map_err(|_| CoreError::Internal("无法初始化账户头像客户端".into()))?;
+        .map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "无法初始化账户头像客户端",
+                    "Could not initialize the account avatar client",
+                )
+                .into(),
+            )
+        })?;
     let response = client
         .get("https://openidconnect.googleapis.com/v1/userinfo")
         .bearer_auth(token.expose())
         .send()
         .await
-        .map_err(|_| CoreError::Network("账户资料暂时不可用".into()))?;
+        .map_err(|_| {
+            CoreError::Network(
+                i18n::pick(
+                    "账户资料暂时不可用",
+                    "Account profile is temporarily unavailable",
+                )
+                .into(),
+            )
+        })?;
     if !response.status().is_success() {
-        return Err(CoreError::Network("当前授权不包含账户头像".into()));
+        return Err(CoreError::Network(
+            i18n::pick(
+                "当前授权不包含账户头像",
+                "The current authorization does not include access to the account avatar",
+            )
+            .into(),
+        ));
     }
-    let info: UserInfo = response
-        .json()
-        .await
-        .map_err(|_| CoreError::Network("账户资料响应无效".into()))?;
+    let info: UserInfo = response.json().await.map_err(|_| {
+        CoreError::Network(
+            i18n::pick("账户资料响应无效", "Invalid account profile response").into(),
+        )
+    })?;
     info.picture
         .filter(|url| url.starts_with("https://"))
-        .ok_or_else(|| CoreError::NotFound("账户未设置头像".into()))
+        .ok_or_else(|| {
+            CoreError::NotFound(i18n::pick("账户未设置头像", "This account has no avatar").into())
+        })
 }
 
 #[cfg(test)]

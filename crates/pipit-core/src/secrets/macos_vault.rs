@@ -1,4 +1,5 @@
 use super::{Secret, SecretKind, SecretStore};
+use crate::i18n;
 use crate::{CoreError, Result};
 use core_foundation::base::TCFType;
 use security_framework::os::macos::{
@@ -39,7 +40,13 @@ impl OpenError {
     fn error(self) -> CoreError {
         match self {
             Self::Unavailable => keychain_error(),
-            Self::InvalidContents => CoreError::Storage("Pipit Mail 的钥匙串记录格式无效".into()),
+            Self::InvalidContents => CoreError::Storage(
+                i18n::pick(
+                    "Pipit Mail 的钥匙串记录格式无效",
+                    "The Pipit Mail Keychain record has an invalid format",
+                )
+                .into(),
+            ),
         }
     }
 }
@@ -71,10 +78,15 @@ impl OsSecretStore {
     }
 
     fn with_vault<T>(&self, operation: impl FnOnce(&mut Vault) -> Result<T>) -> Result<T> {
-        let mut access = self
-            .access
-            .lock()
-            .map_err(|_| CoreError::Internal("凭据锁不可用".into()))?;
+        let mut access = self.access.lock().map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "凭据锁不可用",
+                    "Credential access is temporarily unavailable",
+                )
+                .into(),
+            )
+        })?;
         if matches!(*access, Access::Unopened) {
             *access = match self.open() {
                 Ok(vault) => Access::Open(vault),
@@ -229,10 +241,15 @@ impl Vault {
     }
 
     fn persist(&mut self, name: &str, next: Credentials) -> Result<()> {
-        let data = Zeroizing::new(
-            serde_json::to_vec(&next)
-                .map_err(|_| CoreError::Internal("无法编码钥匙串凭据".into()))?,
-        );
+        let data = Zeroizing::new(serde_json::to_vec(&next).map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "无法编码钥匙串凭据",
+                    "Could not encode the Keychain credential",
+                )
+                .into(),
+            )
+        })?);
         match &mut self.item {
             Some(item) => item.set_password(&data).map_err(|_| keychain_error())?,
             None => self.item = Some(add_item(&self.keychain, name, &data)?),
@@ -267,8 +284,15 @@ impl Vault {
 }
 
 fn add_item(keychain: &SecKeychain, name: &str, data: &[u8]) -> Result<SecKeychainItem> {
-    let length = u32::try_from(data.len())
-        .map_err(|_| CoreError::Storage("钥匙串凭据超出容量限制".into()))?;
+    let length = u32::try_from(data.len()).map_err(|_| {
+        CoreError::Storage(
+            i18n::pick(
+                "钥匙串凭据超出容量限制",
+                "The credential exceeds the Keychain size limit",
+            )
+            .into(),
+        )
+    })?;
     let mut item = ptr::null_mut();
     // Keep the returned reference for updates so they don't require a second password lookup.
     let status = unsafe {
@@ -302,13 +326,13 @@ fn legacy_name(account_id: &str, kind: SecretKind) -> String {
 }
 
 fn validate_account(account_id: &str) -> Result<()> {
-    uuid::Uuid::parse_str(account_id)
-        .map(|_| ())
-        .map_err(|_| CoreError::InvalidInput("账户 ID 无效".into()))
+    uuid::Uuid::parse_str(account_id).map(|_| ()).map_err(|_| {
+        CoreError::InvalidInput(i18n::pick("账户 ID 无效", "Invalid account ID").into())
+    })
 }
 
 fn keychain_error() -> CoreError {
-    CoreError::Storage("无法访问 Pipit Mail 的钥匙串凭据，请解锁钥匙串或点击同步邮件重试".into())
+    CoreError::Storage(i18n::pick("无法访问 Pipit Mail 的钥匙串凭据，请解锁钥匙串或点击同步邮件重试", "Could not access Pipit Mail credentials. Unlock Keychain or select Sync Mail to retry.").into())
 }
 
 #[cfg(test)]

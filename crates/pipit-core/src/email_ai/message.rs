@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     reader::{decode_part_text, extract_body_html, sanitize_translation_source},
     CoreError, Result,
@@ -20,8 +21,15 @@ pub(super) struct EmailText {
 pub(super) fn extract_email(raw: &[u8]) -> Result<(EmailText, Option<mail_parser::DateTime>)> {
     let message = parse_message(raw)?;
     let subject = message.subject().unwrap_or_default().trim().to_owned();
-    let body = extract_body(&message)
-        .ok_or_else(|| CoreError::InvalidInput("此邮件没有可供 AI 处理的正文".into()))?;
+    let body = extract_body(&message).ok_or_else(|| {
+        CoreError::InvalidInput(
+            i18n::pick(
+                "此邮件没有可供 AI 处理的正文",
+                "This message has no body for AI processing",
+            )
+            .into(),
+        )
+    })?;
     Ok((EmailText { subject, body }, message.date().copied()))
 }
 
@@ -41,7 +49,11 @@ pub(super) fn translation_source(raw: &[u8]) -> Result<(String, String)> {
     });
     if !is_body {
         return Err(CoreError::InvalidInput(
-            "无法识别这封邮件的正文，无法保留排版翻译".into(),
+            i18n::pick(
+                "无法识别这封邮件的正文，无法保留排版翻译",
+                "Could not identify the message body for translation with formatting",
+            )
+            .into(),
         ));
     }
     let subject = message.subject().unwrap_or_default().trim().to_owned();
@@ -49,9 +61,15 @@ pub(super) fn translation_source(raw: &[u8]) -> Result<(String, String)> {
 }
 
 fn parse_message(raw: &[u8]) -> Result<Message<'_>> {
-    MessageParser::default()
-        .parse(raw)
-        .ok_or_else(|| CoreError::InvalidInput("无法提取此邮件的正文，请检查本地原文".into()))
+    MessageParser::default().parse(raw).ok_or_else(|| {
+        CoreError::InvalidInput(
+            i18n::pick(
+                "无法提取此邮件的正文，请检查本地原文",
+                "Could not extract the message body. Check the local original.",
+            )
+            .into(),
+        )
+    })
 }
 
 fn readable_parts<'a, 'x>(message: &'a Message<'x>) -> Vec<(&'a MessagePart<'x>, bool)> {

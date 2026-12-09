@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { command, native } from "./ipc";
+import { t } from "./i18n";
 
 type FlushComposer = (signal: AbortSignal, beginOperation: () => Promise<void>) => Promise<boolean>;
 let flushComposer: FlushComposer | undefined;
@@ -10,7 +11,8 @@ export function registerComposeQuitPreparation(flush: FlushComposer) {
 }
 
 function message(error: unknown) {
-  return error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+  const detail = error && typeof error === "object" && "message" in error ? error.message : error;
+  return typeof detail === "string" && detail.trim() ? detail : t("compose.quitFailed");
 }
 
 export function listenForComposeQuit(onError: (error: string) => void) {

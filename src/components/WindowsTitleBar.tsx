@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -6,6 +7,7 @@ import { useAppStore } from "../lib/app-state";
 type SnapButtonAppearance = "idle" | "hovered" | "pressed";
 
 export function WindowsTitleBar() {
+  const { t } = useI18n();
   const [mainWindow] = useState(getCurrentWindow);
   const [maximized, setMaximized] = useState(false);
   const [snapButtonAppearance, setSnapButtonAppearance] = useState<SnapButtonAppearance>("idle");
@@ -37,15 +39,15 @@ export function WindowsTitleBar() {
   }, [mainWindow]);
 
   const run = (action: "minimize" | "toggleMaximize" | "close") => {
-    void mainWindow[action]().catch(() => useAppStore.getState().setError("无法执行窗口操作"));
+    void mainWindow[action]().catch(() => useAppStore.getState().setError(t("window.operationFailed")));
   };
-  const maximizeLabel = maximized ? "还原窗口" : "最大化窗口";
+  const maximizeLabel = maximized ? t("window.restore") : t("window.maximize");
   const MaximizeIcon = maximized ? Copy : Square;
 
-  return <div className="window-titlebar" role="group" aria-label="窗口控制">
+  return <div className="window-titlebar" role="group" aria-label={t("window.controls")}>
     <div className="window-titlebar-drag" data-tauri-drag-region />
-    <button type="button" aria-label="最小化窗口" title="最小化窗口" onClick={() => run("minimize")}><Minus size={15} strokeWidth={1.5} aria-hidden /></button>
+    <button type="button" aria-label={t("window.minimize")} title={t("window.minimize")} onClick={() => run("minimize")}><Minus size={15} strokeWidth={1.5} aria-hidden /></button>
     <button type="button" aria-label={maximizeLabel} title={maximizeLabel} data-snap-appearance={snapButtonAppearance} onClick={() => run("toggleMaximize")}><MaximizeIcon size={13} strokeWidth={1.5} aria-hidden /></button>
-    <button type="button" className="window-titlebar-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => run("close")}><X size={15} strokeWidth={1.5} aria-hidden /></button>
+    <button type="button" className="window-titlebar-close" aria-label={t("window.close")} title={t("window.close")} onClick={() => run("close")}><X size={15} strokeWidth={1.5} aria-hidden /></button>
   </div>;
 }

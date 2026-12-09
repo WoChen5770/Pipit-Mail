@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{database::Database, setup::normalize_email, CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -43,7 +44,11 @@ pub fn save(database: &Database, mut alias: AccountAlias) -> Result<AccountAlias
     if alias.display_name.chars().any(char::is_control) || alias.display_name.chars().count() > 100
     {
         return Err(CoreError::InvalidInput(
-            "请填写不超过 100 字的发件人显示名".into(),
+            i18n::pick(
+                "请填写不超过 100 字的发件人显示名",
+                "Enter a sender display name of up to 100 characters",
+            )
+            .into(),
         ));
     }
     let key = alias.email.to_lowercase();
@@ -52,7 +57,7 @@ pub fn save(database: &Database, mut alias: AccountAlias) -> Result<AccountAlias
         let primary: String = transaction
             .query_row("SELECT email FROM accounts WHERE id=?1", [&alias.account_id], |row| row.get(0))
             .optional()?
-            .ok_or_else(|| CoreError::NotFound("邮箱账户已不存在".into()))?;
+            .ok_or_else(|| CoreError::NotFound(i18n::pick("邮箱账户已不存在", "Mail account no longer exists").into()))?;
         if address_key(&primary).as_deref() == Some(key.as_str())
             || transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM account_aliases WHERE account_id=?1 AND address_key=?2 AND id<>?3)",
@@ -60,7 +65,7 @@ pub fn save(database: &Database, mut alias: AccountAlias) -> Result<AccountAlias
                 |row| row.get::<_, bool>(0),
             )?
         {
-            return Err(CoreError::InvalidInput("这个地址已在该账户中使用".into()));
+            return Err(CoreError::InvalidInput(i18n::pick("这个地址已在该账户中使用", "This address is already in use on this account").into()));
         }
         let previous_key: Option<String> = transaction
             .query_row(
@@ -81,7 +86,7 @@ pub fn save(database: &Database, mut alias: AccountAlias) -> Result<AccountAlias
              WHERE id=?1 AND account_id=?2",
             params![alias.id, alias.account_id, alias.email, key, alias.display_name, alias.send_enabled],
         )? == 0 {
-            return Err(CoreError::NotFound("此邮箱别名已不存在".into()));
+            return Err(CoreError::NotFound(i18n::pick("此邮箱别名已不存在", "This email alias no longer exists").into()));
         }
         if previous_key.as_deref() != Some(key.as_str()) {
             crate::contacts::correspondence::schedule_backfill(&transaction)?;

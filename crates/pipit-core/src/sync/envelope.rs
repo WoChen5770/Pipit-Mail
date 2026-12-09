@@ -1,4 +1,5 @@
 use super::{folder_management::RemoteFolder, MailSync};
+use crate::i18n;
 use crate::{
     accounts::{Account, Accounts},
     mailbox::{update_unread, MailAddress},
@@ -40,9 +41,10 @@ async fn sync_request<T>(
 
 fn sync_error(operation: &str, error: CoreError) -> CoreError {
     match error {
-        CoreError::Network(message) => {
-            CoreError::Network(format!("同步邮件时 {operation} 失败。{message}"))
-        }
+        CoreError::Network(message) => CoreError::Network(i18n::format!(
+            "同步邮件时 {operation} 失败。{message}",
+            "{operation} failed while syncing mail. {message}"
+        )),
         error => error,
     }
 }
@@ -59,7 +61,15 @@ pub(super) async fn synchronize_folder(
     let validity = mailbox
         .uid_validity
         .filter(|validity| *validity != 0)
-        .ok_or_else(|| CoreError::Network("IMAP 文件夹未返回 UIDVALIDITY".into()))?;
+        .ok_or_else(|| {
+            CoreError::Network(
+                i18n::pick(
+                    "IMAP 文件夹未返回 UIDVALIDITY",
+                    "The IMAP folder did not provide UIDVALIDITY",
+                )
+                .into(),
+            )
+        })?;
     let unchanged = folder.uidvalidity == Some(validity);
     let reset = folder.uidvalidity.is_some() && !unchanged;
     // A missing UID can remove a local draft, so even an empty draft cache needs
@@ -139,14 +149,17 @@ pub(super) async fn synchronize_folder(
         let flag_query = connection.flags_query();
         for ids in existing.chunks(240) {
             let sequence = uid_set(ids);
-            let items: Vec<Fetch> = sync_request("UID FETCH（邮件标记）", async {
-                connection
-                    .session
-                    .uid_fetch(&sequence, flag_query)
-                    .await?
-                    .try_collect()
-                    .await
-            })
+            let items: Vec<Fetch> = sync_request(
+                i18n::pick("UID FETCH（邮件标记）", "UID FETCH (message flags)"),
+                async {
+                    connection
+                        .session
+                        .uid_fetch(&sequence, flag_query)
+                        .await?
+                        .try_collect()
+                        .await
+                },
+            )
             .await?;
             database.with_connection(|db| {
                 let transaction = db.transaction()?;
@@ -607,7 +620,10 @@ async fn fetch_metadata(
                 } else if let Some(fallback) = mode.fallback().filter(|_| incompatible) {
                     (fallback, true)
                 } else {
-                    return Err(sync_error("UID FETCH（邮件元数据）", imap_error(error)));
+                    return Err(sync_error(
+                        i18n::pick("UID FETCH（邮件元数据）", "UID FETCH (message metadata)"),
+                        imap_error(error),
+                    ));
                 };
                 // The decoder leaves the bad response buffered. Reconnect before issuing another command.
                 let _ = tokio::time::timeout(
@@ -619,7 +635,13 @@ async fn fetch_metadata(
                 connection.metadata_fetch = fallback;
                 connection.fetch_delivery_headers = delivery_headers;
                 if select_folder(connection, folder).await?.uid_validity != Some(validity) {
-                    return Err(CoreError::Network("IMAP 文件夹已变化，将重新同步".into()));
+                    return Err(CoreError::Network(
+                        i18n::pick(
+                            "IMAP 文件夹已变化，将重新同步",
+                            "The IMAP folder changed and will be synced again",
+                        )
+                        .into(),
+                    ));
                 }
             }
         }

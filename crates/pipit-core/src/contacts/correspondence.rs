@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     database::Database,
     mailbox::{
@@ -318,8 +319,11 @@ fn preparing(db: &Connection) -> Result<bool> {
 pub fn directory(database: &Database, request: &DirectoryQuery) -> Result<DirectoryPage> {
     let term = search_term(&request.query)?;
     let scoped = scoped_contacts(term.is_empty().then_some(request.source), false);
-    let offset = i64::try_from(request.offset)
-        .map_err(|_| CoreError::InvalidInput("联系人分页位置无效".into()))?;
+    let offset = i64::try_from(request.offset).map_err(|_| {
+        CoreError::InvalidInput(
+            i18n::pick("联系人分页位置无效", "Invalid contact page offset").into(),
+        )
+    })?;
     let limit = request.limit.unwrap_or(100).clamp(1, 100);
     let order = match request.order {
         SortOrder::Asc => "ASC",
@@ -370,7 +374,9 @@ pub fn history(database: &Database, contact_id: &str) -> Result<ContactHistory> 
             .prepare_cached(&directory_sql(&scoped_contacts(None, true)))?
             .query_row([contact_id], directory_contact)
             .optional()?
-            .ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))?;
+            .ok_or_else(|| {
+                CoreError::NotFound(i18n::pick("联系人已不存在", "Contact no longer exists").into())
+            })?;
         Ok(ContactHistory {
             contact,
             preparing: preparing(db)?,
@@ -384,8 +390,11 @@ pub fn messages(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<MessageSummary>> {
-    let offset =
-        i64::try_from(offset).map_err(|_| CoreError::InvalidInput("邮件分页位置无效".into()))?;
+    let offset = i64::try_from(offset).map_err(|_| {
+        CoreError::InvalidInput(
+            i18n::pick("邮件分页位置无效", "Invalid message page offset").into(),
+        )
+    })?;
     let sql = matching_address();
     database.with_connection(|db| {
         let mut statement = db.prepare_cached(&format!(

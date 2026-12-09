@@ -4,6 +4,7 @@ use super::{
     store::PreparedRoute,
     summary, EmailAi, EmailAiAction, EmailAiOutput, EmailAiResult,
 };
+use crate::i18n;
 use crate::{events::CoreEvent, sync::MailSync, CoreError};
 use futures_util::future::{BoxFuture, FutureExt, Shared, WeakShared};
 use std::{
@@ -256,7 +257,13 @@ impl EmailAi {
         } else {
             mail.cached_path(message_id).and_then(|path| {
                 mail.blobs.read_eml(&path).map_err(|_| {
-                    CoreError::NotFound("无法读取本地邮件原文，请重新打开邮件后重试".into())
+                    CoreError::NotFound(
+                        i18n::pick(
+                            "无法读取本地邮件原文，请重新打开邮件后重试",
+                            "Could not read the local message. Reopen it and try again.",
+                        )
+                        .into(),
+                    )
                 })
             })
         }

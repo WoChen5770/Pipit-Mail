@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{CoreError, Result};
 use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -51,7 +52,9 @@ pub(super) struct Schedule {
 
 pub(super) fn validate(fields: &TodoFields) -> Result<()> {
     if fields.title.trim().is_empty() || fields.title.chars().count() > 500 {
-        return Err(CoreError::InvalidInput("标题须为 1–500 个字符".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick("标题须为 1–500 个字符", "Title must be 1–500 characters").into(),
+        ));
     }
     if fields.deadline_date.as_deref().is_some_and(|date| {
         date.len() != 10
@@ -60,7 +63,9 @@ pub(super) fn validate(fields: &TodoFields) -> Result<()> {
             })
     }) || (fields.deadline_date.is_some() && fields.deadline_at.is_some())
     {
-        return Err(CoreError::InvalidInput("请选择有效的截止日期".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick("请选择有效的截止日期", "Choose a valid due date").into(),
+        ));
     }
     for value in [fields.deadline_at, fields.custom_reminder_at]
         .into_iter()
@@ -69,7 +74,9 @@ pub(super) fn validate(fields: &TodoFields) -> Result<()> {
         if !(-62_135_596_800..=253_402_300_799).contains(&value)
             || DateTime::from_timestamp(value, 0).is_none()
         {
-            return Err(CoreError::InvalidInput("请选择有效的日期和时刻".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("请选择有效的日期和时刻", "Choose a valid date and time").into(),
+            ));
         }
     }
     Ok(())
@@ -99,9 +106,15 @@ pub(super) fn schedule(
     let (mode, at) = match mode {
         ReminderMode::Off => (mode, None),
         ReminderMode::Relative => {
-            let due = fields
-                .deadline_at
-                .ok_or_else(|| CoreError::InvalidInput("提前 6 小时提醒需要具体截止时间".into()))?;
+            let due = fields.deadline_at.ok_or_else(|| {
+                CoreError::InvalidInput(
+                    i18n::pick(
+                        "提前 6 小时提醒需要具体截止时间",
+                        "A reminder 6 hours before requires a specific due time",
+                    )
+                    .into(),
+                )
+            })?;
             if due <= now {
                 (ReminderMode::Off, None)
             } else {
@@ -115,7 +128,13 @@ pub(super) fn schedule(
                     .custom_reminder_at
                     .filter(|&at| at > now)
                     .ok_or_else(|| {
-                        CoreError::InvalidInput("自定义提醒须选择未来的日期和时刻".into())
+                        CoreError::InvalidInput(
+                            i18n::pick(
+                                "自定义提醒须选择未来的日期和时刻",
+                                "Choose a future date and time for a custom reminder",
+                            )
+                            .into(),
+                        )
                     })?,
             ),
         ),

@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { CommandError, command, onCoreEvent } from "./ipc";
@@ -107,7 +108,7 @@ export function useEmailAiReader(messageId: string | null) {
     synchronize(ticket.messageId);
     if (!context.current.finish(ticket)) return;
     if (result.status === "success" && (!result.output || !context.current.matches(ticket, result.output))) {
-      result = { ticket, status: "error", error: "AI 结果与当前邮件或设置不匹配，请重试", retryable: true };
+      result = { ticket, status: "error", error: t("summary.resultMismatch"), retryable: true };
     }
     setResults((previous) => ({ ...previous, [action]: result }));
   };

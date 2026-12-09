@@ -2,6 +2,7 @@ use super::{
     decode_json, outgoing_message_id, parse_address, read_draft, remove_draft, safe_message_id,
     validate_sender, Draft, SELECT_DRAFT,
 };
+use crate::i18n;
 use crate::{
     accounts::{Account, AuthState},
     mailbox::update_unread,
@@ -142,8 +143,13 @@ async fn run_draft_work(
                         }
                         Ok(DraftWrite::Refresh) => {
                             effects.refresh = true;
-                            let error =
-                                CoreError::Network("服务器草稿位置已变化，正在核对远端版本".into());
+                            let error = CoreError::Network(
+                                i18n::pick(
+                                    "服务器草稿位置已变化，正在核对远端版本",
+                                    "The server draft moved. Checking the remote version.",
+                                )
+                                .into(),
+                            );
                             record_write_error(sync, account, id, *revision, &error, effects)?;
                         }
                         Err(error) => {
@@ -432,7 +438,11 @@ async fn write_draft(
     }
     if matches.is_empty() {
         return Err(CoreError::Network(
-            "服务器尚未确认草稿副本，稍后重试".into(),
+            i18n::pick(
+                "服务器尚未确认草稿副本，稍后重试",
+                "The server has not confirmed the draft copy. Retrying later.",
+            )
+            .into(),
         ));
     }
     sync.database.with_connection(|db| {
@@ -521,7 +531,15 @@ async fn select_draft_folder(connection: &mut ImapConnection, name: &str) -> Res
         .await?
         .uid_validity
         .filter(|value| *value != 0)
-        .ok_or_else(|| CoreError::Network("服务器草稿箱没有 UIDVALIDITY".into()))
+        .ok_or_else(|| {
+            CoreError::Network(
+                i18n::pick(
+                    "服务器草稿箱没有 UIDVALIDITY",
+                    "The server Drafts folder did not provide UIDVALIDITY",
+                )
+                .into(),
+            )
+        })
 }
 
 #[derive(Debug)]
@@ -537,7 +555,11 @@ async fn find_mirror(
     // SEARCH HEADER is a substring query. Fetch the header to confirm the entire ID.
     if !safe_message_id(message_id) {
         return Err(CoreError::InvalidInput(
-            "无法验证服务器草稿的 Message-ID".into(),
+            i18n::pick(
+                "无法验证服务器草稿的 Message-ID",
+                "Could not verify the server draft’s Message-ID",
+            )
+            .into(),
         ));
     }
     let escaped = message_id.replace('\\', "\\\\").replace('"', "\\\"");
@@ -557,7 +579,13 @@ async fn find_mirror(
                     });
                 }
             } else if uid_exists(connection, *uid).await? {
-                return Err(CoreError::Network("IMAP 未返回草稿的 Message-ID".into()));
+                return Err(CoreError::Network(
+                    i18n::pick(
+                        "IMAP 未返回草稿的 Message-ID",
+                        "The IMAP server did not return the draft’s Message-ID",
+                    )
+                    .into(),
+                ));
             }
         }
     }
@@ -654,7 +682,13 @@ async fn clean_retired_mirror(
         }
         expunge_uid(connection, matched.uid).await?;
         if uid_exists(connection, matched.uid).await? {
-            return Err(CoreError::Network("服务器尚未移除草稿副本".into()));
+            return Err(CoreError::Network(
+                i18n::pick(
+                    "服务器尚未移除草稿副本",
+                    "The server has not removed the draft copy",
+                )
+                .into(),
+            ));
         }
         finish_draft_cleanup(sync, account, folder_id, validity, matched.uid)?;
     }
@@ -688,7 +722,13 @@ async fn clean_draft_location(
     {
         expunge_uid(connection, uid).await?;
         if uid_exists(connection, uid).await? {
-            return Err(CoreError::Network("服务器尚未移除草稿副本".into()));
+            return Err(CoreError::Network(
+                i18n::pick(
+                    "服务器尚未移除草稿副本",
+                    "The server has not removed the draft copy",
+                )
+                .into(),
+            ));
         }
     }
     finish_draft_cleanup(sync, account, folder_id, validity, uid)
@@ -754,7 +794,15 @@ impl MailSync {
                     |row| Ok((row.get(0)?, row.get(1)?, decode_json(row, 2)?)),
                 )
                 .optional()?
-                .ok_or_else(|| CoreError::NotFound("发件箱邮件已不存在".into()))?;
+                .ok_or_else(|| {
+                    CoreError::NotFound(
+                        i18n::pick(
+                            "发件箱邮件已不存在",
+                            "The message is no longer in the Outbox",
+                        )
+                        .into(),
+                    )
+                })?;
             transaction.execute(
                 "UPDATE outbox SET smtp_accepted=1,state='preparing',last_error=NULL WHERE id=?1",
                 [id],
@@ -932,7 +980,11 @@ async fn send_smtp(
             }
             _ => {
                 return Err(certain(CoreError::Network(
-                    "当前无法连接 SMTP，邮件保存在发件箱".into(),
+                    i18n::pick(
+                        "当前无法连接 SMTP，邮件保存在发件箱",
+                        "Could not connect to SMTP. The message is in the Outbox.",
+                    )
+                    .into(),
                 )))
             }
         }
@@ -959,7 +1011,11 @@ async fn send_smtp(
         }
     }
     Err(certain(CoreError::Authentication(
-        "SMTP 登录被拒绝，请检查邮件服务商的发送设置".into(),
+        i18n::pick(
+            "SMTP 登录被拒绝，请检查邮件服务商的发送设置",
+            "SMTP rejected the sign-in. Check the provider’s sending settings.",
+        )
+        .into(),
     )))
 }
 
@@ -972,8 +1028,11 @@ fn submission_envelope(account: &Account, draft: &Draft) -> Result<Envelope> {
         .map(|entry| parse_address(&entry.address))
         .collect::<Result<Vec<_>>>()?;
     let sender = parse_address(&account.settings.email)?;
-    Envelope::new(Some(sender), recipients)
-        .map_err(|_| CoreError::InvalidInput("请至少填写一位收件人".into()))
+    Envelope::new(Some(sender), recipients).map_err(|_| {
+        CoreError::InvalidInput(
+            i18n::pick("请至少填写一位收件人", "Enter at least one recipient").into(),
+        )
+    })
 }
 
 async fn submit_smtp(
@@ -997,8 +1056,8 @@ async fn submit_smtp(
             let error = smtp_error(error);
             if let (CoreError::InvalidInput(message), Some(sender)) = (&error, &work.draft.sender) {
                 if sender.alias_id.is_some() {
-                    return Err((CoreError::InvalidInput(format!(
-                        "{message}。当前发件别名为 {}，请确认服务商已允许使用此地址发信，或编辑邮件并选择其他发件地址。",
+                    return Err((CoreError::InvalidInput(i18n::format!(
+                        "{message}。当前发件别名为 {}，请确认服务商已允许使用此地址发信，或编辑邮件并选择其他发件地址。", "{message}. You are sending as {}. Confirm that the provider allows sending from this alias, or edit the message and choose another sender address.",
                         sender.email
                     )), false));
                 }
@@ -1006,7 +1065,7 @@ async fn submit_smtp(
             Err((error, false))
         }
         _ => Err((
-            CoreError::Network("SMTP 连接在发送时中断，请确认邮件是否已投递后再重试".into()),
+            CoreError::Network(i18n::pick("SMTP 连接在发送时中断，请确认邮件是否已投递后再重试", "The SMTP connection was interrupted while sending. Check whether the message was delivered before trying again.").into()),
             true,
         )),
     }
@@ -1060,9 +1119,15 @@ async fn append_once(
     raw: &[u8],
 ) -> Result<(u32, u32)> {
     let selected = imap_request(connection.session.select(folder)).await?;
-    let validity = selected
-        .uid_validity
-        .ok_or_else(|| CoreError::Network("目标文件夹没有 UIDVALIDITY".into()))?;
+    let validity = selected.uid_validity.ok_or_else(|| {
+        CoreError::Network(
+            i18n::pick(
+                "目标文件夹没有 UIDVALIDITY",
+                "The destination folder did not provide UIDVALIDITY",
+            )
+            .into(),
+        )
+    })?;
     let search = format!("HEADER Message-ID \"<{message_id}>\"");
     let present = imap_request(connection.search_uids(&search)).await?;
     if let Some(uid) = present.into_iter().max() {
@@ -1070,9 +1135,14 @@ async fn append_once(
     }
     imap_request(connection.session.append(folder, Some(flags), None, raw)).await?;
     let present = imap_request(connection.search_uids(&search)).await?;
-    let uid = present
-        .into_iter()
-        .max()
-        .ok_or_else(|| CoreError::Network("正在等待服务器确认已保存的邮件副本".into()))?;
+    let uid = present.into_iter().max().ok_or_else(|| {
+        CoreError::Network(
+            i18n::pick(
+                "正在等待服务器确认已保存的邮件副本",
+                "Waiting for the server to confirm the saved copy",
+            )
+            .into(),
+        )
+    })?;
     Ok((validity, uid))
 }

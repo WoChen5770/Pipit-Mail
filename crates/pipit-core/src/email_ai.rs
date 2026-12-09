@@ -1,3 +1,4 @@
+use crate::i18n;
 mod automatic;
 mod client;
 mod config;
@@ -33,7 +34,10 @@ use std::{
 use store::SettingsStore;
 pub use summary::{DigestCategory, EmailSummary};
 pub use translation::{BodyTextEdit, TranslationUpdate};
-pub use workspace::{SummaryFilter, SummaryItem, SummaryProgress, SummaryRunResult, SummaryWindow};
+pub use workspace::{
+    SummaryFilter, SummaryItem, SummaryOverviewSection, SummaryProgress, SummaryRunResult,
+    SummaryWindow,
+};
 
 #[derive(Debug, Serialize)]
 pub struct ConnectionTest {
@@ -257,13 +261,18 @@ impl EmailAi {
             version: version.into(),
         };
         let _guard = {
-            let mut requests = self
-                .requests
-                .lock()
-                .map_err(|_| CoreError::Internal("AI 请求锁不可用".into()))?;
+            let mut requests = self.requests.lock().map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick("AI 请求锁不可用", "AI requests are temporarily unavailable").into(),
+                )
+            })?;
             if !requests.insert(key.clone()) {
                 return Err(CoreError::InvalidInput(
-                    "此邮件的 AI 操作正在进行，请等待结果".into(),
+                    i18n::pick(
+                        "此邮件的 AI 操作正在进行，请等待结果",
+                        "An AI request is already running for this message. Wait for it to finish.",
+                    )
+                    .into(),
                 ));
             }
             RequestGuard {
@@ -274,7 +283,13 @@ impl EmailAi {
         // Read only cached MIME. This path never downloads mail or remote resources.
         let path = mail.cached_path(message_id)?;
         let raw = mail.blobs.read_eml(&path).map_err(|_| {
-            CoreError::NotFound("无法读取本地邮件原文，请重新打开邮件后重试".into())
+            CoreError::NotFound(
+                i18n::pick(
+                    "无法读取本地邮件原文，请重新打开邮件后重试",
+                    "Could not read the local message. Reopen it and try again.",
+                )
+                .into(),
+            )
         })?;
         let model = self.settings.prepare_action(action, version)?;
         let TranslationUpdate {

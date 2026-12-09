@@ -1,3 +1,5 @@
+import { useI18n } from "../lib/i18n";
+import type { MessageKey, MessageValues } from "../lib/i18n/types";
 import { useEffect, useId, useRef, useState } from "react";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown, Trash2 } from "lucide-react";
@@ -25,7 +27,7 @@ export function providerDraft(provider: EmailAiProvider | null): EmailAiProvider
 
 export async function testProviderModel(draft: EmailAiProviderDraft, model: string) {
   const result = await command("test_email_ai_connection", { draft, model });
-  return `连接成功，${result.endpoint_host} 已响应模型「${result.model}」的测试请求。`;
+  return { key: "emailAi.connectionSucceeded", values: { host: result.endpoint_host, model: result.model } } as const;
 }
 
 // Compare the full request destination, including the provider's path prefix.
@@ -52,6 +54,7 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
   onSaved: (settings: EmailAiSettings) => void;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const initial = providerDraft(provider);
   const [draft, setDraft] = useState<EditorDraft>(() => ({
     ...initial, models: initial.models.map((entry, rowId) => ({ ...entry, rowId })),
@@ -59,7 +62,7 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
   const [selectionEdited, setSelectionEdited] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [pending, setPending] = useState<"save" | number | null>(null);
-  const [notice, setNotice] = useState<{ area: string; text: string; error?: boolean } | null>(null);
+  const [notice, setNotice] = useState<({ area: string; text: string; error: true } | { area: string; key: MessageKey; values?: MessageValues }) | null>(null);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const operation = useRef(false);
   const catalogRequest = useRef(0);
@@ -149,10 +152,10 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
     focusField(field);
   };
   const connectionDraft = () => {
-    if (!destination) return invalid("endpoint", "请输入 HTTPS 或本机环回 HTTP 地址，地址中不能包含账号、密码、查询参数或片段。");
+    if (!destination) return invalid("endpoint", t("emailAi.invalidEndpoint"));
     const { credential } = draft;
     if (credential.mode === "replace" && !/^[!-~]{1,1024}$/.test(credential.key)) {
-      return invalid("key", "请输入 1 至 1024 个可见 ASCII 字符，密钥中不能包含空格或换行。");
+      return invalid("key", t("emailAi.invalidKey"));
     }
     return { id: draft.id, endpoint: draft.endpoint.trim(), credential };
   };
@@ -173,7 +176,7 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
   const submit = async (testRow?: ModelRow) => {
     if (operation.current) return;
     const name = draft.name.trim();
-    if (!name || [...name].length > 80 || /\p{Cc}/u.test(name)) return invalid("name", "请输入服务商名称，最多 80 个字符。");
+    if (!name || [...name].length > 80 || /\p{Cc}/u.test(name)) return invalid("name", t("emailAi.invalidName"));
     const connection = connectionDraft();
     if (!connection) return;
     const models = draft.models.map(({ model, rowId }) => ({ model, enabled: rowId === selectedRow?.rowId }));
@@ -183,7 +186,7 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
     setNotice(null);
     const area = testRow ? `test-${testRow.rowId}` : "save";
     try {
-      if (testRow) setNotice({ area, text: await testProviderModel(config, testRow.model) });
+      if (testRow) setNotice({ area, ...await testProviderModel(config, testRow.model) });
       else onSaved(await command("save_email_ai_provider", { draft: config }));
     } catch (error) {
       setNotice({ area, text: (error as Error).message, error: true });
@@ -193,60 +196,60 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
     }
   };
   const feedback = (area: string) => notice?.area === area && (
-    <p id={`${id}-feedback`} className="email-ai-notice" role={notice.error ? "alert" : "status"}>{notice.text}</p>
+    <p id={`${id}-feedback`} className="email-ai-notice" role={"error" in notice ? "alert" : "status"}>{"text" in notice ? notice.text : t(notice.key, notice.values)}</p>
   );
   const fieldProps = (field: string, help?: string) => {
-    const invalid = notice?.error && notice.area === field;
+    const invalid = notice?.area === field && "error" in notice;
     return { id: `${id}-${field}`, "aria-invalid": invalid || undefined, "aria-describedby": invalid ? `${id}-feedback` : help };
   };
 
-  return <Dialog open title={discarding ? "放弃未保存的更改？" : provider ? "编辑服务商" : "添加服务商"}
+  return <Dialog open title={discarding ? t("emailAi.discardEdits") : provider ? t("emailAi.editProvider") : t("emailAi.addProvider")}
     onOpenChange={(open) => { if (!open) requestClose(); }}>
     <div className="email-ai-editor">
       {discarding ? <>
-        <p className="settings-help">服务商配置还有未保存的更改。</p>
+        <p className="settings-help">{t("emailAi.unsavedEdits")}</p>
         <div className="email-ai-actions email-ai-editor-footer">
-          <Button type="button" size="sm" variant="outline" autoFocus onClick={() => setDiscarding(false)}>继续编辑</Button>
-          <Button type="button" size="sm" variant="destructive" onClick={onClose}>放弃更改</Button>
+          <Button type="button" size="sm" variant="outline" autoFocus onClick={() => setDiscarding(false)}>{t("compose.keepEditing")}</Button>
+          <Button type="button" size="sm" variant="destructive" onClick={onClose}>{t("emailAi.discardChanges")}</Button>
         </div>
       </> : <form noValidate onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <fieldset className="email-ai-editor-fields" disabled={busy}>
-          <label className="field-label">服务商名称
-            <input {...fieldProps("name")} className="field-input" autoFocus required autoComplete="off" placeholder="例如，本机服务"
+          <label className="field-label">{t("emailAi.providerName")}
+            <input {...fieldProps("name")} className="field-input" autoFocus required autoComplete="off" placeholder={t("emailAi.providerExample")}
               value={draft.name} onChange={(event) => update({ name: event.target.value })} />
           </label>
           {feedback("name")}
           <div className="email-ai-field-group">
-            <label className="field-label">接口地址
+            <label className="field-label">{t("emailAi.endpoint")}
               <input {...fieldProps("endpoint", `${id}-address-help`)} className="field-input" type="url" required maxLength={2048}
                 placeholder="https://example.com/v1" autoComplete="off" autoCapitalize="none" spellCheck={false}
                 value={draft.endpoint} onChange={(event) => changeEndpoint(event.target.value)} />
             </label>
-            <p className="settings-help" id={`${id}-address-help`}>可填写基础地址或完整的 /chat/completions 地址。</p>
+            <p className="settings-help" id={`${id}-address-help`}>{t("emailAi.endpointHint")}</p>
             {feedback("endpoint")}
           </div>
           <div className="email-ai-field-group">
-            <label className="field-label">API 密钥
+            <label className="field-label">{t("emailAi.apiKey")}
               <input {...fieldProps("key", keptKey ? `${id}-saved-key` : undefined)} className="field-input"
-                type="password" maxLength={1024} placeholder="留空即无密钥访问" autoComplete="new-password"
+                type="password" maxLength={1024} placeholder={t("emailAi.noKeyHint")} autoComplete="new-password"
                 autoCapitalize="none" spellCheck={false} value={keyValue}
                 onFocus={(event) => { if (keptKey) event.currentTarget.select(); }}
                 onChange={(event) => changeKey(event.target.value)} />
             </label>
-            {keptKey && <p className="settings-help" id={`${id}-saved-key`}>已保存密钥，清空后使用无密钥访问。</p>}
+            {keptKey && <p className="settings-help" id={`${id}-saved-key`}>{t("emailAi.keyRemovalHint")}</p>}
             {feedback("key")}
           </div>
           <div className="email-ai-draft-models">
             <div className="email-ai-section-bar">
-              <h3>模型</h3>
+              <h3>{t("emailAi.model")}</h3>
               <Button id={`${id}-fetch-models`} type="button" size="sm" variant="outline" disabled={catalogLoading} onClick={() => void fetchModels()}>
-                {catalogLoading ? "正在获取…" : "获取模型"}
+                {catalogLoading ? t("emailAi.fetchingModels") : t("emailAi.fetchModels")}
               </Button>
             </div>
             <Dropdown.Root>
               <Dropdown.Trigger id={`${id}-model-picker`} type="button" className="field-input select-trigger"
                 disabled={busy || catalogModels.length === 0}>
-                <span className="select-trigger-label">选择模型（可多选）</span>
+                <span className="select-trigger-label">{t("emailAi.selectModels")}</span>
                 <ChevronDown size={14} className="select-trigger-chevron" aria-hidden="true" />
               </Dropdown.Trigger>
               <Dropdown.Portal>
@@ -268,12 +271,12 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
               </Dropdown.Portal>
             </Dropdown.Root>
             {catalog?.status === "error" && <p className="email-ai-notice" role="alert">{catalog.message}</p>}
-            {catalog?.status === "ready" && !catalogModels.length && <p className="settings-help" role="status">服务商没有返回可选模型。</p>}
-            {draft.models.length > 0 && <div className="email-ai-draft-choices" role="radiogroup" aria-label="保存后使用的模型">
+            {catalog?.status === "ready" && !catalogModels.length && <p className="settings-help" role="status">{t("emailAi.emptyModels")}</p>}
+            {draft.models.length > 0 && <div className="email-ai-draft-choices" role="radiogroup" aria-label={t("emailAi.selectAfterSave")}>
               <label className="email-ai-model-choice">
                 <input id={`${id}-selection`} name={`${id}-draft-choice`} type="radio" value="none" checked={!selectedRow}
                   onChange={() => selectRow(null)} />
-                <span>不选用此服务商的模型</span>
+                <span>{t("emailAi.skipModels")}</span>
               </label>
               {draft.models.map((row) => {
                 const label = row.model;
@@ -281,32 +284,32 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
                   <code className="email-ai-draft-model-name">{label}</code>
                   <div className="email-ai-actions">
                     <label className="email-ai-model-choice">
-                      <input name={`${id}-draft-choice`} type="radio" value={row.rowId} aria-label={`选择模型 ${label}`}
+                      <input name={`${id}-draft-choice`} type="radio" value={row.rowId} aria-label={t("emailAi.chooseModel", { label })}
                         checked={selectedRow?.rowId === row.rowId} onChange={() => selectRow(row.rowId)} />
-                      <span>{selectedRow?.rowId === row.rowId ? "已选" : "选择"}</span>
+                      <span>{selectedRow?.rowId === row.rowId ? t("emailAi.selected") : t("emailAi.select")}</span>
                     </label>
-                    <Button type="button" size="sm" variant="outline" aria-label={`测试模型 ${label}`} onClick={() => void submit(row)}>
-                      {pending === row.rowId ? "正在测试…" : "测试"}
+                    <Button type="button" size="sm" variant="outline" aria-label={t("emailAi.testModel", { label })} onClick={() => void submit(row)}>
+                      {pending === row.rowId ? t("emailAi.testing") : t("emailAi.test")}
                     </Button>
                     <Button id={`${id}-remove-${row.rowId}`} type="button" size="icon" variant="ghost"
-                      aria-label={`移除模型 ${label}`} title="移除模型" onClick={() => removeModel(row.rowId, true)}><Trash2 aria-hidden="true" /></Button>
+                      aria-label={t("emailAi.removeModelNamed", { label })} title={t("emailAi.removeModel")} onClick={() => removeModel(row.rowId, true)}><Trash2 aria-hidden="true" /></Button>
                   </div>
                   {feedback(`test-${row.rowId}`)}
                 </div>;
               })}
             </div>}
             {selectedRow && <p className="settings-help">{usesModelForTranslation
-              ? "保存后，邮件翻译和摘要总结将共用所选模型。" : "保存后，摘要总结将使用所选模型。"}</p>}
+              ? t("emailAi.sharedModelHint") : t("emailAi.summaryModelHint")}</p>}
             {!selectedRow && currentModel && <p className="settings-help" role="status">{savedHere
-              ? (usesModelForTranslation ? "保存后将取消当前模型，并关闭邮件翻译和摘要总结。" : "保存后将取消当前模型并关闭摘要总结。")
-              : `保存后仍使用「${currentModel.provider.name}」的「${currentModel.model}」。`}</p>}
-            {draft.models.length > 0 && <p className="settings-help">测试只发送固定示例。所有模型都可以单独测试。</p>}
+              ? (usesModelForTranslation ? t("emailAi.clearModelBothHint") : t("emailAi.clearModelSummaryHint"))
+              : t("emailAi.keepModelHint", { provider: currentModel.provider.name, model: currentModel.model })}</p>}
+            {draft.models.length > 0 && <p className="settings-help">{t("emailAi.testOnlySample")}</p>}
           </div>
         </fieldset>
         {feedback("save")}
         <div className="email-ai-actions email-ai-editor-footer">
-          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={requestClose}>取消</Button>
-          <Button type="submit" size="sm" disabled={busy}>{pending === "save" ? "正在保存…" : "保存服务商"}</Button>
+          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={requestClose}>{t("common.cancel")}</Button>
+          <Button type="submit" size="sm" disabled={busy}>{pending === "save" ? t("common.saving") : t("emailAi.saveProvider")}</Button>
         </div>
       </form>}
     </div>

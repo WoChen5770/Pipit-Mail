@@ -1,4 +1,5 @@
 use crate::{contact_commands::query_correspondence, AppState};
+use pipit_core::i18n;
 use pipit_core::{
     contacts::correspondence::{self, MailScope},
     error::IpcError,
@@ -181,7 +182,11 @@ pub async fn read_message(
         || state
             .preferences
             .lock()
-            .map_err(|_| CoreError::Internal("设置锁不可用".into()))?
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick("设置锁不可用", "Settings are temporarily unavailable").into(),
+                )
+            })?
             .load_remote_images;
     let origin = if cfg!(target_os = "windows") {
         "http://pipit-cid.localhost"
@@ -221,9 +226,9 @@ pub async fn export_message(
     else {
         return Ok(false);
     };
-    let destination = destination
-        .into_path()
-        .map_err(|_| CoreError::InvalidInput("请选择本地文件路径".into()))?;
+    let destination = destination.into_path().map_err(|_| {
+        CoreError::InvalidInput(i18n::pick("请选择本地文件路径", "Choose a local file path").into())
+    })?;
     if state.mail.cached_path(&id).is_err() {
         state.mail.raw_message(&id).await?;
     }
@@ -235,14 +240,18 @@ pub async fn export_message(
 pub fn cid_response(app: &AppHandle, request: http::Request<Vec<u8>>) -> http::Response<Vec<u8>> {
     let Ok((mime, bytes)) = (|| -> pipit_core::Result<_> {
         if request.method() != http::Method::GET {
-            return Err(CoreError::NotFound("图片不存在".into()));
+            return Err(CoreError::NotFound(
+                i18n::pick("图片不存在", "Image not found").into(),
+            ));
         }
         let (id, part) = request
             .uri()
             .path()
             .trim_start_matches('/')
             .split_once('/')
-            .ok_or_else(|| CoreError::NotFound("图片不存在".into()))?;
+            .ok_or_else(|| {
+                CoreError::NotFound(i18n::pick("图片不存在", "Image not found").into())
+            })?;
         if id == "attachment" {
             return app.state::<AppState>().mail.preview_cached_attachment(part);
         }
@@ -251,7 +260,7 @@ pub fn cid_response(app: &AppHandle, request: http::Request<Vec<u8>>) -> http::R
         }
         let part = part
             .parse::<u32>()
-            .map_err(|_| CoreError::NotFound("图片不存在".into()))?;
+            .map_err(|_| CoreError::NotFound(i18n::pick("图片不存在", "Image not found").into()))?;
         app.state::<AppState>().mail.cached_inline_image(id, part)
     })() else {
         return http::Response::builder()

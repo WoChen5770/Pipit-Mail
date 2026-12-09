@@ -19,6 +19,7 @@ use pipit_core::{
     email_ai::EmailAi,
     error::IpcError,
     events::{CoreEvent, EVENT_NAME},
+    i18n,
     search::{SearchHandle, SearchPage, SearchRequest},
     secrets::{OsSecretStore, SecretStore},
     sync::MailSync,
@@ -44,7 +45,9 @@ struct AppState {
 impl AppState {
     fn email_ai(&self) -> Result<std::sync::Arc<EmailAi>, IpcError> {
         let mut current = self.email_ai.lock().map_err(|_| {
-            IpcError::from(pipit_core::CoreError::Internal("AI 设置锁不可用".into()))
+            IpcError::from(pipit_core::CoreError::Internal(
+                i18n::pick("AI 设置锁不可用", "AI settings are temporarily unavailable").into(),
+            ))
         })?;
         if current.is_none() {
             let ai = EmailAi::open(
@@ -84,7 +87,11 @@ fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, IpcError> {
     let preferences = state
         .preferences
         .lock()
-        .map_err(|_| IpcError::from(pipit_core::CoreError::Internal("设置锁不可用".into())))?
+        .map_err(|_| {
+            IpcError::from(pipit_core::CoreError::Internal(
+                i18n::pick("设置锁不可用", "Settings are temporarily unavailable").into(),
+            ))
+        })?
         .clone();
     Ok(Bootstrap {
         version: env!("CARGO_PKG_VERSION"),
@@ -99,15 +106,22 @@ fn save_preferences(
     state: State<'_, AppState>,
     mut preferences: Preferences,
 ) -> Result<(), IpcError> {
-    let mut current = state
-        .preferences
-        .lock()
-        .map_err(|_| IpcError::from(pipit_core::CoreError::Internal("设置锁不可用".into())))?;
+    let mut current = state.preferences.lock().map_err(|_| {
+        IpcError::from(pipit_core::CoreError::Internal(
+            i18n::pick("设置锁不可用", "Settings are temporarily unavailable").into(),
+        ))
+    })?;
     preferences.close_to_tray_hint_shown |= current.close_to_tray_hint_shown;
     preferences.normalize_sync_intervals();
     state.paths.save_preferences(&preferences)?;
     state.mail.set_sync_intervals(&preferences);
+    let language_changed = current.ui_language != preferences.ui_language;
     *current = preferences;
+    i18n::set_language(current.ui_language);
+    drop(current);
+    if language_changed {
+        desktop::refresh_tray_language(&app);
+    }
     let _ = app.emit(EVENT_NAME, CoreEvent::PreferencesChanged);
     Ok(())
 }
@@ -127,6 +141,8 @@ pub fn run() {
         })
         .setup(|app| {
             let paths = DataPaths::initialize(app.path().app_data_dir()?)?;
+            let preferences = paths.preferences()?;
+            i18n::set_language(preferences.ui_language);
             let database = std::sync::Arc::new(Database::open(&paths.database)?);
             let blobs = BlobStore::new(paths.clone(), database.clone());
             let model_secrets =
@@ -160,7 +176,6 @@ pub fn run() {
                 );
             pipit_core::compose::recover_outbox(&database)?;
             pipit_core::compose::recover_draft_editing(&database)?;
-            let preferences = paths.preferences()?;
             mail.set_sync_intervals(&preferences);
             app.manage(AppState {
                 paths,

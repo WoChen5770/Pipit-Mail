@@ -32,6 +32,7 @@ export function dedicatedTranslationProvider(settings: EmailAiSettings) {
   return null;
 }
 
+// These names participate in the result identity shared with the backend.
 const builtinTranslationProviders = {
   microsoft: { name: "微软翻译", endpoint: "https://edge.microsoft.com" },
   yandex: { name: "Yandex", endpoint: "https://translate.yandex.net" },

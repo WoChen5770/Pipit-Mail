@@ -1,4 +1,5 @@
 use super::{effective_folder, matching_address};
+use crate::i18n;
 use crate::{
     database::Database,
     mailbox::{normalize_address, update_unread},
@@ -13,7 +14,9 @@ pub fn mark_received_read(database: &Database, contact_id: &str) -> Result<BTree
         let transaction = db.transaction()?;
         let key = normalize_address(contact_id)?;
         if super::super::resolve(&transaction, &key)?.is_none() {
-            return Err(CoreError::NotFound("联系人已不存在".into()));
+            return Err(CoreError::NotFound(
+                i18n::pick("联系人已不存在", "Contact no longer exists").into(),
+            ));
         }
         let mut accounts = BTreeSet::new();
         for id in incoming_ids(&transaction, contact_id, true)? {
@@ -64,7 +67,9 @@ fn contact_starred(db: &Connection, id: &str) -> Result<bool> {
         |row| row.get(0),
     )
     .optional()?
-    .ok_or_else(|| CoreError::NotFound("联系人已不存在".into()))
+    .ok_or_else(|| {
+        CoreError::NotFound(i18n::pick("联系人已不存在", "Contact no longer exists").into())
+    })
 }
 
 fn incoming_ids(db: &Connection, contact_id: &str, unread_only: bool) -> Result<Vec<String>> {

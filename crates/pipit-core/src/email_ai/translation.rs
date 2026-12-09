@@ -5,6 +5,7 @@ use super::{
     scheduler::{AiScheduler, Priority},
     store::PreparedRoute,
 };
+use crate::i18n;
 use crate::{CoreError, Result};
 use dom_query::{Document, NodeRef};
 use serde::Serialize;
@@ -122,7 +123,13 @@ impl Plan {
             })
             .collect();
         if body.is_empty() {
-            return Err(CoreError::InvalidInput("此邮件没有可翻译的正文文字".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick(
+                    "此邮件没有可翻译的正文文字",
+                    "This message has no body text to translate",
+                )
+                .into(),
+            ));
         }
         let bytes = subject.len()
             + body
@@ -131,7 +138,11 @@ impl Plan {
                 .sum::<usize>();
         if bytes > message::MAX_INPUT_BYTES {
             return Err(CoreError::InvalidInput(
-                "邮件主题与正文超过 64 KiB，暂时无法处理此邮件".into(),
+                i18n::pick(
+                    "邮件主题与正文超过 64 KiB，暂时无法处理此邮件",
+                    "The subject and body exceed 64 KiB. This message cannot be processed.",
+                )
+                .into(),
             ));
         }
         let plan = Self {
@@ -140,7 +151,11 @@ impl Plan {
         };
         if plan.slots().map(|slot| slot.ranges.len()).sum::<usize>() > MAX_SEGMENTS {
             return Err(CoreError::InvalidInput(
-                "邮件正文分段过多，暂时无法保留排版翻译".into(),
+                i18n::pick(
+                    "邮件正文分段过多，暂时无法保留排版翻译",
+                    "The message has too many text segments to translate with formatting",
+                )
+                .into(),
             ));
         }
         Ok(plan)
@@ -226,7 +241,7 @@ fn parse_batch(content: String, expected: usize) -> Result<Vec<String>> {
         }
         Err(_) if expected == 1 && !json.starts_with(['[', '{']) => Ok(vec![json.to_owned()]),
         _ => Err(CoreError::Network(
-            "模型未按顺序返回完整的分段译文，请重试或换用其他模型".into(),
+            i18n::pick("模型未按顺序返回完整的分段译文，请重试或换用其他模型", "The model did not return all translated segments in order. Try again or choose another model.").into(),
         )),
     }
 }
@@ -264,7 +279,7 @@ pub(super) async fn translate(
             output_bytes += translated.iter().map(String::len).sum::<usize>();
             if output_bytes > MAX_RESPONSE_BYTES {
                 return Err(CoreError::Network(
-                    "邮件译文超出 1 MiB 限制，请检查翻译服务设置后重试".into(),
+                    i18n::pick("邮件译文超出 1 MiB 限制，请检查翻译服务设置后重试", "The translation exceeded 1 MiB. Check the translation service settings and try again.").into(),
                 ));
             }
             let from = translations.len();
@@ -276,7 +291,7 @@ pub(super) async fn translate(
         Ok(translations)
     })
     .await
-    .map_err(|_| CoreError::Network("邮件分段翻译超时，请稍后重试".into()))??;
+    .map_err(|_| CoreError::Network(i18n::pick("邮件分段翻译超时，请稍后重试", "Batch translation timed out. Try again later.").into()))??;
     Ok(plan.edits(&translations, 0))
 }
 

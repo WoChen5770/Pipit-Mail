@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import { EditorContent, Node, useEditor } from "@tiptap/react";
 import type { EditorView } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
@@ -27,11 +28,13 @@ export interface EditorHandle {
   flush: () => boolean;
 }
 
-export function Editor({ value, onChange, placeholder = "邮件正文", handle, compose = false, disabled = false, toolbarActions }: {
+export function Editor({ value, onChange, placeholder, handle, compose = false, disabled = false, toolbarActions }: {
   value: string; onChange: (html: string, signatureChanged: boolean, userEdit: boolean) => void;
   placeholder?: string; handle?: Ref<EditorHandle>; compose?: boolean; disabled?: boolean;
   toolbarActions?: ReactNode;
 }) {
+  const { t } = useI18n();
+  const label = placeholder ?? t("reader.bodyFrame");
   const initialized = useRef(false);
   const editor = useEditor({
     // Suspense can delay mounting long enough for TipTap to destroy a render-time editor.
@@ -46,7 +49,7 @@ export function Editor({ value, onChange, placeholder = "邮件正文", handle, 
       ...(compose ? [ComposeDocument, ComposeSignature] : []),
     ],
     content: value,
-    editorProps: { attributes: { class: "prose-editor", role: "textbox", "aria-multiline": "true", "aria-label": placeholder } },
+    editorProps: { attributes: { class: "prose-editor", role: "textbox", "aria-multiline": "true", "aria-label": label } },
     onCreate: ({ editor: current }) => { initialized.current = true; onChange(current.getHTML(), false, false); },
     onUpdate: ({ editor: current, transaction }) => {
       if (!transaction.docChanged || transaction.before.eq(current.state.doc)) return;
@@ -69,6 +72,9 @@ export function Editor({ value, onChange, placeholder = "邮件正文", handle, 
   useLayoutEffect(() => {
     if (editor && !editor.isDestroyed) editor.setEditable(!disabled, false);
   }, [editor, disabled]);
+  useLayoutEffect(() => {
+    if (editor && !editor.isDestroyed) editor.view.dom.setAttribute("aria-label", label);
+  }, [editor, label]);
   useEffect(() => {
     if (editor && !editor.isDestroyed && !editor.view.composing && editor.getHTML() !== value) {
       editor.commands.setContent(value, { emitUpdate: false });
@@ -76,11 +82,11 @@ export function Editor({ value, onChange, placeholder = "邮件正文", handle, 
     }
   }, [editor, value]);
   return <div className={compose ? "editor-shell compose-editor" : "editor-shell"}>
-    <div className="editor-toolbar" role="group" aria-label="正文工具栏">
-      <Button type="button" variant="ghost" size="icon" title="加粗" disabled={disabled} onClick={() => editor?.chain().focus().toggleBold().run()}><Bold /></Button>
-      <Button type="button" variant="ghost" size="icon" title="斜体" disabled={disabled} onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic /></Button>
-      <Button type="button" variant="ghost" size="icon" title="列表" disabled={disabled} onClick={() => editor?.chain().focus().toggleBulletList().run()}><List /></Button>
-      <Button type="button" variant="ghost" size="icon" title="插入链接" disabled={disabled} onClick={() => { const href = window.prompt("链接地址（https://…）"); if (href && /^https?:\/\//i.test(href)) editor?.chain().focus().setLink({ href }).run(); }}><LinkIcon /></Button>
+    <div className="editor-toolbar" role="group" aria-label={t("editor.toolbar")}>
+      <Button type="button" variant="ghost" size="icon" title={t("editor.bold")} disabled={disabled} onClick={() => editor?.chain().focus().toggleBold().run()}><Bold /></Button>
+      <Button type="button" variant="ghost" size="icon" title={t("editor.italic")} disabled={disabled} onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic /></Button>
+      <Button type="button" variant="ghost" size="icon" title={t("editor.list")} disabled={disabled} onClick={() => editor?.chain().focus().toggleBulletList().run()}><List /></Button>
+      <Button type="button" variant="ghost" size="icon" title={t("editor.link")} disabled={disabled} onClick={() => { const href = window.prompt(t("editor.linkPrompt")); if (href && /^https?:\/\//i.test(href)) editor?.chain().focus().setLink({ href }).run(); }}><LinkIcon /></Button>
       {toolbarActions}
     </div>
     <EditorContent editor={editor} className={compose ? "compose-editor-content" : undefined} />

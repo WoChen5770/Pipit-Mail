@@ -13,6 +13,7 @@ use objc2_user_notifications::{
     UNNotificationSetting, UNNotificationSettings, UNUserNotificationCenter,
     UNUserNotificationCenterDelegate,
 };
+use pipit_core::i18n;
 use std::{cell::RefCell, ptr::NonNull, time::Duration};
 use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, Mutex};
@@ -22,8 +23,17 @@ pub(super) const TODO_PREFIX: &str = "pipit:todo:";
 pub(super) const TEST_ID: &str = "pipit:test";
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(60);
-pub(super) const PERMISSION_DISABLED: &str =
-    "请在 macOS 系统设置的「通知」里允许 Pipit Mail 发送通知。";
+const PERMISSION_DISABLED_ZH: &str = "请在 macOS 系统设置的「通知」里允许 Pipit Mail 发送通知。";
+const PERMISSION_DISABLED_EN: &str =
+    "Allow Pipit Mail to send notifications in macOS System Settings.";
+
+pub(super) fn is_permission_disabled(error: &str) -> bool {
+    matches!(error, PERMISSION_DISABLED_ZH | PERMISSION_DISABLED_EN)
+}
+
+fn permission_disabled() -> String {
+    i18n::pick(PERMISSION_DISABLED_ZH, PERMISSION_DISABLED_EN).into()
+}
 
 fn error_message(error: &NSError) -> String {
     // SAFETY: UserNotifications is loaded before invoking any of its callbacks.
@@ -31,7 +41,7 @@ fn error_message(error: &NSError) -> String {
     if error.code() == UNErrorCode::NotificationsNotAllowed.0
         && domain.is_some_and(|domain| domain == &*error.domain())
     {
-        return PERMISSION_DISABLED.into();
+        return permission_disabled();
     }
     error.localizedDescription().to_string()
 }
@@ -130,8 +140,20 @@ async fn with_center<T: Send + 'static>(
     .map_err(|error| error.to_string())?;
     tokio::time::timeout(timeout, rx.recv())
         .await
-        .map_err(|_| "等待 macOS 通知服务响应超时。".to_owned())?
-        .ok_or_else(|| "macOS 通知服务未返回结果。".to_owned())
+        .map_err(|_| {
+            i18n::pick(
+                "等待 macOS 通知服务响应超时。",
+                "The macOS notification service did not respond in time.",
+            )
+            .to_owned()
+        })?
+        .ok_or_else(|| {
+            i18n::pick(
+                "macOS 通知服务未返回结果。",
+                "The macOS notification service did not return a result.",
+            )
+            .to_owned()
+        })
 }
 
 async fn settings(app: &AppHandle) -> Result<(UNAuthorizationStatus, bool), String> {
@@ -160,9 +182,12 @@ pub(super) async fn send(
 }
 
 pub(super) async fn authorize(app: &AppHandle) -> Result<bool, String> {
-    let state = app
-        .try_state::<NativeNotifications>()
-        .ok_or("请从已打包的 macOS 版 Pipit Mail 测试系统通知。")?;
+    let state = app.try_state::<NativeNotifications>().ok_or_else(|| {
+        i18n::pick(
+            "请从已打包的 macOS 版 Pipit Mail 测试系统通知。",
+            "Test system notifications from the packaged macOS app.",
+        )
+    })?;
     let (mut authorization, mut banners) = settings(app).await?;
     if authorization == UNAuthorizationStatus::NotDetermined {
         let _request = state.authorization.lock().await;
@@ -183,7 +208,7 @@ pub(super) async fn authorize(app: &AppHandle) -> Result<bool, String> {
             })
             .await??;
             if !granted {
-                return Err(PERMISSION_DISABLED.into());
+                return Err(permission_disabled());
             }
             (authorization, banners) = settings(app).await?;
         }
@@ -192,7 +217,7 @@ pub(super) async fn authorize(app: &AppHandle) -> Result<bool, String> {
         authorization,
         UNAuthorizationStatus::Authorized | UNAuthorizationStatus::Provisional
     ) {
-        return Err(PERMISSION_DISABLED.into());
+        return Err(permission_disabled());
     }
 
     Ok(banners)

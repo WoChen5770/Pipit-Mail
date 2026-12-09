@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{secrets::Secret, CoreError, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashSet;
@@ -45,6 +46,14 @@ impl TranslationService {
             Self::Yandex => "Yandex",
             Self::Azure => "Azure Translator",
             Self::DeepL => "DeepL",
+        }
+    }
+
+    pub(super) fn display_label(self) -> &'static str {
+        match self {
+            Self::AiModel => i18n::pick("模型", "Model"),
+            Self::Microsoft => i18n::pick("微软翻译", "Microsoft Translator"),
+            _ => self.label(),
         }
     }
 
@@ -177,9 +186,9 @@ impl AutoDigestScope {
     pub(super) fn validate(&self) -> Result<()> {
         match self {
             Self::NewOnly | Self::RecentDays { days: 1 | 3 | 7 } => Ok(()),
-            Self::RecentDays { .. } => {
-                Err(CoreError::InvalidInput("请选择最近 1、3 或 7 天".into()))
-            }
+            Self::RecentDays { .. } => Err(CoreError::InvalidInput(
+                i18n::pick("请选择最近 1、3 或 7 天", "Choose the last 1, 3 or 7 days").into(),
+            )),
             Self::DateRange {
                 start_date,
                 end_date,
@@ -187,7 +196,13 @@ impl AutoDigestScope {
                 let start = parse_calendar_date(start_date)?;
                 let end = parse_calendar_date(end_date)?;
                 if start > end {
-                    return Err(CoreError::InvalidInput("开始日期不能晚于结束日期".into()));
+                    return Err(CoreError::InvalidInput(
+                        i18n::pick(
+                            "开始日期不能晚于结束日期",
+                            "The start date must be on or before the end date",
+                        )
+                        .into(),
+                    ));
                 }
                 Ok(())
             }
@@ -199,7 +214,9 @@ pub(super) fn parse_calendar_date(value: &str) -> Result<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
         .ok()
         .filter(|date| date.format("%Y-%m-%d").to_string() == value && value.len() == 10)
-        .ok_or_else(|| CoreError::InvalidInput("请输入有效日期".into()))
+        .ok_or_else(|| {
+            CoreError::InvalidInput(i18n::pick("请输入有效日期", "Enter a valid date").into())
+        })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -245,7 +262,7 @@ impl CredentialUpdate {
                 || !key.expose().bytes().all(|byte| (33..=126).contains(&byte))
             {
                 return Err(CoreError::InvalidInput(
-                    "API Key 须为 1–1024 字节的可见英文字符，请勿包含空格或换行".into(),
+                    i18n::pick("API Key 须为 1–1024 字节的可见英文字符，请勿包含空格或换行", "Use 1–1,024 visible ASCII characters for the API key, with no spaces or line breaks").into(),
                 ));
             }
         }
@@ -334,7 +351,9 @@ impl ProviderDraft {
             .nth(1)
             .is_some()
         {
-            return Err(CoreError::InvalidInput("一次只能选中一个模型".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("一次只能选中一个模型", "Select only one model at a time").into(),
+            ));
         }
         if let Some(id) = &self.id {
             validate_id(id)?;
@@ -352,7 +371,11 @@ pub(super) fn validate_provider(
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err(CoreError::InvalidInput(
-            "模型商名称不能为空，且须在 80 个字符以内".into(),
+            i18n::pick(
+                "模型商名称不能为空，且须在 80 个字符以内",
+                "Enter a provider name of up to 80 characters",
+            )
+            .into(),
         ));
     }
     let mut ids = HashSet::new();
@@ -360,12 +383,20 @@ pub(super) fn validate_provider(
         let model = entry.model.trim();
         if !valid_model_id(model) {
             return Err(CoreError::InvalidInput(
-                "模型 ID 不能为空，且须在 256 字节以内".into(),
+                i18n::pick(
+                    "模型 ID 不能为空，且须在 256 字节以内",
+                    "Enter a model ID of up to 256 bytes",
+                )
+                .into(),
             ));
         }
         if !ids.insert(model) {
             return Err(CoreError::InvalidInput(
-                "同一模型商下的模型 ID 不能重复".into(),
+                i18n::pick(
+                    "同一模型商下的模型 ID 不能重复",
+                    "Model IDs must be unique within a provider",
+                )
+                .into(),
             ));
         }
     }
@@ -418,7 +449,11 @@ pub(super) fn azure_region(value: &str) -> Result<String> {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     {
         return Err(CoreError::InvalidInput(
-            "请输入有效的 Azure 资源区域".into(),
+            i18n::pick(
+                "请输入有效的 Azure 资源区域",
+                "Enter a valid Azure resource region",
+            )
+            .into(),
         ));
     }
     Ok(value.to_ascii_lowercase())
@@ -427,7 +462,7 @@ pub(super) fn azure_region(value: &str) -> Result<String> {
 fn parse_service_endpoint(value: &str) -> Result<Url> {
     let value = value.trim();
     let invalid = || {
-        CoreError::InvalidInput("接口地址无效，请输入 HTTPS 地址或本机环回 HTTP 地址，且不要包含账号、密码、查询参数或片段".into())
+        CoreError::InvalidInput(i18n::pick("接口地址无效，请输入 HTTPS 地址或本机环回 HTTP 地址，且不要包含账号、密码、查询参数或片段", "Enter a valid HTTPS or local loopback HTTP endpoint without credentials, query parameters or fragments").into())
     };
     let authority = value
         .split_once("://")
@@ -468,6 +503,12 @@ pub(super) fn validate_id(value: &str) -> Result<()> {
     if uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == value) {
         Ok(())
     } else {
-        Err(CoreError::InvalidInput("配置或凭据 ID 无效".into()))
+        Err(CoreError::InvalidInput(
+            i18n::pick(
+                "配置或凭据 ID 无效",
+                "Invalid configuration or credential ID",
+            )
+            .into(),
+        ))
     }
 }

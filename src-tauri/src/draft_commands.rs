@@ -1,4 +1,5 @@
 use crate::AppState;
+use pipit_core::i18n;
 use pipit_core::{
     compose::{
         drafts_view::{DraftListPage, DraftListRequest, DraftMailbox, DraftPreview},
@@ -21,7 +22,11 @@ pub async fn get_draft_preview(
         || state
             .preferences
             .lock()
-            .map_err(|_| pipit_core::CoreError::Internal("设置锁不可用".into()))?
+            .map_err(|_| {
+                pipit_core::CoreError::Internal(
+                    i18n::pick("设置锁不可用", "Settings are temporarily unavailable").into(),
+                )
+            })?
             .load_remote_images;
     let origin = if cfg!(target_os = "windows") {
         "http://pipit-cid.localhost"

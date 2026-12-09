@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import { useRef, useState, type ReactNode } from "react";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { Archive, Download, Ellipsis, FolderInput, Mail, MailOpen, Star, Trash2 } from "lucide-react";
@@ -5,7 +6,7 @@ import { create } from "zustand";
 import { useAppStore } from "../lib/app-state";
 import { command } from "../lib/ipc";
 import type { Mutation } from "../lib/types";
-import { useWorkspace } from "../store";
+import { folderLabel, useWorkspace } from "../store";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 
@@ -70,6 +71,7 @@ export function MailDeletionConfirmation() {
 }
 
 function MailDeletionDialog({ request }: { request: PendingDeletion }) {
+  const { t, formatNumber, plural } = useI18n();
   const { details, ids, apply, resolve, trigger } = request;
   const category = details?.category;
   const [checked, setChecked] = useState(() => new Set(ids));
@@ -93,10 +95,10 @@ function MailDeletionDialog({ request }: { request: PendingDeletion }) {
       setBusy(false);
     } finally { running.current = false; }
   };
-  const title = category ? `批量删除 · ${category.label}` : ids.length > 1 ? "批量删除邮件" : "删除邮件";
-  const target = category ? "勾选要删除的邮件。" : details?.subject ? `确定删除「${details.subject}」？` : `确定删除 ${ids.length} 封邮件？`;
+  const title = category ? t("mail.deleteCategory", { category: category.label }) : ids.length > 1 ? t("mail.deleteBulk") : t("mail.delete");
+  const target = category ? t("mail.chooseToDelete") : details?.subject ? t("mail.confirmDeleteSubject", { subject: details.subject }) : plural(ids.length, "mail.confirmDeleteOne", "mail.confirmDeleteMany", { count: formatNumber(ids.length) });
   return <Dialog open wide={Boolean(category)} title={title}
-    description={target + " 已在废纸篓或无法移入废纸篓的邮件可能会被永久删除。"}
+    description={target + t("mail.deleteWarning")}
     onOpenChange={(open) => { if (!open && !running.current) finish(false); }}
     onCloseAutoFocus={(event) => {
       if (trigger?.isConnected) { event.preventDefault(); trigger.focus({ preventScroll: true }); }
@@ -116,9 +118,9 @@ function MailDeletionDialog({ request }: { request: PendingDeletion }) {
     </ul>}
     {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
     <div className="flex justify-end gap-2">
-      <Button type="button" variant="outline" disabled={busy} onClick={() => finish(false)}>取消</Button>
+      <Button type="button" variant="outline" disabled={busy} onClick={() => finish(false)}>{t("common.cancel")}</Button>
       <Button type="button" variant="destructive" disabled={busy || !checked.size} onClick={() => void confirm()}>
-        {busy ? "正在删除…" : category || ids.length > 1 ? `删除 ${checked.size} 封邮件` : "确认删除"}
+        {busy ? t("mail.deleting") : category || ids.length > 1 ? plural(checked.size, "mail.deleteOne", "mail.deleteMany", { count: formatNumber(checked.size) }) : t("mail.confirmDelete")}
       </Button>
     </div>
   </Dialog>;
@@ -127,6 +129,7 @@ function MailDeletionDialog({ request }: { request: PendingDeletion }) {
 export function MailActions({ ids, isRead, isStarred, accountId, effectiveFolderId, disabled, open, onOpenChange, onChanged, triggerClassName }: Props & {
   disabled?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; onChanged?: (action: Mutation) => void; triggerClassName?: string;
 }) {
+  const { t, language } = useI18n();
   const folderId = useWorkspace((state) => effectiveFolderId ?? state.folderId);
   const folders = useWorkspace((state) => state.folders.folders);
   const alreadyArchived = folders.some((folder) => folder.id === folderId && (folder.role === "archive" || folder.role === "all"));
@@ -138,19 +141,19 @@ export function MailActions({ ids, isRead, isStarred, accountId, effectiveFolder
     void command("export_message", { id: ids[0] }).catch((error: Error) => useAppStore.getState().setError(error.message));
   };
   return <Dropdown.Root open={open} onOpenChange={onOpenChange}>
-    <Dropdown.Trigger asChild>{triggerClassName ? <button type="button" className={triggerClassName} disabled={disabled} title="邮件操作" aria-label="邮件操作"><Ellipsis size={14} /></button> : <Button size="icon" variant="ghost" disabled={disabled} title="邮件操作" aria-label="邮件操作"><Ellipsis /></Button>}</Dropdown.Trigger>
+    <Dropdown.Trigger asChild>{triggerClassName ? <button type="button" className={triggerClassName} disabled={disabled} title={t("mail.actions")} aria-label={t("mail.actions")}><Ellipsis size={14} /></button> : <Button size="icon" variant="ghost" disabled={disabled} title={t("mail.actions")} aria-label={t("mail.actions")}><Ellipsis /></Button>}</Dropdown.Trigger>
     <Dropdown.Portal>
       <Dropdown.Content className="mail-menu" align="end" sideOffset={5}>
-        <Dropdown.Item className="mail-menu-item" onSelect={() => action({ type: "read", value: !isRead })}>{isRead ? <Mail size={15} /> : <MailOpen size={15} />}{isRead ? "标为未读" : "标为已读"}</Dropdown.Item>
-        <Dropdown.Item className="mail-menu-item" onSelect={() => action({ type: "star", value: !isStarred })}><Star size={15} />{isStarred ? "取消星标" : "添加星标"}</Dropdown.Item>
-        <Dropdown.Item className="mail-menu-item" disabled={alreadyArchived} onSelect={() => action({ type: "archive" })}><Archive size={15} />归档邮件</Dropdown.Item>
+        <Dropdown.Item className="mail-menu-item" onSelect={() => action({ type: "read", value: !isRead })}>{isRead ? <Mail size={15} /> : <MailOpen size={15} />}{isRead ? t("mail.markUnread") : t("mail.markRead")}</Dropdown.Item>
+        <Dropdown.Item className="mail-menu-item" onSelect={() => action({ type: "star", value: !isStarred })}><Star size={15} />{isStarred ? t("mail.unstar") : t("mail.star")}</Dropdown.Item>
+        <Dropdown.Item className="mail-menu-item" disabled={alreadyArchived} onSelect={() => action({ type: "archive" })}><Archive size={15} />{t("mail.archive")}</Dropdown.Item>
         {destinations.length > 0 && <Dropdown.Sub>
-          <Dropdown.SubTrigger className="mail-menu-item"><FolderInput size={15} />移动到 <span className="ml-auto">›</span></Dropdown.SubTrigger>
-          <Dropdown.Portal><Dropdown.SubContent className="mail-menu max-h-72 overflow-auto" sideOffset={4}>{destinations.map((folder) => <Dropdown.Item key={folder.id} className="mail-menu-item" onSelect={() => action({ type: "move", folder_id: folder.id })}>{folder.name}</Dropdown.Item>)}</Dropdown.SubContent></Dropdown.Portal>
+          <Dropdown.SubTrigger className="mail-menu-item"><FolderInput size={15} />{t("mail.moveTo")} <span className="ml-auto">›</span></Dropdown.SubTrigger>
+          <Dropdown.Portal><Dropdown.SubContent className="mail-menu max-h-72 overflow-auto" sideOffset={4}>{destinations.map((folder) => <Dropdown.Item key={folder.id} className="mail-menu-item" onSelect={() => action({ type: "move", folder_id: folder.id })}>{folderLabel(folder, language)}</Dropdown.Item>)}</Dropdown.SubContent></Dropdown.Portal>
         </Dropdown.Sub>}
-        {ids.length === 1 && <Dropdown.Item className="mail-menu-item" onSelect={exportRaw}><Download size={15} />导出原文</Dropdown.Item>}
+        {ids.length === 1 && <Dropdown.Item className="mail-menu-item" onSelect={exportRaw}><Download size={15} />{t("mail.export")}</Dropdown.Item>}
         <Dropdown.Separator className="my-1 border-t border-border" />
-        <Dropdown.Item className="mail-menu-item text-destructive" onSelect={() => action({ type: "delete" })}><Trash2 size={15} />删除邮件</Dropdown.Item>
+        <Dropdown.Item className="mail-menu-item text-destructive" onSelect={() => action({ type: "delete" })}><Trash2 size={15} />{t("mail.delete")}</Dropdown.Item>
       </Dropdown.Content>
     </Dropdown.Portal>
   </Dropdown.Root>;

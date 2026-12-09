@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import { useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import * as Menu from "@radix-ui/react-menu";
 import { FolderPlus, Pencil, Trash2 } from "lucide-react";
@@ -18,6 +19,7 @@ export function FolderContextMenu({ folder, label, onEdit, className, style, chi
   style?: CSSProperties;
   children: ReactNode;
 }) {
+  const { t } = useI18n();
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const restoreFocus = useRef(false);
   const anchor = useMemo(() => position && {
@@ -55,14 +57,14 @@ export function FolderContextMenu({ folder, label, onEdit, className, style, chi
           onInteractOutside={() => { restoreFocus.current = false; }}
           onCloseAutoFocus={(event) => { if (!restoreFocus.current) event.preventDefault(); }}>
           {canCreate && <Menu.Item className="mail-menu-item" onSelect={() => choose({ type: "create", parent: folder })}>
-            <FolderPlus size={15} />{folder ? "新建子文件夹" : "新建文件夹"}
+            <FolderPlus size={15} />{folder ? t("folders.newChild") : t("folders.new")}
           </Menu.Item>}
           {canEdit && folder && <>
             <Menu.Item className="mail-menu-item" onSelect={() => choose({ type: "rename", folder })}>
-              <Pencil size={15} />重命名
+              <Pencil size={15} />{t("folders.rename")}
             </Menu.Item>
             <Menu.Item className="mail-menu-item text-destructive" onSelect={() => choose({ type: "delete", folder })}>
-              <Trash2 size={15} />删除文件夹
+              <Trash2 size={15} />{t("folders.delete")}
             </Menu.Item>
           </>}
         </Menu.Content>
@@ -72,8 +74,9 @@ export function FolderContextMenu({ folder, label, onEdit, className, style, chi
 }
 
 export function FolderEditor({ account, edit, onClose }: { account: Account; edit: FolderEdit; onClose: () => void }) {
+  const { t } = useI18n();
   const folder = edit.type === "create" ? edit.parent : edit.folder;
-  const title = edit.type === "rename" ? "重命名文件夹" : edit.type === "delete" ? "删除文件夹" : folder ? "新建子文件夹" : "新建文件夹";
+  const title = edit.type === "rename" ? t("folders.renameTitle") : edit.type === "delete" ? t("folders.delete") : folder ? t("folders.newChild") : t("folders.new");
   const initialName = edit.type === "rename"
     ? (edit.folder.delimiter ? edit.folder.name.split(edit.folder.delimiter).at(-1) : edit.folder.name) ?? ""
     : "";
@@ -83,7 +86,7 @@ export function FolderEditor({ account, edit, onClose }: { account: Account; edi
   const deleting = edit.type === "delete";
   const location = folder ? account.display_name + " / " + folder.name : account.display_name;
   const description = deleting
-    ? "将从服务器删除「" + edit.folder.name + "」。服务器可能会同时移除其中的邮件，此操作可能无法撤销。"
+    ? t("folders.deleteDescription", { name: edit.folder.name })
     : location;
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -110,15 +113,15 @@ export function FolderEditor({ account, edit, onClose }: { account: Account; edi
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }} title={title} description={description}>
     <form className="space-y-4" onSubmit={(event) => void submit(event)}>
       {!deleting && <label className="field-label">
-        文件夹名称
+        {t("folders.name")}
         <input autoFocus className="field-input" value={name} disabled={busy} required
           onChange={(event) => setName(event.target.value)} />
       </label>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
+        <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
         <Button type="submit" variant={deleting ? "destructive" : "default"} disabled={busy || (!deleting && !name.trim())}>
-          {busy ? "正在处理…" : deleting ? "删除" : edit.type === "rename" ? "保存" : "新建"}
+          {busy ? t("folders.working") : deleting ? t("common.delete") : edit.type === "rename" ? t("common.save") : t("common.new")}
         </Button>
       </div>
     </form>

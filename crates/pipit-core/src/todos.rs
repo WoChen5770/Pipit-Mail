@@ -1,3 +1,4 @@
+use crate::i18n;
 mod reminders;
 mod time;
 
@@ -63,7 +64,7 @@ fn find(db: &Connection, id: &str) -> Result<Todo> {
         todo_row,
     )
     .optional()?
-    .ok_or_else(|| CoreError::NotFound("待办已不存在".into()))
+    .ok_or_else(|| CoreError::NotFound(i18n::pick("待办已不存在", "Todo no longer exists").into()))
 }
 
 pub fn list(database: &Database) -> Result<Vec<Todo>> {
@@ -107,7 +108,7 @@ pub fn save_for_message(
         let subject: String = tx.query_row(
             "SELECT subject FROM messages WHERE id=?1 AND is_deleted=0",
             [message_id], |row| row.get(0),
-        ).optional()?.ok_or_else(|| CoreError::NotFound("原邮件已不可用".into()))?;
+        ).optional()?.ok_or_else(|| CoreError::NotFound(i18n::pick("原邮件已不可用", "The original message is no longer available").into()))?;
         time::validate(fields)?;
         let reminder = time::schedule(fields, None, now)?;
         let id = Uuid::new_v4().to_string();
@@ -165,7 +166,9 @@ pub fn delete(database: &Database, id: &str) -> Result<()> {
 
 fn require_todo(changed: usize) -> Result<()> {
     if changed == 0 {
-        return Err(CoreError::NotFound("待办已不存在".into()));
+        return Err(CoreError::NotFound(
+            i18n::pick("待办已不存在", "Todo no longer exists").into(),
+        ));
     }
     Ok(())
 }

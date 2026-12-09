@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     database::Database,
     recipient_evidence::{self, MatchedAlias},
@@ -14,10 +15,12 @@ pub struct MailAddress {
 }
 
 pub fn parse_address(value: &str) -> Result<lettre::Address> {
-    value
-        .trim()
-        .parse()
-        .map_err(|_| CoreError::InvalidInput(format!("邮箱地址无效（{value}）")))
+    value.trim().parse().map_err(|_| {
+        CoreError::InvalidInput(i18n::format!(
+            "邮箱地址无效（{value}）",
+            "Invalid email address ({value})"
+        ))
+    })
 }
 
 pub fn normalize_address(value: &str) -> Result<String> {
@@ -805,7 +808,9 @@ fn read_mail_list_base<T>(
         MailView::Starred | MailView::Folder => None,
     };
     if matches!(request.view, MailView::Folder) && request.folder_id.is_none() {
-        return Err(CoreError::InvalidInput("请选择邮件文件夹".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick("请选择邮件文件夹", "Choose a mail folder").into(),
+        ));
     }
     let folder_id = request
         .folder_id
@@ -884,7 +889,7 @@ pub fn headers(database: &Database, id: &str) -> Result<MessageHeaders> {
                 recipient_matches: RecipientMatches::default(),
             }),
         ).optional()?;
-        let mut headers = row.ok_or_else(|| CoreError::NotFound("邮件已不存在".into()))?;
+        let mut headers = row.ok_or_else(|| CoreError::NotFound(i18n::pick("邮件已不存在", "Message no longer exists").into()))?;
         headers.recipient_matches = match_recipients(db, id, &headers.summary.account_id)?;
         Ok(headers)
     })
@@ -897,7 +902,9 @@ pub fn recipient_matches(database: &Database, id: &str) -> Result<RecipientMatch
                 row.get(0)
             })
             .optional()?
-            .ok_or_else(|| CoreError::NotFound("邮件已不存在".into()))?;
+            .ok_or_else(|| {
+                CoreError::NotFound(i18n::pick("邮件已不存在", "Message no longer exists").into())
+            })?;
         match_recipients(db, id, &account_id)
     })
 }

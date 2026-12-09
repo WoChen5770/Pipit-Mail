@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     blobs::BlobReader,
     events::CoreEvent,
@@ -128,7 +129,11 @@ impl MailSync {
                 attachment_row,
             )
             .optional()?
-            .ok_or_else(|| CoreError::NotFound("附件已不存在".into()))
+            .ok_or_else(|| {
+                CoreError::NotFound(
+                    i18n::pick("附件已不存在", "Attachment no longer exists").into(),
+                )
+            })
         })
     }
 
@@ -146,7 +151,15 @@ impl MailSync {
             .collect::<std::result::Result<_, _>>()
             .ok()
             .filter(|parts: &Vec<_>| !parts.is_empty() && parts.iter().all(|part| *part > 0))
-            .ok_or_else(|| CoreError::Storage("附件的 MIME 部分编号无效".into()))?;
+            .ok_or_else(|| {
+                CoreError::Storage(
+                    i18n::pick(
+                        "附件的 MIME 部分编号无效",
+                        "Invalid MIME part number for the attachment",
+                    )
+                    .into(),
+                )
+            })?;
         self.progress(id, 0, attachment.size);
         let cached = self
             .cached_path(&attachment.message_id)
@@ -207,7 +220,13 @@ impl MailSync {
                     if offset == 0 && entry.size == 0 {
                         break;
                     }
-                    return Err(CoreError::Network("IMAP 附件下载中断，请重试".into()));
+                    return Err(CoreError::Network(
+                        i18n::pick(
+                            "IMAP 附件下载中断，请重试",
+                            "The IMAP attachment download was interrupted. Try again.",
+                        )
+                        .into(),
+                    ));
                 };
                 let bytes = data.len();
                 raw.extend(data);
@@ -218,22 +237,34 @@ impl MailSync {
                 }
             }
             let _ = imap_request(connection.session.logout()).await;
-            let parsed = MessageParser::default()
-                .parse(&raw)
-                .ok_or_else(|| CoreError::Storage("无法解析附件的 MIME 数据".into()))?;
+            let parsed = MessageParser::default().parse(&raw).ok_or_else(|| {
+                CoreError::Storage(
+                    i18n::pick(
+                        "无法解析附件的 MIME 数据",
+                        "Could not read the attachment’s MIME data",
+                    )
+                    .into(),
+                )
+            })?;
             let part = parsed.root_part();
             return Ok(part_bytes(&parsed, part));
         }
-        Err(CoreError::NotFound("服务器上的附件已移动或不存在".into()))
+        Err(CoreError::NotFound(
+            i18n::pick(
+                "服务器上的附件已移动或不存在",
+                "The attachment moved on the server or no longer exists",
+            )
+            .into(),
+        ))
     }
 
     pub fn open_cached_attachment(&self, entry: &AttachmentEntry) -> Result<BlobReader> {
-        self.blobs.open_attachment(
-            entry
-                .hash
-                .as_deref()
-                .ok_or_else(|| CoreError::NotFound("附件尚未下载".into()))?,
-        )
+        self.blobs
+            .open_attachment(entry.hash.as_deref().ok_or_else(|| {
+                CoreError::NotFound(
+                    i18n::pick("附件尚未下载", "Attachment has not been downloaded").into(),
+                )
+            })?)
     }
 
     pub fn save_cached_attachment(&self, entry: &AttachmentEntry, path: &Path) -> Result<()> {
@@ -254,11 +285,23 @@ impl MailSync {
         let entry = self.attachment(id)?;
         let mime = entry
             .preview_type()
-            .ok_or_else(|| CoreError::InvalidInput("此附件类型不支持内嵌预览".into()))?
+            .ok_or_else(|| {
+                CoreError::InvalidInput(
+                    i18n::pick(
+                        "此附件类型不支持内嵌预览",
+                        "This attachment type cannot be previewed in the app",
+                    )
+                    .into(),
+                )
+            })?
             .to_owned();
         if entry.size > 25 * 1024 * 1024 {
             return Err(CoreError::InvalidInput(
-                "请选择用系统应用打开此大附件".into(),
+                i18n::pick(
+                    "请选择用系统应用打开此大附件",
+                    "Open this large attachment with a system app",
+                )
+                .into(),
             ));
         }
         let mut bytes = Vec::new();

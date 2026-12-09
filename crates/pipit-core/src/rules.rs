@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     database::Database,
     email_ai::enqueue_auto_arrival,
@@ -109,7 +110,13 @@ pub fn save(database: &Database, mut rule: Rule) -> Result<Rule> {
         || rule.actions.is_empty()
         || rule.actions.len() > 16
     {
-        return Err(CoreError::InvalidInput("请填写规则名称、条件和操作".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "请填写规则名称、条件和操作",
+                "Enter a rule name, conditions and actions",
+            )
+            .into(),
+        ));
     }
     for condition in &mut rule.conditions {
         condition.value = condition.value.trim().into();
@@ -118,7 +125,9 @@ pub fn save(database: &Database, mut rule: Rule) -> Result<Rule> {
             || (condition.field == Field::HasAttachment
                 && !matches!(condition.value.as_str(), "true" | "false"))
         {
-            return Err(CoreError::InvalidInput("请填写有效的匹配条件".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("请填写有效的匹配条件", "Enter a valid matching condition").into(),
+            ));
         }
     }
     database.with_connection(|db| {
@@ -131,7 +140,13 @@ pub fn save(database: &Database, mut rule: Rule) -> Result<Rule> {
                     |row| row.get::<_, bool>(0),
                 )?;
                 if !exists {
-                    return Err(CoreError::InvalidInput("请选择有效的目标邮件文件夹".into()));
+                    return Err(CoreError::InvalidInput(
+                        i18n::pick(
+                            "请选择有效的目标邮件文件夹",
+                            "Choose a valid destination folder",
+                        )
+                        .into(),
+                    ));
                 }
             }
         }
@@ -150,7 +165,9 @@ pub fn save(database: &Database, mut rule: Rule) -> Result<Rule> {
                     |row| row.get(0),
                 )
                 .optional()?
-                .ok_or_else(|| CoreError::NotFound("规则已不存在".into()))?;
+                .ok_or_else(|| {
+                    CoreError::NotFound(i18n::pick("规则已不存在", "Rule no longer exists").into())
+                })?;
         }
         let mode = match rule.match_mode {
             MatchMode::All => "all",
@@ -193,7 +210,11 @@ pub fn reorder(database: &Database, ids: &[String]) -> Result<()> {
             transaction.query_row("SELECT count(*) FROM rules", [], |row| row.get(0))?;
         if count != ids.len() || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
             return Err(CoreError::InvalidInput(
-                "规则列表已变更，请刷新后重试".into(),
+                i18n::pick(
+                    "规则列表已变更，请刷新后重试",
+                    "The rule list changed. Refresh and try again.",
+                )
+                .into(),
             ));
         }
         for (priority, id) in ids.iter().enumerate() {
@@ -202,7 +223,9 @@ pub fn reorder(database: &Database, ids: &[String]) -> Result<()> {
                 params![id, priority],
             )? != 1
             {
-                return Err(CoreError::NotFound("规则已不存在".into()));
+                return Err(CoreError::NotFound(
+                    i18n::pick("规则已不存在", "Rule no longer exists").into(),
+                ));
             }
         }
         transaction.commit()?;
@@ -411,7 +434,7 @@ impl MailSync {
     pub async fn run_rules(&self, folder_id: &str) -> Result<RunResult> {
         let (account, ids, rules) = self.database.with_connection(|db| {
             let account: String = db.query_row("SELECT account_id FROM folders WHERE id=?1 AND selectable=1", [folder_id], |row| row.get(0))
-                .optional()?.ok_or_else(|| CoreError::NotFound("邮件文件夹已不存在".into()))?;
+                .optional()?.ok_or_else(|| CoreError::NotFound(i18n::pick("邮件文件夹已不存在", "Mail folder no longer exists").into()))?;
             let mut statement = db.prepare("SELECT id FROM messages m WHERE m.is_deleted=0 AND m.account_id=?2
                 AND (m.move_to=?1 OR EXISTS(SELECT 1 FROM message_folders mf WHERE mf.message_id=m.id AND mf.folder_id=?1 AND mf.folder_id IS NOT m.move_from)) ORDER BY m.date DESC")?;
             let rows = statement.query_map(params![folder_id,account], |row| row.get::<_,String>(0))?;
@@ -477,5 +500,5 @@ fn bad_json(index: usize, error: serde_json::Error) -> rusqlite::Error {
 }
 
 fn json_error() -> CoreError {
-    CoreError::Internal("无法保存客户端规则".into())
+    CoreError::Internal(i18n::pick("无法保存客户端规则", "Could not save the rule").into())
 }

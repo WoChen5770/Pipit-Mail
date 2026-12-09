@@ -49,7 +49,7 @@ pub(super) fn send(
         Ok(Ok(()))
     })();
     result.unwrap_or_else(|error| {
-        eprintln!("Windows 待办提醒失败 {error}");
+        eprintln!("Windows todo reminder failed: {error}");
         Err(DeliveryFailure::Failed)
     })
 }

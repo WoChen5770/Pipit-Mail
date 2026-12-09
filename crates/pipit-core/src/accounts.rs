@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     blobs::BlobStore,
     database::Database,
@@ -137,7 +138,11 @@ impl Accounts {
         self.database.with_connection(|db| {
             db.query_row(&format!("{SELECT} WHERE id=?1"), [id], read_account)
                 .optional()?
-                .ok_or_else(|| CoreError::NotFound("邮箱账户已不存在".into()))
+                .ok_or_else(|| {
+                    CoreError::NotFound(
+                        i18n::pick("邮箱账户已不存在", "Mail account no longer exists").into(),
+                    )
+                })
         })
     }
 
@@ -154,7 +159,11 @@ impl Accounts {
         if let Some(credential) = candidate {
             if settings.auth_type != credential.kind() {
                 return Err(CoreError::InvalidInput(
-                    "请选择密码登录或通过浏览器授权".into(),
+                    i18n::pick(
+                        "请选择密码登录或通过浏览器授权",
+                        "Choose password sign-in or authorize in your browser",
+                    )
+                    .into(),
                 ));
             }
             verify(&settings, &credential.secret(), false).await
@@ -222,7 +231,9 @@ impl Accounts {
             .map_err(|_| submission_in_progress())?;
         let (original, settings) = self.prepare(id, draft)?;
         if settings.auth_type != AuthType::Oauth2 {
-            return Err(CoreError::InvalidInput("请选择 OAuth 登录".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("请选择 OAuth 登录", "Choose OAuth sign-in").into(),
+            ));
         }
         let saved_client_secret = match (&original, client_secret) {
             (_, Some(secret)) => Some(secret),
@@ -271,7 +282,11 @@ impl Accounts {
             settings.apply_setup(profile)?;
         } else if profile.is_some() {
             return Err(CoreError::InvalidInput(
-                "已保存的账户使用编辑器中的服务器设置".into(),
+                i18n::pick(
+                    "已保存的账户使用编辑器中的服务器设置",
+                    "Use the server settings shown in the editor for this saved account",
+                )
+                .into(),
             ));
         }
         settings.validate()?;
@@ -283,14 +298,18 @@ impl Accounts {
                 || previous.imap.host != settings.imap.host
             {
                 return Err(CoreError::InvalidInput(
-                    "请添加新账户以连接另一个邮箱地址、用户名或 IMAP 服务器".into(),
+                    i18n::pick("请添加新账户以连接另一个邮箱地址、用户名或 IMAP 服务器", "Add a new account to connect a different email address, username or IMAP server").into(),
                 ));
             }
             if settings.provider != ProviderDialect::Generic
                 && (previous.imap != settings.imap || previous.smtp != settings.smtp)
             {
                 return Err(CoreError::InvalidInput(
-                    "此账户使用已保存的 IMAP 和 SMTP 设置".into(),
+                    i18n::pick(
+                        "此账户使用已保存的 IMAP 和 SMTP 设置",
+                        "This account uses its saved IMAP and SMTP settings",
+                    )
+                    .into(),
                 ));
             }
         }
@@ -312,7 +331,11 @@ impl Accounts {
         if let Some(original) = &original {
             if self.get(&id)?.settings != original.settings {
                 return Err(CoreError::InvalidInput(
-                    "账户设置已变更，请重新打开并保存".into(),
+                    i18n::pick(
+                        "账户设置已变更，请重新打开并保存",
+                        "Account settings changed. Reopen the account editor and try saving again.",
+                    )
+                    .into(),
                 ));
             }
         }
@@ -423,7 +446,11 @@ impl Accounts {
         let latest = self.get(&account.id)?;
         if latest.settings.auth_type != account.settings.auth_type {
             return Err(CoreError::Authentication(
-                "账户登录方式已变更，请重试".into(),
+                i18n::pick(
+                    "账户登录方式已变更，请重试",
+                    "The account sign-in method changed. Try again.",
+                )
+                .into(),
             ));
         }
         let reauth_required = latest.auth_state == AuthState::ReauthRequired;
@@ -505,10 +532,15 @@ impl Accounts {
     }
 
     fn write_credential(&self, id: &str, credential: &Credential) -> Result<()> {
-        let encoded = zeroize::Zeroizing::new(
-            serde_json::to_string(credential)
-                .map_err(|_| CoreError::Internal("无法编码账户凭据".into()))?,
-        );
+        let encoded = zeroize::Zeroizing::new(serde_json::to_string(credential).map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "无法编码账户凭据",
+                    "Could not encode the account credentials",
+                )
+                .into(),
+            )
+        })?);
         self.secrets.set(id, SecretKind::MailCredential, &encoded)
     }
 
@@ -536,7 +568,11 @@ fn password_credential(provider: ProviderDialect, value: Secret) -> Result<Crede
     };
     if value.expose().is_empty() || value.expose().chars().any(char::is_control) {
         return Err(CoreError::InvalidInput(
-            "请填写有效的密码、授权码或应用专用密码".into(),
+            i18n::pick(
+                "请填写有效的密码、授权码或应用专用密码",
+                "Enter a valid password, authorization code or app password",
+            )
+            .into(),
         ));
     }
     Ok(Credential::Password(value.expose().into()))
@@ -544,15 +580,31 @@ fn password_credential(provider: ProviderDialect, value: Secret) -> Result<Crede
 
 fn credentials_required(kind: AuthType) -> CoreError {
     match kind {
-        AuthType::Password => {
-            CoreError::Authentication("请填写账户密码、授权码或应用专用密码".into())
-        }
-        AuthType::Oauth2 => CoreError::ReauthorizationRequired("请通过浏览器重新授权此账户".into()),
+        AuthType::Password => CoreError::Authentication(
+            i18n::pick(
+                "请填写账户密码、授权码或应用专用密码",
+                "Enter the account password, authorization code or app password",
+            )
+            .into(),
+        ),
+        AuthType::Oauth2 => CoreError::ReauthorizationRequired(
+            i18n::pick(
+                "请通过浏览器重新授权此账户",
+                "Authorize this account again in your browser",
+            )
+            .into(),
+        ),
     }
 }
 
 fn submission_in_progress() -> CoreError {
-    CoreError::InvalidInput("正在验证并保存邮箱账户，请稍候".into())
+    CoreError::InvalidInput(
+        i18n::pick(
+            "正在验证并保存邮箱账户，请稍候",
+            "The account is being verified and saved. Wait for it to finish.",
+        )
+        .into(),
+    )
 }
 
 async fn verify(settings: &AccountSettings, secret: &Secret, retry_imap: bool) -> Result<()> {
@@ -580,10 +632,24 @@ async fn verify(settings: &AccountSettings, secret: &Secret, retry_imap: bool) -
         )?;
         if !tokio::time::timeout(NETWORK_TIMEOUT, transport.test_connection())
             .await
-            .map_err(|_| CoreError::Network("SMTP 连接超时，请检查地址和网络".into()))?
+            .map_err(|_| {
+                CoreError::Network(
+                    i18n::pick(
+                        "SMTP 连接超时，请检查地址和网络",
+                        "The SMTP connection timed out. Check the server address and network.",
+                    )
+                    .into(),
+                )
+            })?
             .map_err(smtp_error)?
         {
-            return Err(CoreError::Network("SMTP 已连接但未通过会话检测".into()));
+            return Err(CoreError::Network(
+                i18n::pick(
+                    "SMTP 已连接但未通过会话检测",
+                    "SMTP connected but failed the session check",
+                )
+                .into(),
+            ));
         }
         Ok(())
     };
@@ -616,7 +682,7 @@ impl AccountSettings {
                 || (!profile.allow_username_override && self.username != self.email)
             {
                 return Err(CoreError::InvalidInput(
-                    "设置与所选服务商不匹配，请重新选择服务商".into(),
+                    i18n::pick("设置与所选服务商不匹配，请重新选择服务商", "These settings do not match the selected provider. Select the provider again.").into(),
                 ));
             }
             if !profile
@@ -624,10 +690,22 @@ impl AccountSettings {
                 .iter()
                 .any(|option| option.auth_type == self.auth_type)
             {
-                return Err(CoreError::InvalidInput("该服务商不支持此登录方式".into()));
+                return Err(CoreError::InvalidInput(
+                    i18n::pick(
+                        "该服务商不支持此登录方式",
+                        "This provider does not support this sign-in method",
+                    )
+                    .into(),
+                ));
             }
         } else if self.provider != ProviderDialect::Generic {
-            return Err(CoreError::InvalidInput("请选择邮箱服务商或手动设置".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick(
+                    "请选择邮箱服务商或手动设置",
+                    "Choose a mail provider or manual setup",
+                )
+                .into(),
+            ));
         }
         Ok(())
     }
@@ -648,22 +726,38 @@ impl AccountSettings {
             || self.display_name.chars().any(char::is_control)
         {
             return Err(CoreError::InvalidInput(
-                "请填写有效的邮箱地址和登录名".into(),
+                i18n::pick(
+                    "请填写有效的邮箱地址和登录名",
+                    "Enter a valid email address and username",
+                )
+                .into(),
             ));
         }
         if !matches!(self.sync_window_days, 0 | 30 | 90 | 365) {
-            return Err(CoreError::InvalidInput("请选择有效的同步时间范围".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("请选择有效的同步时间范围", "Choose a valid sync range").into(),
+            ));
         }
         if self.color.len() != 7
             || !self.color.starts_with('#')
             || !self.color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             return Err(CoreError::InvalidInput(
-                "账户颜色应为六位十六进制颜色值".into(),
+                i18n::pick(
+                    "账户颜色应为六位十六进制颜色值",
+                    "Use a six-digit hex color for the account",
+                )
+                .into(),
             ));
         }
         if !self.provider.supports_auth_type(self.auth_type) {
-            return Err(CoreError::InvalidInput("该服务商不支持此登录方式".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick(
+                    "该服务商不支持此登录方式",
+                    "This provider does not support this sign-in method",
+                )
+                .into(),
+            ));
         }
         self.imap.validate("IMAP")?;
         self.smtp.validate("SMTP")?;
@@ -671,7 +765,11 @@ impl AccountSettings {
             && !approved_oauth_endpoints(self.provider, &self.imap, &self.smtp)
         {
             return Err(CoreError::InvalidInput(
-                "OAuth 需要此服务商认可的 IMAP 和 SMTP 服务器设置".into(),
+                i18n::pick(
+                    "OAuth 需要此服务商认可的 IMAP 和 SMTP 服务器设置",
+                    "OAuth requires the IMAP and SMTP settings supported by this provider",
+                )
+                .into(),
             ));
         }
         self.auto_saves_sent = self.provider.saves_sent_on_server(self.auto_saves_sent);

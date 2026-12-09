@@ -1,3 +1,5 @@
+import type { MessageKey } from "../lib/i18n/types";
+import { useI18n } from "../lib/i18n";
 import { useEffect, useEffectEvent, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { ArrowDown, ArrowUp, ArrowUpDown, EyeOff, MailCheck, Pencil, Search, Star, UserMinus, UserPlus, UsersRound, X } from "lucide-react";
@@ -9,19 +11,15 @@ import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 
 const PAGE_SIZE = 100;
-const sourceLabels: Record<ContactSource, string> = { saved: "已保存", mail: "从邮件识别" };
+const sourceLabels: Record<ContactSource, MessageKey> = { saved: "contacts.saved", mail: "compose.recognized" };
 type DirectoryLoad = "refresh" | "more";
-const sortColumns: { field: ContactSort; label: string; className?: string }[] = [
-  { field: "name", label: "名称 / 邮箱" },
-  { field: "received", label: "来信", className: "contact-number" },
-  { field: "unread", label: "未读", className: "contact-number" },
-  { field: "sent", label: "发信", className: "contact-number" },
-  { field: "recent", label: "最近往来", className: "contact-last" },
+const sortColumns: { field: ContactSort; label: MessageKey; className?: string }[] = [
+  { field: "name", label: "contacts.nameOrEmail" },
+  { field: "received", label: "mail.received", className: "contact-number" },
+  { field: "unread", label: "mail.unread", className: "contact-number" },
+  { field: "sent", label: "mail.sent", className: "contact-number" },
+  { field: "recent", label: "contacts.recent", className: "contact-last" },
 ];
-const formatCount = new Intl.NumberFormat("zh-CN").format;
-const fullDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "long", timeStyle: "medium" });
-const shortTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-const shortDate = new Intl.DateTimeFormat("sv-SE", { month: "2-digit", day: "2-digit" });
 
 function DetailTooltip({ value, children }: { value: ReactNode; children: ReactElement }) {
   return <Tooltip.Root>
@@ -33,12 +31,13 @@ function DetailTooltip({ value, children }: { value: ReactNode; children: ReactE
 }
 
 function CorrespondenceTime({ timestamp }: { timestamp: number | null }) {
-  if (timestamp === null) return <span aria-label="暂无往来">—</span>;
+  const { t, formatDateTime, formatRelativeDate, formatTime } = useI18n();
+  if (timestamp === null) return <span aria-label={t("contacts.noHistory")}>—</span>;
   const date = new Date(timestamp * 1000);
-  const full = fullDate.format(date);
-  const day = date.toDateString() === new Date().toDateString() ? "今天" : shortDate.format(date);
+  const full = formatDateTime(date, { dateStyle: "long", timeStyle: "medium" });
+  const day = formatRelativeDate(date, new Date(), { month: "2-digit", day: "2-digit" });
   return <DetailTooltip value={full}>
-    <time className="contact-time" dateTime={date.toISOString()} tabIndex={0} aria-label={full}>{day} {shortTime.format(date)}</time>
+    <time className="contact-time" dateTime={date.toISOString()} tabIndex={0} aria-label={full}>{day} {formatTime(date)}</time>
   </DetailTooltip>;
 }
 
@@ -50,6 +49,7 @@ function ContactRow({ contact, showSource, edit, cancelSave, open, onCompose }: 
   open: (direction: CorrespondenceDirection, filter?: "unread") => void;
   onCompose: (recipient: MailAddress) => void;
 }) {
+  const { t, formatNumber: formatCount } = useI18n();
   const [updating, setUpdating] = useState(false);
   const name = contact.display_name || contact.email;
   const saved = contact.source === "saved";
@@ -70,35 +70,35 @@ function ContactRow({ contact, showSource, edit, cancelSave, open, onCompose }: 
     <td><div className="contact-identity">
       {contact.display_name && <span className="contact-name truncate" title={contact.display_name}>{contact.display_name}</span>}
       <DetailTooltip value={<>
-        点击向此地址写邮件
+        {t("contacts.compose")}
         <span className="mt-0.5 block text-muted-foreground" aria-hidden="true">{contact.email}</span>
       </>}>
         <button type="button" className="contact-address truncate" data-named={Boolean(contact.display_name)}
           onClick={() => onCompose({ name: contact.display_name, address: contact.email })}>{contact.email}</button>
       </DetailTooltip>
-      {showSource && <span className="contact-source">{sourceLabels[contact.source]}</span>}
+      {showSource && <span className="contact-source">{t(sourceLabels[contact.source])}</span>}
     </div></td>
-    <td className="contact-number"><button type="button" className="contact-count" aria-label={`${name}，来信 ${formatCount(contact.received_count)} 封`} onClick={() => open("received")}>{formatCount(contact.received_count)}</button></td>
+    <td className="contact-number"><button type="button" className="contact-count" aria-label={t("contacts.receivedCount", { name, count: formatCount(contact.received_count) })} onClick={() => open("received")}>{formatCount(contact.received_count)}</button></td>
     <td className="contact-number"><button type="button" className="contact-count contact-unread" data-unread={contact.unread_count > 0}
-      aria-label={`${name}，未读 ${formatCount(contact.unread_count)} 封`} onClick={() => open("received", "unread")}>{formatCount(contact.unread_count)}</button></td>
-    <td className="contact-number"><button type="button" className="contact-count" aria-label={`${name}，发信 ${formatCount(contact.sent_count)} 封`} onClick={() => open("sent")}>{formatCount(contact.sent_count)}</button></td>
+      aria-label={t("contacts.unreadCount", { name, count: formatCount(contact.unread_count) })} onClick={() => open("received", "unread")}>{formatCount(contact.unread_count)}</button></td>
+    <td className="contact-number"><button type="button" className="contact-count" aria-label={t("contacts.sentCount", { name, count: formatCount(contact.sent_count) })} onClick={() => open("sent")}>{formatCount(contact.sent_count)}</button></td>
     <td className="contact-last"><CorrespondenceTime timestamp={contact.last_correspondence_at} /></td>
     <td><div className="contact-actions">
       {saved && <button type="button" className="contact-action" aria-pressed={contact.is_starred} aria-disabled={updating}
-        title={contact.is_starred ? "取消星标联系人" : "标为星标联系人"} aria-label={name + "，星标联系人"}
+        title={contact.is_starred ? t("contacts.unstar") : t("contacts.star")} aria-label={t("contacts.starNamed", { name })}
         onClick={() => void updateFlags(() => command("set_contact_starred", { contactId: contact.id, starred: !contact.is_starred }))}>
         <Star size={15} fill={contact.is_starred ? "currentColor" : "none"} aria-hidden="true" />
       </button>}
-      <button type="button" className="contact-action" title="将来信全部标为已读" aria-label={name + "，将来信全部标为已读"} aria-disabled={!canMarkRead}
+      <button type="button" className="contact-action" title={t("contacts.markAllRead")} aria-label={t("contacts.contactAction", { name, action: t("contacts.markAllRead") })} aria-disabled={!canMarkRead}
         onClick={() => { if (canMarkRead) void updateFlags(() => command("mark_contact_received_read", { contactId: contact.id })); }}>
         <MailCheck size={15} aria-hidden="true" />
       </button>
-      <button type="button" className="contact-action" title={saved ? "编辑联系人" : "保存联系人"}
-        aria-label={name + (saved ? "，编辑联系人" : "，保存联系人")} onClick={edit}>
+      <button type="button" className="contact-action" title={saved ? t("contacts.edit") : t("contacts.save")}
+        aria-label={t("contacts.contactAction", { name, action: t(saved ? "contacts.edit" : "contacts.save") })} onClick={edit}>
         {saved ? <Pencil size={14} aria-hidden="true" /> : <UserPlus size={15} aria-hidden="true" />}
       </button>
-      <button type="button" className="contact-action contact-action-delete" title={saved ? "取消保存" : "隐藏"}
-        aria-label={name + (saved ? "，取消保存" : "，隐藏")} aria-disabled={updating}
+      <button type="button" className="contact-action contact-action-delete" title={saved ? t("contacts.unsave") : t("contacts.hide")}
+        aria-label={t("contacts.contactAction", { name, action: t(saved ? "contacts.unsave" : "contacts.hide") })} aria-disabled={updating}
         onClick={() => {
           if (updating) return;
           if (saved) cancelSave();
@@ -113,6 +113,7 @@ function ContactRow({ contact, showSource, edit, cancelSave, open, onCompose }: 
 function ContactEditor({ contact, close, saved, cancelSave }: {
   contact: Contact; close: () => void; saved: () => void; cancelSave: () => void;
 }) {
+  const { t } = useI18n();
   const editing = contact.source === "saved";
   const [name, setName] = useState(contact.display_name);
   const [busy, setBusy] = useState(false);
@@ -127,21 +128,22 @@ function ContactEditor({ contact, close, saved, cancelSave }: {
     }
     catch (reason) { setError((reason as Error).message); setBusy(false); }
   };
-  return <Dialog open onOpenChange={(open) => { if (!open && !busy) close(); }} title={editing ? "编辑联系人" : "保存联系人"}>
+  return <Dialog open onOpenChange={(open) => { if (!open && !busy) close(); }} title={editing ? t("contacts.edit") : t("contacts.save")}>
     <form className="mt-4 space-y-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <label className="field-label">显示名称<input className="field-input" value={name} maxLength={200} disabled={busy} onChange={(event) => setName(event.target.value)} placeholder="可选" /></label>
-      <label className="field-label">邮箱地址<input className="field-input" value={contact.email} readOnly /></label>
+      <label className="field-label">{t("contacts.displayName")}<input className="field-input" value={name} maxLength={200} disabled={busy} onChange={(event) => setName(event.target.value)} placeholder={t("contacts.optional")} /></label>
+      <label className="field-label">{t("contacts.email")}<input className="field-input" value={contact.email} readOnly /></label>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
-        {editing && <Button type="button" variant="ghost" size="sm" className="mr-auto text-destructive" disabled={busy} onClick={cancelSave}><UserMinus />取消保存</Button>}
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={close}>取消</Button>
-        <Button type="submit" size="sm" disabled={busy}>{busy ? "正在保存…" : "保存"}</Button>
+        {editing && <Button type="button" variant="ghost" size="sm" className="mr-auto text-destructive" disabled={busy} onClick={cancelSave}><UserMinus />{t("contacts.unsave")}</Button>}
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={close}>{t("common.cancel")}</Button>
+        <Button type="submit" size="sm" disabled={busy}>{busy ? t("common.saving") : t("common.save")}</Button>
       </div>
     </form>
   </Dialog>;
 }
 
 function CancelContactSave({ contact, close, canceled }: { contact: Contact; close: () => void; canceled: () => void }) {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const cancelSave = async () => {
@@ -150,13 +152,13 @@ function CancelContactSave({ contact, close, canceled }: { contact: Contact; clo
     try { await command("cancel_contact_save", { id: contact.id }); canceled(); }
     catch (reason) { setError((reason as Error).message); setBusy(false); }
   };
-  return <Dialog open onOpenChange={(open) => { if (!open && !busy) close(); }} title="取消保存联系人"
-    description="如果还有此地址的来信，它会回到「从邮件识别」。">
+  return <Dialog open onOpenChange={(open) => { if (!open && !busy) close(); }} title={t("contacts.unsaveTitle")}
+    description={t("contacts.unsaveHint")}>
     <p className="break-all text-sm">{contact.display_name && <strong className="mr-2">{contact.display_name}</strong>}{contact.email}</p>
     {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
     <div className="mt-5 flex justify-end gap-2">
-      <Button variant="outline" size="sm" disabled={busy} onClick={close}>取消</Button>
-      <Button variant="destructive" size="sm" disabled={busy} onClick={() => void cancelSave()}>{busy ? "正在处理…" : "取消保存"}</Button>
+      <Button variant="outline" size="sm" disabled={busy} onClick={close}>{t("common.cancel")}</Button>
+      <Button variant="destructive" size="sm" disabled={busy} onClick={() => void cancelSave()}>{busy ? t("folders.working") : t("contacts.unsave")}</Button>
     </div>
   </Dialog>;
 }
@@ -165,6 +167,7 @@ export function Contacts({ searchInput, onCompose }: {
   searchInput?: RefObject<HTMLInputElement | null>;
   onCompose: (recipient: MailAddress) => void;
 }) {
+  const { t, plural, formatNumber } = useI18n();
   const mailRevision = useWorkspace((state) => state.revision);
   const contactRevision = useWorkspace((state) => state.contactRevision);
   const selectedId = useWorkspace((state) => state.selectedContactId);
@@ -254,24 +257,24 @@ export function Contacts({ searchInput, onCompose }: {
 
   return <main className="utility-pane contacts-pane">
     <header className="pane-header contacts-header" data-tauri-drag-region>
-      <div className="contacts-heading"><h1>联系人</h1><span className="list-subtitle" role="status">{page ? `${formatCount(page.total)} 位联系人` : loading ? "正在载入…" : ""}</span></div>
+      <div className="contacts-heading"><h1>{t("navigation.contacts")}</h1><span className="list-subtitle" role="status">{page ? plural(page.total, "contacts.totalOne", "contacts.total", { count: formatNumber(page.total) }) : loading ? t("drafts.loadingMore") : ""}</span></div>
       <div className="search-input contacts-search"><Search size={14.5} aria-hidden="true" />
-        <input ref={searchInput} value={query} aria-label="搜索联系人" placeholder="搜索名称或邮箱" onChange={(event) => setFilters({ query: event.target.value })} />
-        {query && <button type="button" aria-label="清空联系人搜索" onClick={() => { setFilters({ query: "" }); searchInput?.current?.focus(); }}><X size={14} /></button>}
+        <input ref={searchInput} value={query} aria-label={t("contacts.search")} placeholder={t("contacts.searchHint")} onChange={(event) => setFilters({ query: event.target.value })} />
+        {query && <button type="button" aria-label={t("contacts.clearSearch")} onClick={() => { setFilters({ query: "" }); searchInput?.current?.focus(); }}><X size={14} /></button>}
       </div>
     </header>
-    {!searching && <div className="contacts-categories" role="group" aria-label="联系人分类">
+    {!searching && <div className="contacts-categories" role="group" aria-label={t("contacts.source")}>
       {(["saved", "mail"] as const).map((category) => <button type="button" key={category}
-        aria-pressed={source === category} onClick={() => setFilters({ source: category })}>{sourceLabels[category]}</button>)}
+        aria-pressed={source === category} onClick={() => setFilters({ source: category })}>{t(sourceLabels[category])}</button>)}
     </div>}
-    {page?.preparing && <p className="contacts-status" role="status">正在整理本地来信和往来记录。</p>}
-    {error && <div className="contacts-status flex items-center gap-2"><p role="alert" className="text-destructive">{error}</p><Button variant="ghost" size="sm" onClick={() => { setEditorError(""); setRetry((value) => value + 1); }}>重试</Button></div>}
-    {!rows.length && !error && <div className="empty-state"><UsersRound size={30} strokeWidth={1.4} /><h2>{loading ? "正在载入联系人…" : searching ? "未找到联系人" : source === "saved" ? "还没有已保存的联系人" : "暂无从邮件识别的联系人"}</h2>
-      {!loading && <p>{!native ? "请在桌面应用中查看联系人" : searching ? "试试其他名称或邮箱地址" : source === "saved" ? "可在阅读邮件时保存发件人。" : "同步本地来信后，外部发件人会显示在这里。"}</p>}
+    {page?.preparing && <p className="contacts-status" role="status">{t("contacts.preparing")}</p>}
+    {error && <div className="contacts-status flex items-center gap-2"><p role="alert" className="text-destructive">{error}</p><Button variant="ghost" size="sm" onClick={() => { setEditorError(""); setRetry((value) => value + 1); }}>{t("common.retry")}</Button></div>}
+    {!rows.length && !error && <div className="empty-state"><UsersRound size={30} strokeWidth={1.4} /><h2>{loading ? t("contacts.loading") : searching ? t("contacts.noResults") : source === "saved" ? t("contacts.noSaved") : t("contacts.noRecognized")}</h2>
+      {!loading && <p>{!native ? t("contacts.desktopOnly") : searching ? t("contacts.searchAgain") : source === "saved" ? t("contacts.howToSave") : t("contacts.howToRecognize")}</p>}
     </div>}
     {page && rows.length > 0 && <div className="utility-scroll contacts-scroll">
       <Tooltip.Provider delayDuration={350}>
-        <table className="contacts-list" aria-label={searching ? "联系人搜索结果" : sourceLabels[source]} aria-busy={busy}>
+        <table className="contacts-list" aria-label={searching ? t("contacts.results") : t(sourceLabels[source])} aria-busy={busy}>
           <colgroup><col /><col className="contact-number-col" span={3} /><col className="contact-last-col" /><col className="contact-actions-col" /></colgroup>
           <thead><tr>
             {sortColumns.map(({ field, label, className }) => {
@@ -280,13 +283,13 @@ export function Contacts({ searchInput, onCompose }: {
               const nextOrder = sorted ? (order === "asc" ? "desc" : "asc") : (field === "name" ? "asc" : "desc");
               const Icon = sorted ? (order === "asc" ? ArrowUp : ArrowDown) : ArrowUpDown;
               return <th key={field} scope="col" className={className} aria-sort={sorted ? direction : undefined}>
-                <button type="button" className="contact-column-sort" title={`按${label}${nextOrder === "asc" ? "升序" : "降序"}`}
+                <button type="button" className="contact-column-sort" title={t(nextOrder === "asc" ? "contacts.sortAsc" : "contacts.sortDesc", { label: t(label) })}
                   onClick={() => setFilters({ sort: field, order: nextOrder })}>
-                  {label}<Icon size={11} aria-hidden="true" />
+                  <span>{t(label)}</span><Icon size={11} aria-hidden="true" />
                 </button>
               </th>;
             })}
-            <th scope="col"><span className="sr-only">联系人操作</span></th>
+            <th scope="col"><span className="sr-only">{t("contacts.actions")}</span></th>
           </tr></thead>
           <tbody>{rows.map((contact) => <ContactRow key={contact.id} contact={contact} showSource={searching} onCompose={onCompose}
             edit={() => select(contact.id)} cancelSave={() => setCanceling(contact)}
@@ -294,7 +297,7 @@ export function Contacts({ searchInput, onCompose }: {
         </table>
       </Tooltip.Provider>
       {rows.length < page.total && <Button className="mx-auto mt-4 block" variant="outline" size="sm" aria-disabled={busy}
-        onClick={() => { if (!busy) more.current?.(); }}>{current?.pending === "more" ? "正在载入…" : "显示更多联系人"}</Button>}
+        onClick={() => { if (!busy) more.current?.(); }}>{current?.pending === "more" ? t("drafts.loadingMore") : t("contacts.loadMore")}</Button>}
     </div>}
     {active && active.id === selectedId && <ContactEditor key={active.id} contact={active} close={() => select(null)}
       saved={() => { select(null); useWorkspace.getState().invalidateContacts(); }} cancelSave={() => { setCanceling(active); select(null); }} />}

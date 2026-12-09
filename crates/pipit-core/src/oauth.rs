@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     config::DEFAULT_GMAIL_CLIENT_ID, provider::ProviderDialect, secrets::Secret, CoreError, Result,
 };
@@ -35,7 +36,7 @@ impl Provider {
                 token: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
                 scope: "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access",
             }),
-            _ => Err(CoreError::InvalidInput("此服务商不支持 OAuth 登录".into())),
+            _ => Err(CoreError::InvalidInput(i18n::pick("此服务商不支持 OAuth 登录", "This provider does not support OAuth sign-in").into())),
         }
     }
 }
@@ -80,7 +81,15 @@ impl OAuthClient {
             .https_only(true)
             .timeout(Duration::from_secs(25))
             .build()
-            .map_err(|_| CoreError::Internal("无法初始化 OAuth 网络客户端".into()))?;
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "无法初始化 OAuth 网络客户端",
+                        "Could not initialize the OAuth client",
+                    )
+                    .into(),
+                )
+            })?;
         Ok(Self { http })
     }
 
@@ -96,12 +105,24 @@ impl OAuthClient {
         let client_id = client_id.trim();
         if client_id.is_empty() || client_id.chars().any(char::is_whitespace) {
             return Err(CoreError::InvalidInput(
-                "请在设置中填写有效的桌面应用 Client ID".into(),
+                i18n::pick(
+                    "请在设置中填写有效的桌面应用 Client ID",
+                    "Enter a valid desktop app Client ID in Settings",
+                )
+                .into(),
             ));
         }
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
-            .map_err(|_| CoreError::Internal("无法打开本地 OAuth 回调端口".into()))?;
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "无法打开本地 OAuth 回调端口",
+                        "Could not open the local OAuth callback port",
+                    )
+                    .into(),
+                )
+            })?;
         let port = listener.local_addr()?.port();
         let redirect = format!("http://127.0.0.1:{port}/callback");
         let verifier = Secret::new(format!(
@@ -111,8 +132,11 @@ impl OAuthClient {
         ));
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.expose().as_bytes()));
         let state = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let mut authorization = Url::parse(provider.authorize)
-            .map_err(|_| CoreError::Internal("OAuth 授权地址无效".into()))?;
+        let mut authorization = Url::parse(provider.authorize).map_err(|_| {
+            CoreError::Internal(
+                i18n::pick("OAuth 授权地址无效", "Invalid OAuth authorization URL").into(),
+            )
+        })?;
         authorization.query_pairs_mut().extend_pairs([
             ("response_type", "code"),
             ("client_id", client_id),
@@ -139,7 +163,15 @@ impl OAuthClient {
             wait_for_callback(listener, port, &state),
         )
         .await
-        .map_err(|_| CoreError::Authentication("授权超时，请重新打开浏览器登录".into()))??;
+        .map_err(|_| {
+            CoreError::Authentication(
+                i18n::pick(
+                    "授权超时，请重新打开浏览器登录",
+                    "Authorization timed out. Open your browser to sign in again.",
+                )
+                .into(),
+            )
+        })??;
         let mut form = vec![
             ("client_id", client_id),
             ("grant_type", "authorization_code"),
@@ -160,7 +192,7 @@ impl OAuthClient {
             .refresh_token
             .filter(|token| !token.is_empty())
             .ok_or_else(|| {
-                CoreError::Authentication("OAuth 未返回刷新令牌，请撤销旧授权后重新授权".into())
+                CoreError::Authentication(i18n::pick("OAuth 未返回刷新令牌，请撤销旧授权后重新授权", "OAuth returned no refresh token. Revoke the previous grant and authorize again.").into())
             })?;
         Ok(OAuthCredential {
             access_token,
@@ -214,15 +246,28 @@ impl OAuthClient {
             .form(form)
             .send()
             .await
-            .map_err(|_| CoreError::Network("无法连接 OAuth 令牌服务，请检查网络".into()))?;
+            .map_err(|_| {
+                CoreError::Network(
+                    i18n::pick(
+                        "无法连接 OAuth 令牌服务，请检查网络",
+                        "Could not reach the OAuth token service. Check the network.",
+                    )
+                    .into(),
+                )
+            })?;
         let status = response.status();
         if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
             return Err(token_service_unavailable());
         }
-        let tokens: TokenResponse = response
-            .json()
-            .await
-            .map_err(|_| CoreError::Network("OAuth 服务返回了无效的响应，请稍后重试".into()))?;
+        let tokens: TokenResponse = response.json().await.map_err(|_| {
+            CoreError::Network(
+                i18n::pick(
+                    "OAuth 服务返回了无效的响应，请稍后重试",
+                    "The OAuth service returned an invalid response. Try again later.",
+                )
+                .into(),
+            )
+        })?;
         if tokens.error.is_some() || !status.is_success() {
             return Err(token_response_error(tokens.error.as_deref(), refreshing));
         }
@@ -236,17 +281,23 @@ fn token_response_error(code: Option<&str>, refreshing: bool) -> CoreError {
         Some("invalid_grant" | "interaction_required" | "consent_required" | "login_required")
             if refreshing =>
         {
-            CoreError::ReauthorizationRequired("服务商要求重新授权，请在浏览器中登录此邮箱".into())
+            CoreError::ReauthorizationRequired(i18n::pick("服务商要求重新授权，请在浏览器中登录此邮箱", "The provider requires reauthorization. Sign in to this mailbox in your browser.").into())
         }
         Some("invalid_client" | "unauthorized_client" | "invalid_scope") => {
-            CoreError::InvalidInput("OAuth 应用配置被服务商拒绝，请检查 Client ID 和权限".into())
+            CoreError::InvalidInput(i18n::pick("OAuth 应用配置被服务商拒绝，请检查 Client ID 和权限", "The provider rejected the OAuth app configuration. Check the Client ID and permissions.").into())
         }
-        _ => CoreError::Authentication("服务商未签发 OAuth 令牌，请重试".into()),
+        _ => CoreError::Authentication(i18n::pick("服务商未签发 OAuth 令牌，请重试", "The provider did not issue an OAuth token. Try again.").into()),
     }
 }
 
 fn token_service_unavailable() -> CoreError {
-    CoreError::Network("OAuth 服务暂时不可用，请稍后重试".into())
+    CoreError::Network(
+        i18n::pick(
+            "OAuth 服务暂时不可用，请稍后重试",
+            "The OAuth service is temporarily unavailable. Try again later.",
+        )
+        .into(),
+    )
 }
 
 fn client_secret_for<'a>(
@@ -277,7 +328,11 @@ fn access_token(tokens: &TokenResponse) -> Result<(String, i64)> {
             chrono::Utc::now().timestamp().saturating_add(seconds),
         )),
         _ => Err(CoreError::Network(
-            "OAuth 服务未返回有效的访问令牌，请稍后重试".into(),
+            i18n::pick(
+                "OAuth 服务未返回有效的访问令牌，请稍后重试",
+                "The OAuth service did not return a valid access token. Try again later.",
+            )
+            .into(),
         )),
     }
 }
@@ -293,17 +348,26 @@ async fn wait_for_callback(listener: TcpListener, port: u16, state: &str) -> Res
         let (status, message, result) = match request {
             Ok(Some(Ok(code))) => (
                 "200 OK",
-                "授权已返回 Pipit Mail，可以关闭此页面。",
+                i18n::pick(
+                    "授权已返回 Pipit Mail，可以关闭此页面。",
+                    "Authorization was returned to Pipit Mail. You can close this page.",
+                ),
                 Some(Ok(code)),
             ),
             Ok(Some(Err(error))) => (
                 "200 OK",
-                "授权未完成，请返回 Pipit Mail。",
+                i18n::pick(
+                    "授权未完成，请返回 Pipit Mail。",
+                    "Authorization was not completed. Return to Pipit Mail.",
+                ),
                 Some(Err(error)),
             ),
             _ => (
                 "400 Bad Request",
-                "此请求不是有效的 Pipit Mail OAuth 回调。",
+                i18n::pick(
+                    "此请求不是有效的 Pipit Mail OAuth 回调。",
+                    "This request is not a valid Pipit Mail OAuth callback.",
+                ),
                 None,
             ),
         };
@@ -367,7 +431,11 @@ fn parse_callback(request: &str, port: u16, expected_state: &str) -> Option<Resu
     }
     if fields.iter().any(|(key, _)| key == "error") {
         return Some(Err(CoreError::Authentication(
-            "服务商拒绝了授权，或授权已取消".into(),
+            i18n::pick(
+                "服务商拒绝了授权，或授权已取消",
+                "The provider denied authorization or the request was cancelled",
+            )
+            .into(),
         )));
     }
     let code: Vec<_> = fields.iter().filter(|(key, _)| key == "code").collect();

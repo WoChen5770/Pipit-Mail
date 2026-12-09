@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{database::Database, CoreError, Result};
 use mail_parser::decoders::html::html_to_text;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -81,7 +82,13 @@ pub fn save_dedicated(
 
 fn validate_html(html: &mut String) -> Result<()> {
     if html.len() > 100_000 {
-        return Err(CoreError::InvalidInput("签名正文最多 100 KB".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "签名正文最多 100 KB",
+                "The signature body can be up to 100 KB",
+            )
+            .into(),
+        ));
     }
     normalize_html(html);
     Ok(())

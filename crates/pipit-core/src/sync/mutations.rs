@@ -1,4 +1,5 @@
 use super::{envelope::Location, MailSync};
+use crate::i18n;
 use crate::{
     mailbox::update_unread,
     protocol::{imap_request, ImapConnection},
@@ -93,7 +94,9 @@ impl MailSync {
         correspondence: bool,
     ) -> Result<()> {
         if ids.is_empty() {
-            return Err(CoreError::InvalidInput("请选择至少一封邮件".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("请选择至少一封邮件", "Select at least one message").into(),
+            ));
         }
         let accounts = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
@@ -161,8 +164,9 @@ pub(crate) fn enqueue(
     )?.query_row(
         [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),
     ).optional()?;
-    let (account_id, read, star, deleted, move_from, move_to) =
-        record.ok_or_else(|| CoreError::NotFound("邮件已不存在".into()))?;
+    let (account_id, read, star, deleted, move_from, move_to) = record.ok_or_else(|| {
+        CoreError::NotFound(i18n::pick("邮件已不存在", "Message no longer exists").into())
+    })?;
     if deleted {
         return Ok(None);
     }
@@ -194,12 +198,20 @@ pub(crate) fn enqueue(
                         .or_else(|| locations.first())
                         .map(|location| location.folder_id.as_str())
                 })
-                .ok_or_else(|| CoreError::NotFound("找不到邮件所在的文件夹".into()))?;
+                .ok_or_else(|| {
+                    CoreError::NotFound(
+                        i18n::pick(
+                            "找不到邮件所在的文件夹",
+                            "Could not find the message’s folder",
+                        )
+                        .into(),
+                    )
+                })?;
             let destination: Option<(String, String)> = match action {
                 Mutation::Move { folder_id } => {
                     let target = db.query_row("SELECT id,name FROM folders WHERE id=?1 AND account_id=?2 AND selectable=1",
                         params![folder_id, account_id], |row| Ok((row.get(0)?,row.get(1)?))).optional()?;
-                    Some(target.ok_or_else(|| CoreError::InvalidInput("请选择同一账户中的文件夹".into()))?)
+                    Some(target.ok_or_else(|| CoreError::InvalidInput(i18n::pick("请选择同一账户中的文件夹", "Choose a folder in the same account").into()))?)
                 }
                 Mutation::Archive => db.query_row(
                     "SELECT id,name FROM folders WHERE account_id=?1 AND selectable=1 AND
@@ -240,7 +252,11 @@ pub(crate) fn enqueue(
             )?;
             if source_or_target_is_being_deleted {
                 return Err(CoreError::InvalidInput(
-                    "相关文件夹正在删除，请稍后重试".into(),
+                    i18n::pick(
+                        "相关文件夹正在删除，请稍后重试",
+                        "A related folder is being deleted. Try again later.",
+                    )
+                    .into(),
                 ));
             }
             if let Some((to_id, to_name)) = destination.filter(|(target, _)| target != source) {
@@ -277,7 +293,11 @@ pub(crate) fn enqueue(
 }
 
 fn encode(value: &PendingAction) -> Result<String> {
-    serde_json::to_string(value).map_err(|_| CoreError::Internal("无法编码邮件操作".into()))
+    serde_json::to_string(value).map_err(|_| {
+        CoreError::Internal(
+            i18n::pick("无法编码邮件操作", "Could not encode the mail action").into(),
+        )
+    })
 }
 
 pub(super) async fn drain(
@@ -294,7 +314,7 @@ pub(super) async fn drain(
         let rows = statement.query_map([account], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?)))?;
         rows.map(|row| {
             let (id, message_id, payload) = row?;
-            let action = serde_json::from_str(&payload).map_err(|_| CoreError::Storage("本地邮件操作无法读取".into()))?;
+            let action = serde_json::from_str(&payload).map_err(|_| CoreError::Storage(i18n::pick("本地邮件操作无法读取", "Could not read a local mail action").into()))?;
             Ok(Pending { id, message_id, action })
         }).collect::<Result<Vec<_>>>()
     })?;
@@ -391,7 +411,11 @@ async fn select_location(connection: &mut ImapConnection, location: &Location) -
     let folder = imap_request(connection.session.select(&location.name)).await?;
     if folder.uid_validity != Some(location.uidvalidity) {
         return Err(CoreError::Network(
-            "邮件文件夹已在服务器重建，正在重新同步".into(),
+            i18n::pick(
+                "邮件文件夹已在服务器重建，正在重新同步",
+                "The server recreated the folder. Syncing it again.",
+            )
+            .into(),
         ));
     }
     Ok(())
@@ -428,7 +452,11 @@ pub(crate) async fn expunge(connection: &mut ImapConnection, uid: u32) -> Result
         let flagged = imap_request(connection.search_uids("DELETED")).await?;
         if flagged.iter().any(|other| *other != uid) {
             return Err(CoreError::Network(
-                "服务器有其他待删除邮件，暂缓执行此操作".into(),
+                i18n::pick(
+                    "服务器有其他待删除邮件，暂缓执行此操作",
+                    "Other messages are pending deletion on the server. This action will wait.",
+                )
+                .into(),
             ));
         }
         set_flags(connection, uid, true, "\\Deleted").await?;
@@ -436,7 +464,11 @@ pub(crate) async fn expunge(connection: &mut ImapConnection, uid: u32) -> Result
         if flagged.iter().any(|other| *other != uid) {
             set_flags(connection, uid, false, "\\Deleted").await?;
             return Err(CoreError::Network(
-                "服务器有其他待删除邮件，暂缓执行此操作".into(),
+                i18n::pick(
+                    "服务器有其他待删除邮件，暂缓执行此操作",
+                    "Other messages are pending deletion on the server. This action will wait.",
+                )
+                .into(),
             ));
         }
         imap_request(async {
@@ -492,9 +524,15 @@ async fn transfer(
     }
     let state = &state;
     let remote = imap_request(connection.session.select(&state.to_name)).await?;
-    let validity = remote
-        .uid_validity
-        .ok_or_else(|| CoreError::Network("目标文件夹缺少 UIDVALIDITY".into()))?;
+    let validity = remote.uid_validity.ok_or_else(|| {
+        CoreError::Network(
+            i18n::pick(
+                "目标文件夹缺少 UIDVALIDITY",
+                "The destination folder did not provide UIDVALIDITY",
+            )
+            .into(),
+        )
+    })?;
     let previous = state
         .target
         .as_ref()
@@ -518,14 +556,28 @@ async fn transfer(
                 .max()
                 .unwrap_or(0)
                 .checked_add(1)
-                .ok_or_else(|| CoreError::Network("目标文件夹邮件 UID 已达上限".into()))?,
+                .ok_or_else(|| {
+                    CoreError::Network(
+                        i18n::pick(
+                            "目标文件夹邮件 UID 已达上限",
+                            "The destination folder reached its message UID limit",
+                        )
+                        .into(),
+                    )
+                })?,
         };
         let mut fingerprint = previous.and_then(|target| target.fingerprint.clone());
         select_location(connection, source).await?;
         if fingerprint.is_none() && provider_id.is_none() {
             fingerprint = wire_hash(connection, source.uid).await?;
             if fingerprint.is_none() {
-                return Err(CoreError::Network("无法确认待移动邮件仍在源文件夹".into()));
+                return Err(CoreError::Network(
+                    i18n::pick(
+                        "无法确认待移动邮件仍在源文件夹",
+                        "Could not confirm that the message is still in the source folder",
+                    )
+                    .into(),
+                ));
             }
         }
         let mut target = CopyTarget {
@@ -544,7 +596,13 @@ async fn transfer(
         store_move(sync, &entry.id, state, &target)?;
         let current = imap_request(connection.session.select(&state.to_name)).await?;
         if current.uid_validity != Some(validity) {
-            return Err(CoreError::Network("目标邮件文件夹已在服务器重建".into()));
+            return Err(CoreError::Network(
+                i18n::pick(
+                    "目标邮件文件夹已在服务器重建",
+                    "The server recreated the destination folder",
+                )
+                .into(),
+            ));
         }
         destination_uid = resolve_target(connection, &target, provider_id.as_deref()).await?;
     }
@@ -553,7 +611,7 @@ async fn transfer(
             return Ok(());
         }
         return Err(CoreError::Network(
-            "正在等待服务器确认目标邮件，源邮件将保留".into(),
+            i18n::pick("正在等待服务器确认目标邮件，源邮件将保留", "Waiting for the server to confirm the destination copy. The original will be kept.").into(),
         ));
     };
     if let Some(source) = source {
@@ -638,7 +696,11 @@ async fn ensure_archive(
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| CoreError::Network("无法创建归档文件夹".into())))
+    Err(last_error.unwrap_or_else(|| {
+        CoreError::Network(
+            i18n::pick("无法创建归档文件夹", "Could not create an Archive folder").into(),
+        )
+    }))
 }
 
 fn archive_create_candidates(target: &str, delimiter: &str) -> Vec<String> {
@@ -742,7 +804,11 @@ async fn copy_or_move(
 ) -> Result<Option<(u32, u32)>> {
     if mailbox.chars().any(char::is_control) {
         return Err(CoreError::InvalidInput(
-            "IMAP 文件夹名称包含无效字符".into(),
+            i18n::pick(
+                "IMAP 文件夹名称包含无效字符",
+                "The IMAP folder name contains invalid characters",
+            )
+            .into(),
         ));
     }
     let operation = if connection.capabilities.has_str("MOVE") {

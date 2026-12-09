@@ -2,6 +2,7 @@ use super::{
     message::{EmailText, MAX_INPUT_BYTES},
     TargetLanguage,
 };
+use crate::i18n;
 use crate::{CoreError, Result};
 use chrono::{DateTime, Datelike, Days, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone};
 use regex::Regex;
@@ -81,7 +82,13 @@ pub(super) fn excerpt_for_model(email: &EmailText) -> Result<Option<EmailText>> 
         return Ok(None);
     }
     if budget < 1024 {
-        return Err(CoreError::InvalidInput("邮件主题过长，无法生成摘要".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "邮件主题过长，无法生成摘要",
+                "The subject is too long to summarize this message",
+            )
+            .into(),
+        ));
     }
     let body = &email.body;
     let head_end = char_boundary_at_or_before(body, budget / 2);
@@ -173,20 +180,32 @@ pub(super) fn summary_instruction(language: TargetLanguage) -> String {
     )
 }
 
-pub(super) fn parse_summary(
-    text: String,
-    email: &EmailText,
-    sent: Option<mail_parser::DateTime>,
-) -> Result<EmailSummary> {
+pub(super) fn model_json(text: &str) -> &str {
     let trimmed = text.trim();
-    let json = trimmed
+    trimmed
         .strip_prefix("```json")
         .or_else(|| trimmed.strip_prefix("```JSON"))
         .or_else(|| trimmed.strip_prefix("```"))
         .and_then(|fenced| fenced.strip_suffix("```"))
         .unwrap_or(trimmed)
-        .trim();
-    let invalid_summary = || CoreError::Network("模型返回的摘要格式有误，请重试".into());
+        .trim()
+}
+
+pub(super) fn parse_summary(
+    text: String,
+    email: &EmailText,
+    sent: Option<mail_parser::DateTime>,
+) -> Result<EmailSummary> {
+    let json = model_json(&text);
+    let invalid_summary = || {
+        CoreError::Network(
+            i18n::pick(
+                "模型返回的摘要格式有误，请重试",
+                "The model returned an invalid summary. Try again.",
+            )
+            .into(),
+        )
+    };
     if !json.starts_with('{') {
         return Err(invalid_summary());
     }

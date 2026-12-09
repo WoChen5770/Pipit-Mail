@@ -1,4 +1,5 @@
 use super::config::parse_calendar_date;
+use crate::i18n;
 use crate::{CoreError, Result};
 use chrono::{DateTime, Days, Local, NaiveDate, TimeDelta, TimeZone};
 
@@ -16,7 +17,13 @@ pub(super) fn custom_window(start_date: &str, end_date: &str) -> Result<Window> 
     let start = parse_calendar_date(start_date)?;
     let end = parse_calendar_date(end_date)?;
     if start > end {
-        return Err(CoreError::InvalidInput("开始日期不能晚于结束日期".into()));
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "开始日期不能晚于结束日期",
+                "The start date must be on or before the end date",
+            )
+            .into(),
+        ));
     }
     Ok((
         day_start(start)?,
@@ -39,5 +46,5 @@ fn day_start(date: NaiveDate) -> Result<i64> {
 }
 
 fn invalid_window() -> CoreError {
-    CoreError::InvalidInput("日期范围无效".into())
+    CoreError::InvalidInput(i18n::pick("日期范围无效", "Invalid date range").into())
 }

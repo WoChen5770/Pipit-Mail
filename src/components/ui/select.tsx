@@ -6,6 +6,7 @@ import { cn } from "../../lib/utils";
 export interface SelectOption {
   value: string;
   label: string;
+  lang?: string;
   disabled?: boolean;
 }
 
@@ -49,7 +50,7 @@ export function Select({
   const renderOption = (option: SelectOption) => (
     <Dropdown.RadioItem key={option.value} value={option.value} disabled={option.disabled}
       className="mail-menu-item select-menu-item" title={option.label}>
-      <span className="select-menu-label">{option.label}</span>
+      <span className="select-menu-label" lang={option.lang}>{option.label}</span>
       <Dropdown.ItemIndicator className="select-menu-check">
         <Check size={13} strokeWidth={2.5} aria-hidden="true" />
       </Dropdown.ItemIndicator>
@@ -71,7 +72,7 @@ export function Select({
             data-placeholder={isPlaceholder ? "true" : undefined}
           >
             {icon}
-            <span className="select-trigger-label">{text}</span>
+            <span className="select-trigger-label" lang={selected?.lang}>{text}</span>
             <ChevronDown size={14} className="select-trigger-chevron" aria-hidden="true" />
           </button>
         </Dropdown.Trigger>

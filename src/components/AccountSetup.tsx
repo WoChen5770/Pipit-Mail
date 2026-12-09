@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { command } from "../lib/ipc";
 import type { SetupMatch } from "../lib/types";
@@ -7,6 +8,7 @@ import { Button } from "./ui/button";
 type Lookup = { stage: "matching" } | { stage: "discovering"; match: SetupMatch };
 
 export function AccountSetup() {
+  const { t } = useI18n();
   const [email, setEmail] = useState("");
   const [details, setDetails] = useState<SetupDetails | null>(null);
   const [lookup, setLookup] = useState<Lookup | null>(null);
@@ -68,7 +70,7 @@ export function AccountSetup() {
 
   const discovering = lookup?.stage === "discovering";
   return <form className="mt-4 space-y-4" noValidate onSubmit={(event) => void continueSetup(true, event)}>
-    <label className="field-label">邮箱地址
+    <label className="field-label">{t("contacts.email")}
       <input ref={address} className="field-input" inputMode="email" autoComplete="email" autoCapitalize="none"
         spellCheck={false} required value={email} aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined}
         onChange={(event) => {
@@ -80,14 +82,14 @@ export function AccountSetup() {
     </label>
     {error && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
     {lookup && <p role="status" className="text-sm text-muted-foreground">
-      {discovering ? "正在查找并检测 IMAP 和 SMTP 服务器…" : "正在识别邮箱服务商…"}
+      {discovering ? t("accounts.findingServers") : t("accounts.findingProvider")}
     </p>}
     <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
       <Button type="button" variant="outline" disabled={lookup?.stage === "matching"} onClick={() => {
         if (discovering) showDetails({ match: lookup.match, profile: null });
         else void continueSetup(false);
-      }}>{discovering ? "跳过并手动设置" : "手动设置"}</Button>
-      <Button type="submit" disabled={Boolean(lookup)}>继续</Button>
+      }}>{discovering ? t("accounts.skipToManual") : t("accounts.manual")}</Button>
+      <Button type="submit" disabled={Boolean(lookup)}>{t("accounts.continue")}</Button>
     </div>
   </form>;
 }

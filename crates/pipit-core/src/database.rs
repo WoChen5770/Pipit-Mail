@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{CoreError, Result};
 use rusqlite::Connection;
 use std::{path::Path, sync::Mutex, time::Duration};
@@ -53,7 +54,7 @@ impl Database {
         )?;
         if version > migrations.len() {
             return Err(CoreError::Storage(
-                "邮件数据库由较新的 Pipit Mail 创建，请升级应用".into(),
+                i18n::pick("邮件数据库由较新的 Pipit Mail 创建，请升级应用", "This mail database was created by a newer version of Pipit Mail. Update the app.").into(),
             ));
         }
         for (index, migration) in migrations.iter().enumerate().skip(version) {
@@ -71,10 +72,15 @@ impl Database {
     }
 
     pub fn with_connection<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|_| CoreError::Internal("数据库连接锁不可用".into()))?;
+        let mut connection = self.connection.lock().map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "数据库连接锁不可用",
+                    "The database connection is temporarily unavailable",
+                )
+                .into(),
+            )
+        })?;
         f(&mut connection)
     }
 

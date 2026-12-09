@@ -1,6 +1,7 @@
 use crate::{todo_commands::now, AppState};
 use pipit_core::{
     events::{CoreEvent, EVENT_NAME},
+    i18n,
     todos::{self, ClaimedReminder, DeliveryFailure, ReminderClaim},
 };
 use std::{
@@ -45,7 +46,7 @@ pub(crate) fn start(app: &AppHandle) {
             let wait = match todos::next_reminder(&state.database) {
                 Ok(Some(next)) if next <= wall => {
                     if let Err(error) = dispatch_due(&handle, &state, catch_up_before).await {
-                        eprintln!("待办提醒处理失败 {error}");
+                        eprintln!("Could not process todo reminder: {error}");
                         CHECK_INTERVAL
                     } else {
                         continue;
@@ -54,7 +55,7 @@ pub(crate) fn start(app: &AppHandle) {
                 Ok(Some(next)) => Duration::from_secs((next - wall) as u64).min(CHECK_INTERVAL),
                 Ok(None) => CHECK_INTERVAL,
                 Err(error) => {
-                    eprintln!("无法读取待办提醒 {error}");
+                    eprintln!("Could not read todo reminders: {error}");
                     CHECK_INTERVAL
                 }
             };
@@ -137,16 +138,16 @@ async fn authorize(_app: &AppHandle) -> Result<(), DeliveryFailure> {
 
 #[cfg(target_os = "macos")]
 fn mac_failure(error: String) -> DeliveryFailure {
-    if error == super::macos_notifications::PERMISSION_DISABLED {
+    if super::macos_notifications::is_permission_disabled(&error) {
         DeliveryFailure::Denied
     } else {
-        eprintln!("macOS 待办提醒失败 {error}");
+        eprintln!("macOS todo reminder failed: {error}");
         DeliveryFailure::Failed
     }
 }
 
 async fn deliver(app: &AppHandle, reminder: &ClaimedReminder) -> Result<(), DeliveryFailure> {
-    let title = "Pipit Mail · 待办提醒";
+    let title = i18n::pick("Pipit Mail · 待办提醒", "Pipit Mail · Todo Reminder");
     let body: String = reminder
         .title
         .chars()
@@ -237,7 +238,10 @@ fn watch_resume(wake: Arc<TodoWake>) {
         )
     };
     if status != ERROR_SUCCESS {
-        eprintln!("无法注册 Windows 唤醒通知 {}", status.0);
+        eprintln!(
+            "Could not register for Windows wake notifications: {}",
+            status.0
+        );
     }
 }
 

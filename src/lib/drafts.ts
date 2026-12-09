@@ -1,4 +1,5 @@
-import type { Draft, MailAddress } from "./types";
+import type { Draft, MailAddress, UiLanguage } from "./types";
+import { translate } from "./i18n/catalog.ts";
 
 export interface DraftScope {
   account_id?: string;
@@ -67,4 +68,8 @@ export function draftItemTarget(item: DraftItem): DraftItemTarget {
 
 export function draftItemKey(item: DraftItem) {
   return item.remote ? JSON.stringify([item.account_id, item.folder_id, item.id]) : item.id;
+}
+
+export function draftSubject(item: DraftItem, language: UiLanguage) {
+  return item.subject.trim() || translate(language, "common.noSubject");
 }

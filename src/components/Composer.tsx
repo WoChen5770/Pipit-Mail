@@ -1,3 +1,5 @@
+import { getI18n, useI18n } from "../lib/i18n";
+import type { MessageKey } from "../lib/i18n/types";
 import { lazy, Suspense, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { ImagePlus, Paperclip, RefreshCw, Send, Signature as SignatureIcon, X } from "lucide-react";
@@ -24,7 +26,6 @@ const Editor = lazy(() => import("./Editor").then(({ Editor }) => ({ default: Ed
 
 const inlineOrigin = /Win/.test(navigator.platform) ? "http://pipit-cid.localhost" : "pipit-cid://localhost";
 const attachmentLimit = 25 * 1024 * 1024;
-const attachmentLimitError = "附件合计大小上限为 25 MiB。";
 const emptyRecipientInput = { to: "", cc: "", bcc: "" };
 
 interface ComposeSession {
@@ -96,9 +97,13 @@ function initialize(id: string, request: ComposeRequest, accounts: Account[], al
   const title = header?.subject ?? "";
   const prefix = request.kind === "forward" ? "Fwd: " : "Re: ";
   const subject = header && !(request.kind === "forward" ? /^(fwd?|转发):/i : /^(re|回复):/i).test(title) ? prefix + title : title;
-  const original = header ? ["发件人 " + (header.sender_name || header.sender_address),
-    "时间 " + new Date(header.date * 1000).toLocaleString(),
-    "收件人 " + header.to.map(({ address }) => address).join(", "), "主题 " + title].map(escapeHtml).join("<br>") : "";
+  const { t, formatDateTime } = getI18n();
+  const original = header ? [
+    t("compose.quoteFrom", { name: header.sender_name || header.sender_address }),
+    t("compose.quoteDate", { date: formatDateTime(header.date * 1000) }),
+    t("compose.quoteTo", { recipients: header.to.map(({ address }) => address).join(", ") }),
+    t("compose.quoteSubject", { subject: title }),
+  ].map(escapeHtml).join("<br>") : "";
   const html = header ? "<p></p><blockquote><p>" + original + "</p><p>" + escapeHtml(message?.text ?? "").replace(/\r?\n/g, "<br>") + "</p></blockquote>" : "<p></p>";
   const inReplyTo = isReply ? header?.message_id_header ?? null : null;
   return { id, account_id: accountId, subject, to, cc, bcc: [], html, asset_ids: [], recipient_input: emptyRecipientInput,
@@ -117,6 +122,7 @@ export function Composer(props: ComposerProps) {
 }
 
 function ComposeWindow({ request, onClose }: ComposerProps) {
+  const { t } = useI18n();
   const accounts = useAppStore((state) => state.accounts);
   const aliases = useAppStore((state) => state.aliases);
   const [settings, setSettings] = useState<{ signatures: AccountSignature[]; global: string; initialDraft: Draft } | null>(null);
@@ -181,13 +187,13 @@ function ComposeWindow({ request, onClose }: ComposerProps) {
         event.preventDefault();
       }
     }}
-    title={kind === "forward" ? "转发邮件" : kind === "new" ? "写邮件" : "回复邮件"} variant="compose">
+    title={kind === "forward" ? t("compose.forwardTitle") : kind === "new" ? t("compose.title") : t("compose.replyTitle")} variant="compose">
     {settings ? <ComposeForm request={request} accounts={accounts} aliases={aliases} {...settings}
       session={session} handle={form} onClose={onClose} />
       : loadError ? <div className="mt-4 space-y-3">
         <p role="alert" className="text-sm text-destructive">{loadError}</p>
-        <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>重试</Button>
-      </div> : <p role="status" className="py-8 text-sm text-muted-foreground">正在载入撰写窗口…</p>}
+        <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>{t("common.retry")}</Button>
+      </div> : <p role="status" className="py-8 text-sm text-muted-foreground">{t("compose.loadingWindow")}</p>}
   </Dialog>;
 }
 
@@ -195,12 +201,13 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
   request: ComposeRequest; accounts: Account[]; aliases: AccountAlias[]; signatures: AccountSignature[]; global: string; onClose: () => void;
   initialDraft: Draft; session: ComposeSession; handle: Ref<ComposeFormHandle>;
 }) {
+  const { t, formatNumber } = useI18n();
   const [draft, setDraft] = useState(initialDraft);
   const [assets, setAssets] = useState<ComposeAsset[] | null>(() => draft.asset_ids.length ? null : []);
   const [assetError, setAssetError] = useState("");
   const [assetAttempt, setAssetAttempt] = useState(0);
   const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<"compose.saved" | "compose.autosaved" | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [closeError, setCloseError] = useState("");
@@ -232,7 +239,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
   const busy = actionBusy;
   const actionBlocked = () => session.detached || Boolean(action.current || session.finished);
   const token = () => {
-    if (!session.backend) throw new Error("草稿编辑会话尚未就绪，请重试。");
+    if (!session.backend) throw new Error(t("compose.draftSessionUnavailable"));
     return session.backend.session_id;
   };
   useEffect(() => {
@@ -257,7 +264,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
   const update = (patch: Partial<Draft>) => {
     current.current = placeSignature({ ...current.current, ...patch });
     setDraft(current.current);
-    setStatus("");
+    setStatus(null);
   };
 
   const updateBody = (html: string, signatureChanged: boolean, userEdit: boolean, asset_ids = current.current.asset_ids) => {
@@ -282,7 +289,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
     saved.current = snapshot;
     if (!session.detached && current.current === snapshot) {
       setError("");
-      setStatus(immediate ? "草稿已保存" : "草稿已自动保存");
+      setStatus(immediate ? "compose.saved" : "compose.autosaved");
     }
   };
 
@@ -305,7 +312,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
       composing.current.blur();
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
     }
-    if (composing.current || editor.current?.flush() === false) throw new Error("请完成输入法编辑后重试。");
+    if (composing.current || editor.current?.flush() === false) throw new Error(t("compose.finishInput"));
   };
 
   const runAction = (terminal: boolean, perform: () => Promise<void>, reportError = setError) => {
@@ -394,7 +401,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
     const snapshot = current.current;
     if ((!snapshot.to.length && !snapshot.cc.length && !snapshot.bcc.length) ||
         Object.values(snapshot.recipient_input ?? emptyRecipientInput).some((value) => value.trim())) {
-      throw new Error("请添加收件人并按回车确认地址。");
+      throw new Error(t("compose.addRecipientFirst"));
     }
     await command("queue_send", { draft: snapshot, sessionId: token() });
   });
@@ -411,7 +418,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
         composeId: session.id, accountId: snapshot.account_id, inline, assetIds: snapshot.asset_ids,
       });
       if (!imported.length || session.detached) return;
-      if (attachmentBytes + imported.reduce((total, asset) => total + asset.size, 0) > attachmentLimit) throw new Error(attachmentLimitError);
+      if (attachmentBytes + imported.reduce((total, asset) => total + asset.size, 0) > attachmentLimit) throw new Error(getI18n().t("compose.attachmentLimit"));
       setAssets([...assets, ...imported]);
       update({ asset_ids: [...current.current.asset_ids, ...imported.map((entry) => entry.id)] });
       for (const file of imported.filter((entry) => entry.inline)) editor.current?.insertImage(inlineOrigin + "/compose/" + file.id, file.filename);
@@ -469,7 +476,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
     if (sendSeparately) {
       const snapshot = current.current;
       if (snapshot.cc.length || snapshot.bcc.length || snapshot.recipient_input?.cc.trim() || snapshot.recipient_input?.bcc.trim()) {
-        setError("清空抄送和密送后才能分别发送。");
+        setError(t("compose.clearCcToSendSeparately"));
         return;
       }
       setShowCc(false);
@@ -487,119 +494,123 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
       onCompositionStartCapture={(event) => { if (event.target instanceof HTMLElement) composing.current = event.target; }}
       onCompositionEndCapture={() => { composing.current = null; }}>
       <div className="compose-envelope">
-        <Addresses label="收件人" values={draft.to} text={input.to} disabled={busy} {...contactSuggestions}
+        <Addresses label={t("compose.to")} values={draft.to} text={input.to} disabled={busy} {...contactSuggestions}
           change={(to) => update({ to })} changeText={(value) => updateRecipientInput("to", value)}
           actions={!separate && (!showCc || !showBcc) && <div className="compose-recipient-actions">
-            {!separate && !showCc && <Button type="button" variant="ghost" size="sm" aria-label="添加抄送" disabled={busy} onClick={() => setShowCc(true)}>抄送</Button>}
-            {!separate && !showBcc && <Button type="button" variant="ghost" size="sm" aria-label="添加密送" disabled={busy} onClick={() => setShowBcc(true)}>密送</Button>}
+            {!separate && !showCc && <Button type="button" variant="ghost" size="sm" aria-label={t("compose.addCc")} disabled={busy} onClick={() => setShowCc(true)}>{t("compose.cc")}</Button>}
+            {!separate && !showBcc && <Button type="button" variant="ghost" size="sm" aria-label={t("compose.addBcc")} disabled={busy} onClick={() => setShowBcc(true)}>{t("compose.bcc")}</Button>}
           </div>} />
-        {showCc && <Addresses label="抄送" values={draft.cc} text={input.cc} disabled={busy} autoFocus={!draft.cc.length && !input.cc} {...contactSuggestions}
+        {showCc && <Addresses label={t("compose.cc")} values={draft.cc} text={input.cc} disabled={busy} autoFocus={!draft.cc.length && !input.cc} {...contactSuggestions}
           change={(cc) => update({ cc })} changeText={(value) => updateRecipientInput("cc", value)} />}
-        {showBcc && <Addresses label="密送" values={draft.bcc} text={input.bcc} disabled={busy} autoFocus={!draft.bcc.length && !input.bcc} {...contactSuggestions}
+        {showBcc && <Addresses label={t("compose.bcc")} values={draft.bcc} text={input.bcc} disabled={busy} autoFocus={!draft.bcc.length && !input.bcc} {...contactSuggestions}
           change={(bcc) => update({ bcc })} changeText={(value) => updateRecipientInput("bcc", value)} />}
-        {(draft.to.length > 1 || separate) && <div className="compose-delivery-mode" role="group" aria-label="发送方式">
-          <span className="compose-label" aria-hidden="true">发送方式</span>
+        {(draft.to.length > 1 || separate) && <div className="compose-delivery-mode" role="group" aria-label={t("compose.deliveryMode")}>
+          <span className="compose-label" aria-hidden="true">{t("compose.deliveryMode")}</span>
           <label>
             <input name={deliveryModeId} type="radio" checked={!separate} disabled={busy} onChange={() => setDeliveryMode(false)} />
-            一起发送
+            {t("compose.sendTogether")}
           </label>
           <label>
             <input name={deliveryModeId} type="radio" checked={separate} disabled={busy || hasCopies}
               aria-describedby={hasCopies ? deliveryModeId + "-hint" : undefined} onChange={() => setDeliveryMode(true)} />
-            分别发送
+            {t("compose.sendSeparately")}
           </label>
-          {hasCopies && <span id={deliveryModeId + "-hint"} className="compose-delivery-hint">清空抄送和密送后可分别发送</span>}
+          {hasCopies && <span id={deliveryModeId + "-hint"} className="compose-delivery-hint">{t("compose.separateDeliveryHint")}</span>}
         </div>}
         <label className="compose-address-row compose-subject">
-          <span className="compose-label">主题</span>
+          <span className="compose-label">{t("compose.subject")}</span>
           <input className="field-input" autoFocus={"kind" in request && request.kind === "new" && Boolean(request.recipient)}
             value={draft.subject} disabled={busy} onChange={changeSubject} onCompositionEnd={changeSubject} />
         </label>
       </div>
-      <Suspense fallback={<p role="status" className="compose-editor-loading">正在载入编辑器…</p>}>
+      <Suspense fallback={<p role="status" className="compose-editor-loading">{t("compose.loadingEditor")}</p>}>
         <Editor compose value={composeEditorHtml(draft)} onChange={updateBody} handle={editor} disabled={busy} toolbarActions={<>
           <span className="compose-toolbar-divider" aria-hidden="true" />
           <Button type="button" variant="ghost" size="icon" disabled={busy || assets === null || overLimit}
-            title="添加附件" aria-label="添加附件" onClick={() => pick(false)}><Paperclip /></Button>
+            title={t("compose.addAttachment")} aria-label={t("compose.addAttachment")} onClick={() => pick(false)}><Paperclip /></Button>
           <Button type="button" variant="ghost" size="icon" disabled={busy || assets === null || overLimit}
-            title="插入图片" aria-label="插入图片" onClick={() => pick(true)}><ImagePlus /></Button>
-          <Select className="compose-signature-select" ariaLabel="签名" align="end" disabled={busy}
+            title={t("compose.insertImage")} aria-label={t("compose.insertImage")} onClick={() => pick(true)}><ImagePlus /></Button>
+          <Select className="compose-signature-select" ariaLabel={t("compose.signature")} align="end" disabled={busy}
             icon={<SignatureIcon size={15} className="shrink-0" aria-hidden="true" />}
             value={draft.signature_automatic ? "automatic" : customSignature ? "custom" : ""} onValueChange={chooseSignature}
             options={[
-              { value: "automatic", label: "使用默认签名" },
-              { value: "", label: "无签名" },
-              ...(customSignature ? [{ value: "custom", label: "当前签名", disabled: true }] : []),
+              { value: "automatic", label: t("compose.defaultSignature") },
+              { value: "", label: t("compose.noSignature") },
+              ...(customSignature ? [{ value: "custom", label: t("compose.currentSignature"), disabled: true }] : []),
             ]} />
         </>} />
       </Suspense>
       {assets === null ? (
         assetError ? <div className="compose-attachments">
           <span role="alert" className="text-xs text-destructive">{assetError}</span>
-          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setAssetAttempt((value) => value + 1)}>重试载入附件</Button>
-        </div> : <p role="status" className="text-xs text-muted-foreground">正在载入附件…</p>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setAssetAttempt((value) => value + 1)}>{t("compose.retryAttachments")}</Button>
+        </div> : <p role="status" className="text-xs text-muted-foreground">{t("compose.loadingAttachments")}</p>
       ) : attachments.length > 0 && <div className="compose-attachments">
         {attachments.map(({ id, asset }) => {
-          const filename = asset?.filename ?? "缺失附件 " + id;
+          const filename = asset?.filename ?? t("compose.missingAttachment", { id });
           return <span className={"address-chip" + (asset ? "" : " text-destructive")} key={id} title={filename}>
             <Paperclip size={13} className="shrink-0" />
             <span className="min-w-0 truncate">{filename}</span>
-            <button type="button" aria-label={"移除 " + filename} disabled={busy}
+            <button type="button" aria-label={t("compose.removeNamed", { name: filename })} disabled={busy}
               onClick={() => setAttachmentToRemove({ id, filename })}><X size={13} /></button>
           </span>;
         })}
       </div>}
-      {overLimit && <p role="alert" className="text-xs text-destructive">{attachmentLimitError} 请移除部分附件后再发送。</p>}
-      {missingAssets && <p role="alert" className="text-xs text-destructive">请移除缺失的附件后再发送。</p>}
+      {overLimit && <p role="alert" className="text-xs text-destructive">{t("compose.attachmentLimit")} {t("compose.removeOversize")}</p>}
+      {missingAssets && <p role="alert" className="text-xs text-destructive">{t("compose.removeMissing")}</p>}
       <footer className="compose-footer">
         <div className="compose-footer-start">
           {error || !available
-            ? <span role="alert" className="text-xs text-destructive">{error || "发件地址不可用，请重新选择。"}</span>
-            : <span role="status" className="text-xs text-muted-foreground">{status}</span>}
+            ? <span role="alert" className="text-xs text-destructive">{error || t("compose.senderUnavailable")}</span>
+            : <span role="status" className="text-xs text-muted-foreground">{status && t(status)}</span>}
         </div>
         <div className="compose-footer-actions">
           <div className="compose-from">
-            <label className="compose-label" htmlFor="compose-from">发件人</label>
-            <Select id="compose-from" ariaLabel="发件人" value={available ? senderKey(draft.account_id, draft.sender?.alias_id) : "unavailable"}
+            <label className="compose-label" htmlFor="compose-from">{t("compose.from")}</label>
+            <Select id="compose-from" ariaLabel={t("compose.from")} value={available ? senderKey(draft.account_id, draft.sender?.alias_id) : "unavailable"}
               disabled={busy} onValueChange={switchSender}
-              options={!available ? [{ value: "unavailable", label: draft.sender ? draft.sender.email + "（不可用）" : "请选择发件地址", disabled: true }] : []}
+              options={!available ? [{ value: "unavailable", label: draft.sender ? draft.sender.email + t("compose.unavailable") : t("compose.chooseSender"), disabled: true }] : []}
               groups={choices.map((group) => ({ label: group.label, options: group.senders.map(({ value, sender }) => ({
                 value, label: sender.email,
               })) }))} />
           </div>
-          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void saveAndClose().catch(() => {})}>保存并关闭</Button>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void saveAndClose().catch(() => {})}>{t("compose.saveAndClose")}</Button>
           <Button type="button" size="sm" disabled={busy || !available || assets === null || overLimit || missingAssets} onClick={send}><Send />
-            {separate && draft.to.length > 1 ? `发送 ${draft.to.length} 封` : "发送"}
+            {separate && draft.to.length > 1 ? t("compose.sendMany", { count: formatNumber(draft.to.length) }) : t("compose.send")}
           </Button>
         </div>
       </footer>
     </div>
-    {attachmentToRemove && <Dialog open title="移除草稿附件"
-      description={`从草稿中移除「${attachmentToRemove.filename}」？`}
+    {attachmentToRemove && <Dialog open title={t("compose.removeAttachment")}
+      description={t("compose.removeAttachmentConfirm", { name: attachmentToRemove.filename })}
       onOpenChange={(open) => { if (!open) setAttachmentToRemove(null); }}>
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="outline" onClick={() => setAttachmentToRemove(null)}>取消</Button>
+        <Button type="button" variant="outline" onClick={() => setAttachmentToRemove(null)}>{t("common.cancel")}</Button>
         <Button type="button" variant="destructive" disabled={busy} onClick={() => {
           remove(attachmentToRemove.id);
           setAttachmentToRemove(null);
-        }}>确认移除</Button>
+        }}>{t("compose.confirmRemove")}</Button>
       </div>
     </Dialog>}
     <Dialog open={confirmClose} onOpenChange={(open) => { if (!open) continueEditing(); }}
-      title="是否保存草稿？" description={session.backend?.original ? "选择“不保存”会放弃本次编辑，并恢复打开前的草稿及附件。" : "选择“不保存”会放弃本次编辑，并删除本次自动保存的草稿。"}>
+      title={t("compose.saveDraft")} description={session.backend?.original ? t("compose.discardExisting") : t("compose.discardNew")}>
       {closeError && <p role="alert" className="mb-3 text-sm text-destructive">{closeError}</p>}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={continueEditing}>继续编辑</Button>
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void discard().catch(() => {})}>不保存</Button>
-        <Button type="button" size="sm" disabled={busy} onClick={() => void saveAndClose().catch(() => {})}>保存并关闭</Button>
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={continueEditing}>{t("compose.keepEditing")}</Button>
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void discard().catch(() => {})}>{t("compose.discard")}</Button>
+        <Button type="button" size="sm" disabled={busy} onClick={() => void saveAndClose().catch(() => {})}>{t("compose.saveAndClose")}</Button>
       </div>
     </Dialog>
   </>;
 }
 
-const mailStates: Record<string, string> = { queued: "等待发送", preparing: "连接服务器", sending: "正在发送", retry: "等待重试", failed: "发送失败", uncertain: "投递状态待确认" };
+const mailStates: ReadonlyMap<string, MessageKey> = new Map(Object.entries({
+  queued: "compose.outboxQueued", preparing: "compose.outboxPreparing", sending: "compose.outboxSending",
+  retry: "compose.outboxRetry", failed: "compose.outboxFailed", uncertain: "compose.outboxUncertain",
+} satisfies Record<string, MessageKey>));
 
 export function Outbox({ onEdit }: { onEdit: (editor: DraftEditor) => void }) {
+  const { t, formatNumber } = useI18n();
   const [items, setItems] = useState<Outgoing[]>([]);
   const revision = useWorkspace((state) => state.revision);
   const { accounts, setError } = useAppStore();
@@ -610,25 +621,26 @@ export function Outbox({ onEdit }: { onEdit: (editor: DraftEditor) => void }) {
     return () => { live = false; };
   }, [revision, setError]);
   return <main className="utility-pane">
-    <header className="pane-header" data-tauri-drag-region><h1>发件箱</h1></header>
-    {!items.length && <div className="empty-state"><Send size={26} /><p>暂无待发邮件</p></div>}
+    <header className="pane-header" data-tauri-drag-region><h1>{t("navigation.outbox")}</h1></header>
+    {!items.length && <div className="empty-state"><Send size={26} /><p>{t("compose.outboxEmpty")}</p></div>}
     <div className="utility-scroll space-y-2">
       {items.map((item) => {
         const active = item.state === "sending" || item.state === "preparing";
         const account = accounts.find((account) => account.id === item.account_id);
         const recipients = [...item.draft.to, ...item.draft.cc, ...item.draft.bcc];
         const firstRecipient = recipients[0]?.address;
+        const statusKey = mailStates.get(item.state);
         return <article className="utility-card" key={item.id}>
-          <div className="min-w-0 flex-1 space-y-1"><h2 className="truncate text-sm font-semibold">{item.draft.subject || "无主题"}</h2>
-            {firstRecipient && <p className="break-all text-xs">收件人 {firstRecipient}{recipients.length > 1 && ` 等 ${recipients.length} 人`}</p>}
-            <p className="break-all text-xs text-muted-foreground">{item.draft.sender?.email ?? account?.email} · {item.smtp_accepted ? "已投递，等待保存已发送副本" : mailStates[item.state] ?? item.state}</p>
+          <div className="min-w-0 flex-1 space-y-1"><h2 className="truncate text-sm font-semibold">{item.draft.subject || t("common.noSubject")}</h2>
+            {firstRecipient && <p className="break-all text-xs">{recipients.length > 1 ? t("compose.outboxRecipients", { firstRecipient, count: formatNumber(recipients.length) }) : t("compose.quoteTo", { recipients: firstRecipient })}</p>}
+            <p className="break-all text-xs text-muted-foreground">{item.draft.sender?.email ?? account?.email} · {item.smtp_accepted ? t("compose.outboxAccepted") : statusKey ? t(statusKey) : item.state}</p>
             {item.last_error && <p className="text-xs text-destructive">{item.last_error}</p>}
           </div>
           {!active && <>
-            <Button variant="outline" size="sm" onClick={() => void command("retry_outbox", { id: item.id }).catch((error: Error) => setError(error.message))}><RefreshCw />重试</Button>
+            <Button variant="outline" size="sm" onClick={() => void command("retry_outbox", { id: item.id }).catch((error: Error) => setError(error.message))}><RefreshCw />{t("common.retry")}</Button>
             {!item.smtp_accepted && <Button variant="ghost" size="sm" onClick={() => {
               void command("edit_outbox", { id: item.id }).then(onEdit).catch((error: Error) => setError(error.message));
-            }}>编辑</Button>}
+            }}>{t("compose.edit")}</Button>}
           </>}
         </article>;
       })}

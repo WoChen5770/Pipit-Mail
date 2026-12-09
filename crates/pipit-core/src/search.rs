@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     blobs::BlobStore,
     database::Database,
@@ -316,7 +317,15 @@ impl SearchHandle {
             })?;
         ready_receiver
             .recv_timeout(Duration::from_secs(30))
-            .map_err(|_| CoreError::Internal("搜索引擎启动超时".into()))??;
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "搜索引擎启动超时",
+                        "The search engine took too long to start",
+                    )
+                    .into(),
+                )
+            })??;
         Ok(Self {
             inner: Arc::new(Inner {
                 sender,
@@ -328,16 +337,23 @@ impl SearchHandle {
 
     async fn request<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Result<T> {
         if self.inner.closed.load(Ordering::Acquire) {
-            return Err(CoreError::Internal("搜索引擎已关闭".into()));
+            return Err(CoreError::Internal(
+                i18n::pick("搜索引擎已关闭", "The search engine is closed").into(),
+            ));
         }
         let (reply, receive) = oneshot::channel();
-        self.inner
-            .sender
-            .send(make(reply))
-            .map_err(|_| CoreError::Internal("搜索线程已结束".into()))?;
-        receive
-            .await
-            .map_err(|_| CoreError::Internal("搜索线程未返回结果".into()))?
+        self.inner.sender.send(make(reply)).map_err(|_| {
+            CoreError::Internal(i18n::pick("搜索线程已结束", "The search worker stopped").into())
+        })?;
+        receive.await.map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "搜索线程未返回结果",
+                    "The search worker did not return a result",
+                )
+                .into(),
+            )
+        })?
     }
 
     pub async fn query(&self, request: SearchRequest) -> Result<SearchPage> {
@@ -365,20 +381,40 @@ impl SearchHandle {
         self.inner
             .sender
             .send(Command::Shutdown(reply))
-            .map_err(|_| CoreError::Internal("搜索线程已结束".into()))?;
-        let result = receive
-            .await
-            .map_err(|_| CoreError::Internal("搜索线程未返回结果".into()))?;
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick("搜索线程已结束", "The search worker stopped").into(),
+                )
+            })?;
+        let result = receive.await.map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "搜索线程未返回结果",
+                    "The search worker did not return a result",
+                )
+                .into(),
+            )
+        })?;
         if let Some(worker) = self
             .inner
             .worker
             .lock()
-            .map_err(|_| CoreError::Internal("搜索线程锁不可用".into()))?
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "搜索线程锁不可用",
+                        "The search worker is temporarily unavailable",
+                    )
+                    .into(),
+                )
+            })?
             .take()
         {
-            worker
-                .join()
-                .map_err(|_| CoreError::Internal("搜索线程异常结束".into()))?;
+            worker.join().map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick("搜索线程异常结束", "The search worker stopped unexpectedly").into(),
+                )
+            })?;
         }
         result
     }
@@ -448,7 +484,10 @@ impl SearchEngine {
                 if index.schema() == schema {
                     Ok(index)
                 } else {
-                    Err(TantivyError::SchemaError("索引格式需要重建".into()))
+                    Err(TantivyError::SchemaError(
+                        i18n::pick("索引格式需要重建", "The search index needs to be rebuilt")
+                            .into(),
+                    ))
                 }
             })
         };
@@ -586,7 +625,9 @@ impl SearchEngine {
 
     fn build_query(&self, database: &Database, request: &SearchRequest) -> Result<BooleanQuery> {
         if request.query.len() > 4096 {
-            return Err(CoreError::InvalidInput("搜索条件过长".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick("搜索条件过长", "The search query is too long").into(),
+            ));
         }
         let fields = self.fields;
         let mut parser = QueryParser::new(
@@ -607,7 +648,13 @@ impl SearchEngine {
             Box::new(AllQuery)
         } else {
             parser.parse_query(&request.query).map_err(|_| {
-                CoreError::InvalidInput("搜索语法无效，可使用 subject:发票 或 from:alice".into())
+                CoreError::InvalidInput(
+                    i18n::pick(
+                        "搜索语法无效，可使用 subject:发票 或 from:alice",
+                        "Invalid search syntax. Try subject:invoice or from:alice",
+                    )
+                    .into(),
+                )
             })?
         };
         let mut clauses = vec![(Occur::Must, base)];
@@ -799,9 +846,18 @@ fn has_jobs(database: &Database) -> Result<bool> {
 }
 fn search_error(error: TantivyError) -> CoreError {
     if matches!(error, TantivyError::LockFailure(_, _)) {
-        CoreError::Storage("搜索索引正在由另一个 Pipit Mail 进程使用".into())
+        CoreError::Storage(
+            i18n::pick(
+                "搜索索引正在由另一个 Pipit Mail 进程使用",
+                "The search index is in use by another Pipit Mail process",
+            )
+            .into(),
+        )
     } else {
-        CoreError::Storage(format!("搜索索引操作失败：{error}"))
+        CoreError::Storage(i18n::format!(
+            "搜索索引操作失败：{error}",
+            "Search index operation failed: {error}"
+        ))
     }
 }
 fn recoverable(error: &TantivyError) -> bool {

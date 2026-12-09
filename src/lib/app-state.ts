@@ -1,12 +1,14 @@
 import { create } from "zustand";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { command, native, onCoreEvent } from "./ipc";
 import { listenForComposeQuit } from "./compose-quit";
 import type { Account, AccountAlias, Bootstrap, Preferences } from "./types";
 import { useEmailAiStore } from "./email-ai-store";
+import { documentLanguages } from "./i18n/types";
 
 const defaultPreferences: Preferences = {
   ui_style: "warm_editorial",
+  ui_language: "zh_cn",
   show_list_avatars: true,
   hidden_unified_views: [],
   sidebar_count_mode: "unread",
@@ -40,8 +42,13 @@ interface AppStore {
   setBootstrap: (bootstrap: Bootstrap) => void;
   setError: (error: string | null) => void;
   setSettingsOpen: (open: boolean, page?: "summary") => void;
-  updatePreferences: (preferences: Preferences) => Promise<void>;
+  updatePreferences: (patch: Partial<Preferences>) => Promise<void>;
 }
+
+let savedPreferences = defaultPreferences;
+let preferenceWrites = Promise.resolve();
+let preferencesRevision = 0;
+const pendingPreferences: Partial<Preferences>[] = [];
 
 export const useAppStore = create<AppStore>((set) => ({
   bootstrap: null, preferences: defaultPreferences, error: null, settingsOpen: false, settingsMailPage: null, accounts: [], aliases: [], accountForm: null,
@@ -51,29 +58,58 @@ export const useAppStore = create<AppStore>((set) => ({
     const [accounts, aliases] = await Promise.all([command("list_accounts"), command("list_account_aliases")]);
     set({ accounts, aliases });
   },
-  setBootstrap: (bootstrap) => set({ bootstrap, preferences: bootstrap.preferences }),
+  setBootstrap: (bootstrap) => {
+    if (pendingPreferences.length) return;
+    savedPreferences = { ...defaultPreferences, ...bootstrap.preferences };
+    set({ bootstrap: { ...bootstrap, preferences: savedPreferences }, preferences: savedPreferences });
+  },
   setError: (error) => set({ error }),
   setSettingsOpen: (settingsOpen, settingsMailPage) => set({ settingsOpen, settingsMailPage: settingsMailPage ?? null }),
-  updatePreferences: async (preferences) => {
-    const previous = useAppStore.getState().preferences;
-    set({ preferences });
-    try {
-      if (native) await command("save_preferences", { preferences });
-    } catch (error) {
-      if (useAppStore.getState().preferences === preferences) set({ preferences: previous });
-      set({ error: (error as Error).message }); throw error;
-    }
+  updatePreferences: async (patch) => {
+    set((state) => ({ preferences: { ...state.preferences, ...patch } }));
+    if (!native) return;
+
+    preferencesRevision++;
+    pendingPreferences.push(patch);
+    const write = preferenceWrites.then(async () => {
+      const preferences = { ...savedPreferences, ...patch };
+      try {
+        await command("save_preferences", { preferences });
+        savedPreferences = preferences;
+        set((state) => ({ bootstrap: state.bootstrap && { ...state.bootstrap, preferences } }));
+      } catch (error) {
+        set({ error: (error as Error).message });
+        throw error;
+      } finally {
+        pendingPreferences.shift();
+        set({ preferences: Object.assign({}, savedPreferences, ...pendingPreferences) });
+      }
+    });
+    preferenceWrites = write.catch(() => {});
+    return write;
   },
 }));
 
 export function useAppLifecycle() {
   const uiStyle = useAppStore((state) => state.preferences.ui_style);
+  const language = useAppStore((state) => state.preferences.ui_language);
+  useLayoutEffect(() => {
+    document.documentElement.lang = documentLanguages[language];
+  }, [language]);
   useEffect(() => listenForComposeQuit((message) => useAppStore.getState().setError(message)), []);
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
+    let bootstrapRequest = 0;
     const refresh = async () => {
-      try { const bootstrap = await command("get_bootstrap"); if (!disposed) useAppStore.getState().setBootstrap(bootstrap); }
+      const request = ++bootstrapRequest;
+      const revision = preferencesRevision;
+      await preferenceWrites;
+      if (disposed || request !== bootstrapRequest || revision !== preferencesRevision) return;
+      try {
+        const bootstrap = await command("get_bootstrap");
+        if (!disposed && request === bootstrapRequest && revision === preferencesRevision) useAppStore.getState().setBootstrap(bootstrap);
+      }
       catch (error) { if (!disposed) useAppStore.getState().setError((error as Error).message); }
     };
     const fail = (error: unknown) => { if (!disposed) useAppStore.getState().setError((error as Error).message); };

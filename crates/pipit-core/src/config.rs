@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -50,14 +51,28 @@ impl DataPaths {
 
     pub fn preferences(&self) -> Result<Preferences> {
         let data = fs::read_to_string(&self.config)?;
-        let mut preferences: Preferences = toml::from_str(&data)
-            .map_err(|_| CoreError::Storage("config.toml 格式无效，请检查配置文件".into()))?;
+        let mut preferences: Preferences = toml::from_str(&data).map_err(|_| {
+            CoreError::Storage(
+                i18n::pick(
+                    "config.toml 格式无效，请检查配置文件",
+                    "Invalid config.toml. Check the configuration file.",
+                )
+                .into(),
+            )
+        })?;
         if !data
             .lines()
             .any(|line| line.trim_start().starts_with("ui_style"))
         {
-            let legacy: LegacyPreferences = toml::from_str(&data)
-                .map_err(|_| CoreError::Storage("config.toml 格式无效，请检查配置文件".into()))?;
+            let legacy: LegacyPreferences = toml::from_str(&data).map_err(|_| {
+                CoreError::Storage(
+                    i18n::pick(
+                        "config.toml 格式无效，请检查配置文件",
+                        "Invalid config.toml. Check the configuration file.",
+                    )
+                    .into(),
+                )
+            })?;
             if legacy.theme.as_deref() == Some("dark") {
                 preferences.ui_style = UiStyle::ObsidianPrecision;
             }
@@ -68,8 +83,11 @@ impl DataPaths {
 
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
         preferences.validate_draft_interval()?;
-        let data = toml::to_string_pretty(preferences)
-            .map_err(|_| CoreError::Internal("无法保存应用设置".into()))?;
+        let data = toml::to_string_pretty(preferences).map_err(|_| {
+            CoreError::Internal(
+                i18n::pick("无法保存应用设置", "Could not save app settings").into(),
+            )
+        })?;
         let temp = self
             .root
             .join(format!("config.{}.tmp", uuid::Uuid::new_v4()));
@@ -96,6 +114,15 @@ pub enum UiStyle {
     QuietPaper,
     FloatingIsland,
     ObsidianPrecision,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum UiLanguage {
+    #[default]
+    ZhCn,
+    En,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -137,6 +164,7 @@ pub enum UnifiedView {
 #[serde(default)]
 pub struct Preferences {
     pub ui_style: UiStyle,
+    pub ui_language: UiLanguage,
     pub show_list_avatars: bool,
     pub hidden_unified_views: Vec<UnifiedView>,
     pub sidebar_count_mode: SidebarCountMode,
@@ -163,7 +191,13 @@ impl Preferences {
             .draft_autosave_interval_seconds
             .is_some_and(|seconds| !matches!(seconds, 30 | 60 | 120 | 300))
         {
-            return Err(CoreError::InvalidInput("请选择有效的草稿定时间隔".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick(
+                    "请选择有效的草稿定时间隔",
+                    "Choose a valid draft autosave interval",
+                )
+                .into(),
+            ));
         }
         Ok(())
     }
@@ -195,6 +229,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             ui_style: UiStyle::WarmEditorial,
+            ui_language: UiLanguage::ZhCn,
             show_list_avatars: true,
             hidden_unified_views: Vec::new(),
             sidebar_count_mode: SidebarCountMode::Unread,
@@ -229,6 +264,29 @@ fn deserialize_draft_interval<'de, D: serde::Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interface_language_defaults_for_new_and_legacy_profiles() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = DataPaths::initialize(temp.path()).unwrap();
+        assert_eq!(paths.preferences().unwrap().ui_language, UiLanguage::ZhCn);
+        fs::write(&paths.config, "ui_style = \"quiet_paper\"\n").unwrap();
+        assert_eq!(paths.preferences().unwrap().ui_language, UiLanguage::ZhCn);
+    }
+
+    #[test]
+    fn interface_language_is_restored_on_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = DataPaths::initialize(temp.path()).unwrap();
+        let mut preferences = paths.preferences().unwrap();
+        preferences.ui_language = UiLanguage::En;
+        paths.save_preferences(&preferences).unwrap();
+        assert!(fs::read_to_string(&paths.config)
+            .unwrap()
+            .contains("ui_language = \"en\""));
+        let restarted = DataPaths::initialize(temp.path()).unwrap();
+        assert_eq!(restarted.preferences().unwrap().ui_language, UiLanguage::En);
+    }
 
     #[test]
     fn draft_autosave_requires_explicit_preferences() {

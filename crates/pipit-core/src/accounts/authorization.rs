@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{CoreError, Result};
 use std::sync::{Mutex, MutexGuard};
 use tokio::sync::oneshot;
@@ -26,7 +27,13 @@ impl Authorizations {
             .as_ref()
             .is_some_and(|entry| entry.receiver.is_none())
         {
-            return Err(CoreError::InvalidInput("已有浏览器授权正在进行".into()));
+            return Err(CoreError::InvalidInput(
+                i18n::pick(
+                    "已有浏览器授权正在进行",
+                    "Browser authorization is already in progress",
+                )
+                .into(),
+            ));
         }
         let id = Uuid::new_v4();
         let (sender, receiver) = oneshot::channel();
@@ -79,9 +86,15 @@ impl Authorizations {
     }
 
     fn pending(&self) -> Result<MutexGuard<'_, Option<Pending>>> {
-        self.0
-            .lock()
-            .map_err(|_| CoreError::Internal("无法访问浏览器授权状态".into()))
+        self.0.lock().map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "无法访问浏览器授权状态",
+                    "Authorization state is temporarily unavailable",
+                )
+                .into(),
+            )
+        })
     }
 }
 
@@ -96,5 +109,11 @@ impl Drop for Attempt<'_> {
 }
 
 pub(super) fn cancelled_error() -> CoreError {
-    CoreError::Authentication("浏览器授权已取消，请重试".into())
+    CoreError::Authentication(
+        i18n::pick(
+            "浏览器授权已取消，请重试",
+            "Browser authorization was cancelled. Try again.",
+        )
+        .into(),
+    )
 }

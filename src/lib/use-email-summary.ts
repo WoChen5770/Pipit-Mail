@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { command, onCoreEvent } from "./ipc";
 import { useEmailAiStore } from "./email-ai-store";
-import type { EmailSummary, SummaryFilter, SummaryItem, SummaryProgress } from "./types";
+import type { EmailSummary, SummaryFilter, SummaryItem, SummaryOverviewSection, SummaryProgress } from "./types";
 
 interface RunControl { id: string; started: boolean; cancelled: boolean }
 const newRun = (): RunControl => ({ id: crypto.randomUUID(), started: false, cancelled: false });
@@ -23,11 +23,17 @@ function overviewInput(items: SummaryItem[] | null) {
     ? [[message_id, digest.category, digest.title, digest.deadline_date, digest.deadline_at]] : []));
 }
 
-export function useEmailSummary(filter: SummaryFilter) {
+export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
   const [items, setItems] = useState<SummaryItem[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [runError, setRunError] = useState("");
-  const [overview, setOverview] = useState<{ input?: string; text?: string; error?: string; pending?: boolean }>({});
+  const [overview, setOverview] = useState<{
+    input?: string;
+    sections?: SummaryOverviewSection[];
+    error?: string;
+    pending?: boolean;
+  }>({});
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const [progress, setProgress] = useState<{ completed: number; total: number; running: boolean; cancelled?: boolean } | null>(null);
   const [failures, setFailures] = useState<ReadonlyMap<string, string>>(new Map());
   const [regenerating, setRegenerating] = useState<ReadonlySet<string>>(new Set());
@@ -53,6 +59,16 @@ export function useEmailSummary(filter: SummaryFilter) {
 
   useEffect(() => {
     mounted.current = true;
+    return () => {
+      mounted.current = false;
+      ++queryVersion.current;
+      cancel(batchRun.current);
+      cancel(overviewRun.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return;
     let live = true;
     let timer: number | undefined;
     let release: (() => void) | undefined;
@@ -71,14 +87,11 @@ export function useEmailSummary(filter: SummaryFilter) {
     }).then((stop) => { if (live) { release = stop; void refresh(); } else stop(); }).catch(() => {});
     return () => {
       live = false;
-      mounted.current = false;
       ++queryVersion.current;
       window.clearTimeout(timer);
       release?.();
-      cancel(batchRun.current);
-      cancel(overviewRun.current);
     };
-  }, [refresh]);
+  }, [refresh, visible]);
 
   const changeItems = (change: (items: SummaryItem[]) => SummaryItem[]) => {
     ++queryVersion.current;
@@ -104,16 +117,21 @@ export function useEmailSummary(filter: SummaryFilter) {
     const run = newRun();
     const input = overviewInput(snapshot.current);
     overviewRun.current = run;
-    setOverview({ pending: true });
+    setOverviewOpen(true);
+    setOverview((previous) => ({ input, sections: previous.input === input ? previous.sections : undefined, pending: true }));
     try {
       const configurationVersion = useEmailAiStore.getState().settings.summarization_version;
       const onStarted = new Channel<null>(() => acknowledge(run));
-      const text = await command("generate_email_summary_overview", {
+      const sections = await command("generate_email_summary_overview", {
         filter, configurationVersion, runId: run.id, onStarted,
       });
-      if (mounted.current) setOverview(run.cancelled || !text ? {} : { text, input });
+      if (mounted.current) setOverview((current) => ({
+        input, sections: run.cancelled || !sections ? current.sections : sections,
+      }));
     } catch (error) {
-      if (mounted.current) setOverview(run.cancelled ? {} : { error: (error as Error).message });
+      if (mounted.current) setOverview((current) => ({
+        input, sections: current.sections, error: run.cancelled ? undefined : (error as Error).message,
+      }));
     } finally {
       if (overviewRun.current === run) overviewRun.current = null;
     }
@@ -181,7 +199,8 @@ export function useEmailSummary(filter: SummaryFilter) {
 
   return {
     items, loadError, refresh, changeItems,
-    overview: overview.text && overview.input !== overviewInput(items) ? {} : overview,
+    overview: overview.input === overviewInput(items) ? overview : { pending: overview.pending },
+    overviewOpen, closeOverview: () => setOverviewOpen(false),
     generateOverview, cancelOverview: () => cancel(overviewRun.current),
     progress, runError, failures, regenerating, regenerateItem, runBatch, cancelBatch,
   };

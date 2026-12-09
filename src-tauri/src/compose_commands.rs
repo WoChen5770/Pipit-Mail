@@ -1,4 +1,5 @@
 use crate::{mail_commands::safe_filename, AppState};
+use pipit_core::i18n;
 use pipit_core::{
     compose::{
         ComposeAsset, ComposeFile, Draft, DraftEditSession, DraftEditor, Outgoing,
@@ -127,7 +128,7 @@ pub async fn select_compose_assets(
     let choices = if inline {
         dialog
             .add_filter(
-                "图片",
+                i18n::pick("图片", "Images"),
                 &["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"],
             )
             .blocking_pick_file()
@@ -138,16 +139,22 @@ pub async fn select_compose_assets(
     let mut files = Vec::new();
     let mut remaining = MAX_COMPOSE_ATTACHMENT_BYTES;
     for choice in choices.unwrap_or_default() {
-        let path = choice
-            .into_path()
-            .map_err(|_| CoreError::InvalidInput("请选择本地文件".into()))?;
+        let path = choice.into_path().map_err(|_| {
+            CoreError::InvalidInput(i18n::pick("请选择本地文件", "Choose a local file").into())
+        })?;
         let mut bytes = Vec::new();
         File::open(&path)
             .and_then(|file| file.take(remaining + 1).read_to_end(&mut bytes))
             .map_err(CoreError::from)?;
-        remaining = remaining
-            .checked_sub(bytes.len() as u64)
-            .ok_or_else(|| CoreError::InvalidInput("附件合计大小上限为 25 MB".into()))?;
+        remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| {
+            CoreError::InvalidInput(
+                i18n::pick(
+                    "附件合计大小上限为 25 MB",
+                    "Attachments can total up to 25 MiB",
+                )
+                .into(),
+            )
+        })?;
         let name = safe_filename(
             &path.file_name().unwrap_or_default().to_string_lossy(),
             "attachment",
@@ -191,7 +198,15 @@ pub async fn queue_send(
     Ok(
         tauri::async_runtime::spawn_blocking(move || mail.queue_session_send(&draft, &session_id))
             .await
-            .map_err(|_| CoreError::Internal("无法将邮件加入发件箱，请重试".into()))??,
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "无法将邮件加入发件箱，请重试",
+                        "Could not queue the message. Try again.",
+                    )
+                    .into(),
+                )
+            })??,
     )
 }
 

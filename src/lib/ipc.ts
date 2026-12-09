@@ -5,9 +5,10 @@ import type { DraftItemTarget, DraftListRequest, DraftMailbox, DraftPage, DraftP
 import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals } from "./types";
 import type { AccountSignature, AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, DraftEditSession, DraftEditor, Outgoing, Rule, RuleResult } from "./types";
 import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationProviderDraft, EmailTranslationService, EmailTranslationUpdate } from "./types";
-import type { AiScheduling, AutoDigestPreview, AutoDigestScope, AutoDigestSelection, EmailSummary, StoredEmailDigest, SummaryFilter, SummaryItem, SummaryProgress } from "./types";
+import type { AiScheduling, AutoDigestPreview, AutoDigestScope, AutoDigestSelection, EmailSummary, StoredEmailDigest, SummaryFilter, SummaryItem, SummaryOverviewSection, SummaryProgress } from "./types";
 import type { Contact, ContactDirectoryPage, ContactDirectoryQuery, ContactHistory, ContactSuggestionQuery, ContactSuggestions, CorrespondenceScope, MessageContact } from "./types";
 import type { AccountAlias, RecipientMatches } from "./types";
+import { t } from "./i18n";
 
 interface AccountDraft { id?: string; settings: AccountSettings; profile?: SetupProfileId }
 
@@ -31,7 +32,7 @@ interface Commands {
   run_email_summary: { args: { filter: SummaryFilter; runId: string; configurationVersion: string; regenerate: boolean; onProgress: Channel<SummaryProgress> }; result: { cancelled: boolean } };
   cancel_email_summary: { args: { runId: string }; result: void };
   regenerate_email_summary_item: { args: { messageId: string; configurationVersion: string }; result: EmailSummary };
-  generate_email_summary_overview: { args: { filter: SummaryFilter; runId: string; configurationVersion: string; onStarted: Channel<null> }; result: string | null };
+  generate_email_summary_overview: { args: { filter: SummaryFilter; runId: string; configurationVersion: string; onStarted: Channel<null> }; result: SummaryOverviewSection[] | null };
   select_email_translation_service: { args: { service: EmailTranslationService }; result: EmailAiSettings };
   save_email_translation_provider: { args: { draft: EmailTranslationProviderDraft }; result: EmailAiSettings };
   test_email_translation_connection: { args: { draft: EmailTranslationProviderDraft }; result: EmailAiConnectionTest };
@@ -139,7 +140,7 @@ export class CommandError extends Error {
 
 export const native = isTauri();
 export async function command<K extends keyof Commands>(name: K, ...parameters: Commands[K]["args"] extends undefined ? [] : [Commands[K]["args"]]): Promise<Commands[K]["result"]> {
-  if (!native) throw new CommandError({ code: "internal", message: "请在桌面应用中使用此功能", retryable: false });
+  if (!native) throw new CommandError({ code: "internal", message: t("common.desktopOnly"), retryable: false });
   try { return await invoke(name, parameters[0] as Record<string, unknown> | undefined); }
   catch (error) {
     if (typeof error === "object" && error && "message" in error) throw new CommandError(error as IpcError);

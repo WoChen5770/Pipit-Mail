@@ -1,4 +1,6 @@
 use crate::{
+    config::UiLanguage,
+    i18n,
     provider::{AuthType, Endpoint, ProviderDialect, TlsMode},
     CoreError, Result,
 };
@@ -26,7 +28,20 @@ pub struct SetupProfile {
     pub imap: Endpoint,
     pub smtp: Endpoint,
     pub sign_in: &'static [SignInOption],
+    pub localized: SetupProfileLocalizations,
     pub allow_username_override: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SetupProfileLocalizations {
+    pub zh_cn: SetupProfileText,
+    pub en: SetupProfileText,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SetupProfileText {
+    pub name: &'static str,
+    pub sign_in: &'static [SignInOption],
 }
 
 #[derive(Debug, Serialize)]
@@ -57,10 +72,17 @@ const GMAIL: &[SignInOption] = &[
         auth_type: AuthType::Oauth2,
         label: "使用浏览器授权",
         guidance: "在浏览器中登录此 Google 账户，并授权 Pipit Mail 访问邮箱。",
-        help_url: "https://developers.google.com/workspace/gmail/imap/imap-smtp",
+        help_url: "https://developers.google.com/workspace/gmail/imap/imap-smtp?hl=zh-cn",
     },
     GOOGLE_APP_PASSWORD,
 ];
+
+const GOOGLE_APP_PASSWORD_EN: SignInOption = SignInOption {
+    auth_type: AuthType::Password,
+    label: "App Password",
+    guidance: "Enable Google 2-Step Verification and create an app password. Your account and organization must allow app passwords.",
+    help_url: "https://support.google.com/accounts/answer/185833?hl=en",
+};
 
 const WORKSPACE: &[SignInOption] = &[
     SignInOption {
@@ -93,11 +115,19 @@ impl SetupProfileId {
             return Ok(self.profile(domain));
         }
         Err(CoreError::InvalidInput(
-            "此邮箱地址与所选服务商不匹配".into(),
+            i18n::pick(
+                "此邮箱地址与所选服务商不匹配",
+                "This email address does not match the selected provider",
+            )
+            .into(),
         ))
     }
 
     fn profile(self, domain: &str) -> SetupProfile {
+        self.profile_for_language(domain, i18n::current_language())
+    }
+
+    fn profile_for_language(self, domain: &str, language: UiLanguage) -> SetupProfile {
         use ProviderDialect::{Generic, Gmail, Outlook, Qq};
         use TlsMode::{Starttls, Tls};
         let (name, provider, imap_host, smtp, sign_in): (_, _, String, _, &'static [_]) =
@@ -137,7 +167,7 @@ impl SetupProfileId {
                         auth_type: AuthType::Oauth2,
                         label: "使用浏览器授权",
                         guidance: "使用个人 Microsoft 账户授权。如果 IMAP 登录失败，请在 Outlook.com 设置中启用 IMAP。",
-                        help_url: "https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com",
+                        help_url: "https://support.microsoft.com/zh-cn/outlook/pop-imap-and-smtp-settings-for-outlook-com",
                     }],
                 ),
                 Self::Microsoft365 => (
@@ -149,7 +179,7 @@ impl SetupProfileId {
                         auth_type: AuthType::Oauth2,
                         label: "使用浏览器授权",
                         guidance: "使用工作或学校账户授权。请向管理员确认组织和邮箱允许使用 IMAP 和 SMTP AUTH。",
-                        help_url: "https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission",
+                        help_url: "https://learn.microsoft.com/zh-cn/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission",
                     }],
                 ),
                 Self::Icloud => (
@@ -189,9 +219,14 @@ impl SetupProfileId {
                     }],
                 ),
             };
+        let localized = SetupProfileLocalizations {
+            zh_cn: SetupProfileText { name, sign_in },
+            en: self.english_text(),
+        };
+        let text = i18n::pick_for(language, &localized.zh_cn, &localized.en);
         SetupProfile {
             id: self,
-            name,
+            name: text.name,
             provider,
             imap: Endpoint {
                 host: imap_host,
@@ -199,9 +234,64 @@ impl SetupProfileId {
                 tls: Tls,
             },
             smtp,
-            sign_in,
+            sign_in: text.sign_in,
+            localized,
             allow_username_override: self == Self::Icloud,
         }
+    }
+
+    fn english_text(self) -> SetupProfileText {
+        let (name, sign_in): (_, &'static [_]) = match self {
+            Self::Qq => ("QQ Mail", &[SignInOption {
+                auth_type: AuthType::Password,
+                label: "IMAP/SMTP Authorization Code",
+                guidance: "In QQ Mail settings, enable IMAP/SMTP and generate an authorization code.",
+                help_url: "https://service.mail.qq.com/detail/123/141",
+            }]),
+            Self::Gmail => ("Gmail", &[SignInOption {
+                auth_type: AuthType::Oauth2,
+                label: "Authorize in Browser",
+                guidance: "Sign in to this Google Account in your browser and grant Pipit Mail access to your mailbox.",
+                help_url: "https://developers.google.com/workspace/gmail/imap/imap-smtp?hl=en",
+            }, GOOGLE_APP_PASSWORD_EN]),
+            Self::GoogleWorkspace => ("Google Workspace", &[SignInOption {
+                auth_type: AuthType::Oauth2,
+                label: "Authorize in Browser",
+                guidance: "Sign in with your Google Workspace account. Your administrator must allow IMAP and access by this OAuth app.",
+                help_url: "https://support.google.com/a/answer/105694?hl=en",
+            }, GOOGLE_APP_PASSWORD_EN]),
+            Self::OutlookCom => ("Outlook.com (Personal)", &[SignInOption {
+                auth_type: AuthType::Oauth2,
+                label: "Authorize in Browser",
+                guidance: "Sign in with a personal Microsoft account. If IMAP sign-in fails, enable IMAP in Outlook.com settings.",
+                help_url: "https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com",
+            }]),
+            Self::Microsoft365 => ("Microsoft 365 (Work or School)", &[SignInOption {
+                auth_type: AuthType::Oauth2,
+                label: "Authorize in Browser",
+                guidance: "Sign in with your work or school account. Ask your administrator to confirm that the organization and mailbox allow IMAP and SMTP AUTH.",
+                help_url: "https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission",
+            }]),
+            Self::Icloud => ("iCloud Mail", &[SignInOption {
+                auth_type: AuthType::Password,
+                label: "App-Specific Password",
+                guidance: "Create an app-specific password in your Apple Account. If you cannot sign in with an alias, use your primary iCloud Mail address as the username.",
+                help_url: "https://support.apple.com/en-us/102525",
+            }]),
+            Self::Yahoo => ("Yahoo Mail", &[SignInOption {
+                auth_type: AuthType::Password,
+                label: "App Password",
+                guidance: "Generate a third-party app password in your Yahoo account security settings. Your account must support app passwords.",
+                help_url: "https://help.yahoo.com/kb/SLN15241.html",
+            }]),
+            Self::Netease => ("NetEase Mail", &[SignInOption {
+                auth_type: AuthType::Password,
+                label: "Client Authorization Code",
+                guidance: "In NetEase Mail on the web, open POP/SMTP/IMAP settings, enable IMAP/SMTP and generate a client authorization code.",
+                help_url: "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2f4d4bd43fa3aaee0",
+            }]),
+        };
+        SetupProfileText { name, sign_in }
     }
 }
 
@@ -227,7 +317,11 @@ pub fn match_email_setup(email: &str) -> Result<SetupMatch> {
 }
 
 pub(crate) fn normalize_email(email: &str) -> Result<(String, String)> {
-    let invalid_email = || CoreError::InvalidInput("请填写有效的邮箱地址".into());
+    let invalid_email = || {
+        CoreError::InvalidInput(
+            i18n::pick("请填写有效的邮箱地址", "Enter a valid email address").into(),
+        )
+    };
     let email = email.trim();
     if email.len() > 1024 || email.chars().any(char::is_control) {
         return Err(invalid_email());

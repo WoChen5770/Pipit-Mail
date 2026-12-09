@@ -1,23 +1,30 @@
 import type { TodoSource } from "./lib/todos";
 import { create } from "zustand";
 import type { DraftMailbox, DraftScope } from "./lib/drafts";
+import { getUiLanguage, t } from "./lib/i18n";
+import type { MessageKey } from "./lib/i18n/types";
 import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from "./lib/surface-motion";
 import type { ContactDirectoryFilters, CoreEvent, CorrespondenceDirection, CorrespondenceScope, Folder, FolderList, MailFilter, MailView, SelectableMessage } from "./lib/types";
 
 export type View = MailView | "outbox" | "attachments" | "contacts" | "correspondence" | "todos" | "ai-summary";
-export const labels: Record<View, string> = {
-  inbox: "收件箱", starred: "星标邮件", drafts: "草稿", sent: "已发送",
-  outbox: "发件箱", attachments: "附件中心", contacts: "联系人", folder: "文件夹",
-  correspondence: "联系人往来", todos: "待办事项", "ai-summary": "AI 总结",
+const viewLabels: Record<View, MessageKey> = {
+  inbox: "navigation.inbox", starred: "navigation.starred", drafts: "navigation.drafts", sent: "navigation.sent",
+  outbox: "navigation.outbox", attachments: "navigation.attachments", contacts: "navigation.contacts", folder: "navigation.folder",
+  correspondence: "navigation.correspondence", todos: "navigation.todos", "ai-summary": "navigation.summary",
 };
 
-const folderRoles: Record<string, string> = {
-  inbox: labels.inbox, sent: labels.sent, drafts: labels.drafts, starred: labels.starred,
-  junk: "垃圾邮件", trash: "已删除", archive: "归档", all: "所有邮件",
-};
+const folderRoles: ReadonlyMap<string, MessageKey> = new Map(Object.entries({
+  inbox: viewLabels.inbox, sent: viewLabels.sent, drafts: viewLabels.drafts, starred: viewLabels.starred,
+  junk: "navigation.junk", trash: "navigation.trash", archive: "navigation.archive", all: "navigation.all",
+} satisfies Record<string, MessageKey>));
 
-export function folderLabel(folder: Folder, fallback = folder.name) {
-  return (folder.role && folderRoles[folder.role]) || fallback;
+export function viewLabel(view: View, language = getUiLanguage()) {
+  return t(viewLabels[view], undefined, language);
+}
+
+export function folderLabel(folder: Folder, language = getUiLanguage(), fallback = folder.name) {
+  const key = folder.role ? folderRoles.get(folder.role) : undefined;
+  return key ? t(key, undefined, language) : fallback;
 }
 
 type TodoActivation = { id: string };
