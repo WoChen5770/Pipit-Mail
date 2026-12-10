@@ -124,44 +124,58 @@ pub async fn select_compose_assets(
     inline: bool,
     asset_ids: Vec<String>,
 ) -> Result<Vec<ComposeAsset>, IpcError> {
-    let dialog = app.dialog().file();
-    let choices = if inline {
-        dialog
-            .add_filter(
-                i18n::pick("图片", "Images"),
-                &["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"],
-            )
-            .blocking_pick_file()
-            .map(|path| vec![path])
-    } else {
-        dialog.blocking_pick_files()
-    };
-    let mut files = Vec::new();
-    let mut remaining = MAX_COMPOSE_ATTACHMENT_BYTES;
-    for choice in choices.unwrap_or_default() {
-        let path = choice.into_path().map_err(|_| {
-            CoreError::InvalidInput(i18n::pick("请选择本地文件", "Choose a local file").into())
-        })?;
-        let mut bytes = Vec::new();
-        File::open(&path)
-            .and_then(|file| file.take(remaining + 1).read_to_end(&mut bytes))
-            .map_err(CoreError::from)?;
-        remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| {
-            CoreError::InvalidInput(
-                i18n::pick(
-                    "附件合计大小上限为 25 MB",
-                    "Attachments can total up to 25 MiB",
+    let dialog_app = app.clone();
+    let files = tauri::async_runtime::spawn_blocking(move || -> pipit_core::Result<_> {
+        let dialog = dialog_app.dialog().file();
+        let choices = if inline {
+            dialog
+                .add_filter(
+                    i18n::pick("图片", "Images"),
+                    &["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"],
                 )
+                .blocking_pick_file()
+                .map(|path| vec![path])
+        } else {
+            dialog.blocking_pick_files()
+        };
+        let mut files = Vec::new();
+        let mut remaining = MAX_COMPOSE_ATTACHMENT_BYTES;
+        for choice in choices.unwrap_or_default() {
+            let path = choice.into_path().map_err(|_| {
+                CoreError::InvalidInput(
+                    i18n::pick("请选择本地文件", "Choose a local file").into(),
+                )
+            })?;
+            let mut bytes = Vec::new();
+            File::open(&path)
+                .and_then(|file| file.take(remaining + 1).read_to_end(&mut bytes))
+                .map_err(CoreError::from)?;
+            remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| {
+                CoreError::InvalidInput(
+                    i18n::pick(
+                        "附件合计大小上限为 25 MB",
+                        "Attachments can total up to 25 MiB",
+                    )
+                    .into(),
+                )
+            })?;
+            let name = safe_filename(
+                &path.file_name().unwrap_or_default().to_string_lossy(),
+                "attachment",
+            );
+            let mime =
+                infer::get(&bytes).map_or("application/octet-stream", |data| data.mime_type());
+            files.push((name, mime, bytes));
+        }
+        Ok(files)
+    })
+    .await
+    .map_err(|_| {
+        CoreError::Internal(
+            i18n::pick("无法读取所选附件，请重试", "Could not read selected files. Try again.")
                 .into(),
-            )
-        })?;
-        let name = safe_filename(
-            &path.file_name().unwrap_or_default().to_string_lossy(),
-            "attachment",
-        );
-        let mime = infer::get(&bytes).map_or("application/octet-stream", |data| data.mime_type());
-        files.push((name, mime, bytes));
-    }
+        )
+    })??;
     if files.is_empty() {
         return Ok(Vec::new());
     }

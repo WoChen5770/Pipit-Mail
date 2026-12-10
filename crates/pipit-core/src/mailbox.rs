@@ -931,14 +931,18 @@ pub(crate) fn inbox_unread(db: &Connection) -> Result<u64> {
 
 pub(crate) fn update_unread(db: &Connection, account_id: &str) -> Result<()> {
     db.execute(
-        "WITH unread(folder_id,message_id) AS (
-            SELECT mf.folder_id,m.id FROM message_folders mf JOIN messages m ON m.id=mf.message_id
-            WHERE m.account_id=?1 AND m.is_read=0 AND m.is_deleted=0 AND mf.folder_id IS NOT m.move_from
-            UNION SELECT move_to,id FROM messages
-            WHERE account_id=?1 AND is_read=0 AND is_deleted=0 AND move_to IS NOT NULL
-        ), counts AS (SELECT folder_id,count(*) AS total FROM unread GROUP BY folder_id)
-        UPDATE folders SET unread_count=COALESCE((SELECT total FROM counts WHERE folder_id=folders.id),0)
-        WHERE account_id=?1",
+        &format!(
+            "WITH unread(folder_id,message_id) AS (
+                SELECT mf.folder_id,m.id FROM message_folders mf JOIN messages m ON m.id=mf.message_id
+                WHERE m.account_id=?1 AND m.is_read=0 AND m.is_deleted=0 AND mf.folder_id IS NOT m.move_from
+                    AND {NOT_MIRRORED_DRAFT}
+                UNION SELECT m.move_to,m.id FROM messages m
+                WHERE m.account_id=?1 AND m.is_read=0 AND m.is_deleted=0 AND m.move_to IS NOT NULL
+                    AND {NOT_MIRRORED_DRAFT}
+            ), counts AS (SELECT folder_id,count(*) AS total FROM unread GROUP BY folder_id)
+            UPDATE folders SET unread_count=COALESCE((SELECT total FROM counts WHERE folder_id=folders.id),0)
+            WHERE account_id=?1"
+        ),
         [account_id],
     )?;
     Ok(())

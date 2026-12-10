@@ -16,6 +16,10 @@ import { SenderContactAction } from "./SenderContact";
 
 export type ReplyMode = "reply" | "reply_all" | "forward";
 
+function escapeHtml(text: string) {
+  return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
+}
+
 export function documentHtml(html: string, stylesheet: string, uiStyle: import("../lib/types").UiStyle, lightCanvas: boolean, allowRemote: boolean, emptyMessage = translate("reader.noBody")) {
   const dark = uiStyle === "obsidian_precision" && !lightCanvas;
   const palette = dark ? ["#161a23", "#c1cad9", "#6c9cff", "#7e889d", "rgba(255,255,255,0.1)"] : {
@@ -26,6 +30,8 @@ export function documentHtml(html: string, stylesheet: string, uiStyle: import("
   }[uiStyle];
   const [background, foreground, link, muted, border] = palette;
   const hasTemplate = stylesheet.length > 0;
+  const safeStylesheet = stylesheet.replace(/<\/style/gi, "<\\/style");
+  const safeEmptyMessage = escapeHtml(emptyMessage);
   const imageOrigins = "data: pipit-cid: http://pipit-cid.localhost https://pipit-cid.localhost" + (allowRemote ? " http: https:" : "");
   return `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
@@ -59,9 +65,9 @@ export function documentHtml(html: string, stylesheet: string, uiStyle: import("
         }
         .mail-content a, .mail-content a :where([style]) { color: ${link} !important; }
       ` : ""}
-    </style><style>${stylesheet}</style></head>
+    </style><style>${safeStylesheet}</style></head>
     <body><article class="mail-content"${hasTemplate ? " data-mail-template" : ""}>
-      <div data-mail-body>${html || `<p class="mail-empty">${emptyMessage}</p>`}</div>
+      <div data-mail-body>${html || `<p class="mail-empty">${safeEmptyMessage}</p>`}</div>
     </article></body></html>`;
 }
 

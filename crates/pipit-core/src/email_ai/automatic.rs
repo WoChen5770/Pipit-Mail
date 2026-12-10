@@ -185,7 +185,10 @@ fn record_failure(
 
 impl EmailAi {
     pub fn attach_auto_digests(&self, mail: &MailSync) {
-        *mail.auto_digest_intake.lock().unwrap() = Some(AutoDigestIntake {
+        *mail
+            .auto_digest_intake
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(AutoDigestIntake {
             settings: self.settings.clone(),
             wake: self.automatic.wake.clone(),
         });

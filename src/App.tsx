@@ -218,7 +218,7 @@ export function App() {
       }
       if (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable]")) return;
       if (view === "todos" || view === "ai-summary") {
-        const sourceId = todoSource?.message_id ?? summarySource?.messageId;
+        const sourceId = view === "todos" ? todoSource?.message_id : summarySource?.messageId;
         if (event.key === "Delete" && sourceId && !event.repeat) {
           event.preventDefault();
           void changeMail([sourceId], { type: "delete" });

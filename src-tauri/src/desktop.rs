@@ -135,6 +135,7 @@ async fn prepare_quit(app: &AppHandle, preparation: &QuitPreparation) -> QuitRep
                 Ok(Ok(result)) => result,
                 _ => Err(i18n::pick("写信窗口未确认本机保存或撤销。请检查草稿后重试退出。", "The composer did not confirm saving or discarding the draft. Check the draft and try quitting again.").into()),
             },
+            _ = tokio::time::sleep(Duration::from_secs(5)) => Err(i18n::pick("写信窗口响应超时，请检查草稿后重试退出。", "The composer did not respond in time. Check the draft and try quitting again.").into()),
         },
         Err(_) => Err(i18n::pick(
             "无法请求写信窗口保存草稿，请重试退出。",
@@ -362,10 +363,23 @@ pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> 
     let (push, mut queue) = mpsc::unbounded_channel::<Vec<MailNotice>>();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
+        const MAX_NOTIFICATION_BATCH: usize = 500;
         while let Some(mut batch) = queue.recv().await {
+            let mut overflow = 0usize;
+            if batch.len() > MAX_NOTIFICATION_BATCH {
+                overflow = batch.len() - MAX_NOTIFICATION_BATCH;
+                batch.truncate(MAX_NOTIFICATION_BATCH);
+            }
             let until = tokio::time::Instant::now() + Duration::from_millis(1500);
             while let Ok(Some(more)) = tokio::time::timeout_at(until, queue.recv()).await {
-                batch.extend(more);
+                let remaining = MAX_NOTIFICATION_BATCH.saturating_sub(batch.len());
+                if remaining > 0 {
+                    let take = more.len().min(remaining);
+                    overflow = overflow.saturating_add(more.len() - take);
+                    batch.extend(more.into_iter().take(take));
+                } else {
+                    overflow = overflow.saturating_add(more.len());
+                }
             }
             let state = handle.state::<AppState>();
             if state.exit.load(Ordering::Acquire) != EXIT_RUNNING
@@ -376,7 +390,12 @@ pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> 
             {
                 continue;
             }
-            let accounts = state.accounts.list().unwrap_or_default();
+            let accounts_store = state.accounts.clone();
+            let accounts = tauri::async_runtime::spawn_blocking(move || accounts_store.list())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
             batch.retain(|notice| {
                 accounts.iter().any(|entry| {
                     entry.id == notice.account_id && entry.settings.enabled && !entry.settings.muted
@@ -385,7 +404,8 @@ pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> 
             let Some(first) = batch.first() else {
                 continue;
             };
-            let title = if batch.len() == 1 {
+            let total = batch.len().saturating_add(overflow);
+            let title = if total == 1 {
                 if first.sender.is_empty() {
                     "Pipit Mail".to_owned()
                 } else {
@@ -395,7 +415,7 @@ pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> 
                 i18n::format!(
                     "Pipit Mail · {} 封新邮件",
                     "Pipit Mail · {} new messages",
-                    batch.len()
+                    total
                 )
             };
             let title: String = title.chars().filter(|c| !c.is_control()).collect();

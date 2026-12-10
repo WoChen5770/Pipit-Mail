@@ -67,13 +67,19 @@ impl AiScheduler {
     }
 
     pub(super) fn set_limit(&self, limit: usize) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.limit = limit;
         state.dispatch();
     }
 
     pub(super) fn enqueue(&self, priority: Priority) -> Ticket {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.last_id += 1;
         let id = state.last_id;
         let signal = Arc::new(Signal::default());
@@ -97,7 +103,10 @@ impl AiScheduler {
     }
 
     pub(super) fn reprioritize(&self, id: u64, priority: Priority) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(index) = state
             .waiting
             .iter()
@@ -118,15 +127,23 @@ pub(super) struct Ticket {
 
 impl Ticket {
     pub(super) async fn wait(&self) {
-        if !self.signal.granted.load(Ordering::Acquire) {
-            self.signal.ready.notified().await;
+        while !self.signal.granted.load(Ordering::Acquire) {
+            let notified = self.signal.ready.notified();
+            if self.signal.granted.load(Ordering::Acquire) {
+                break;
+            }
+            notified.await;
         }
     }
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        let mut state = self.scheduler.0.lock().unwrap();
+        let mut state = self
+            .scheduler
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if self.signal.granted.load(Ordering::Acquire) {
             state.active -= 1;
         } else {

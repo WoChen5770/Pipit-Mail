@@ -83,7 +83,9 @@ impl DataPaths {
 
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
         preferences.validate_draft_interval()?;
-        let data = toml::to_string_pretty(preferences).map_err(|_| {
+        let mut normalized = preferences.clone();
+        normalized.normalize_sync_intervals();
+        let data = toml::to_string_pretty(&normalized).map_err(|_| {
             CoreError::Internal(
                 i18n::pick("无法保存应用设置", "Could not save app settings").into(),
             )

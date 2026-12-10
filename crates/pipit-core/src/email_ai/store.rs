@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -380,8 +380,15 @@ pub(super) struct SettingsStore {
 
 impl SettingsStore {
     pub fn open(path: PathBuf, secrets: Arc<dyn SecretStore>) -> Result<Self> {
-        let current = match fs::read_to_string(&path) {
-            Ok(data) if data.len() <= MAX_SETTINGS_BYTES => {
+        let current = match fs::File::open(&path) {
+            Ok(file) => {
+                let mut data = String::new();
+                file.take((MAX_SETTINGS_BYTES + 1) as u64)
+                    .read_to_string(&mut data)
+                    .map_err(|_| storage_error())?;
+                if data.len() > MAX_SETTINGS_BYTES {
+                    return Err(storage_error());
+                }
                 // Serde ignores the retired provider-level flag in older files.
                 // Clearing or disabling a provider in those versions already
                 // cleared all its model selections.
@@ -390,7 +397,6 @@ impl SettingsStore {
                 settings.validate().map_err(|_| storage_error())?;
                 settings
             }
-            Ok(_) => return Err(storage_error()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => StoredSettings::default(),
             Err(_) => return Err(storage_error()),
         };

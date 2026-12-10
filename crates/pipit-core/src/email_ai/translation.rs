@@ -216,6 +216,9 @@ fn skip_text(node: NodeRef<'_>) -> bool {
 }
 
 fn take_batch(pieces: &[&str]) -> usize {
+    if pieces.is_empty() {
+        return 0;
+    }
     let mut bytes = 0;
     pieces
         .iter()
@@ -225,6 +228,7 @@ fn take_batch(pieces: &[&str]) -> usize {
             bytes <= BATCH_BYTES
         })
         .count()
+        .max(1)
 }
 
 fn parse_batch(content: String, expected: usize) -> Result<Vec<String>> {

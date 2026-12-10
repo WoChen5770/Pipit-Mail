@@ -361,7 +361,11 @@ fn evaluate(db: &Connection, rules: &[Rule], candidate: &Candidate) -> Result<Op
 
 impl MailSync {
     pub(crate) fn process_arrivals(&self, account_id: &str) -> Result<()> {
-        let intake = self.auto_digest_intake.lock().unwrap().clone();
+        let intake = self
+            .auto_digest_intake
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         let process = |auto_since| {
             self.database.with_connection(|db| {
                 let transaction = db.transaction()?;
@@ -382,7 +386,11 @@ impl MailSync {
                 )?;
                 let mut messages = Vec::new();
                 let mut updated = false;
+                let mut seen_ids = HashSet::new();
                 for candidate in candidates {
+                    if !seen_ids.insert(candidate.id.clone()) {
+                        continue;
+                    }
                     let Some(outcome) = evaluate(&transaction, &rules, &candidate)? else {
                         continue;
                     };

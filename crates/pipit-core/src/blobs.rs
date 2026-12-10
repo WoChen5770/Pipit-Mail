@@ -10,6 +10,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+const MAX_EML_BYTES: u64 = 128 * 1024 * 1024;
+
 type Readers = Arc<Mutex<HashMap<String, usize>>>;
 
 #[derive(Clone)]
@@ -94,9 +96,10 @@ impl BlobStore {
         let path = self.eml_path(&id)?;
         self.database.with_connection(|connection| {
             if path.exists() {
-                let mut previous = zstd::stream::read::Decoder::new(File::open(&path)?)?;
-                let mut bytes = Vec::new();
-                previous.read_to_end(&mut bytes)?;
+                let bytes = read_bounded(
+                    zstd::stream::read::Decoder::new(File::open(&path)?)?,
+                    MAX_EML_BYTES,
+                )?;
                 if bytes != raw {
                     return Err(CoreError::Storage(
                         i18n::pick("邮件原文已存在且内容不同，不能覆盖归档", "The archived message already exists with different content and cannot be overwritten").into(),
@@ -160,9 +163,7 @@ impl BlobStore {
     }
 
     pub fn read_eml(&self, id: &str) -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        self.open_eml(id)?.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        read_bounded(self.open_eml(id)?, MAX_EML_BYTES)
     }
 
     pub fn export_eml(&self, id: &str, destination: &Path) -> Result<u64> {
@@ -368,6 +369,21 @@ fn validate_month(value: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn read_bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(CoreError::Storage(
+            i18n::pick(
+                "邮件归档文件超过允许的最大大小",
+                "The archived message exceeds the maximum allowed size",
+            )
+            .into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn remove_if_present(path: &Path) -> Result<()> {

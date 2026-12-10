@@ -164,12 +164,19 @@ fn quote_css_url(url: &str) -> String {
     escaped
 }
 
+const MAX_VALUE_DEPTH: usize = 16;
+const MAX_STYLE_BLOCK_BYTES: usize = 256 * 1024;
+
 fn sanitize_value(
     input: &mut Parser<'_>,
     allow_urls: bool,
     policy: &CssImagePolicy,
     out: &mut String,
+    depth: usize,
 ) -> Result<(), ParseError<()>> {
+    if depth > MAX_VALUE_DEPTH {
+        return Err(ParseError::unexpected_token());
+    }
     while !input.is_exhausted() {
         let start = input.position();
         let token = input.next_including_whitespace()?.clone();
@@ -209,8 +216,9 @@ fn sanitize_value(
             }
             Token::ParenthesisBlock => {
                 out.push('(');
-                input
-                    .parse_nested_block(|nested| sanitize_value(nested, allow_urls, policy, out))?;
+                input.parse_nested_block(|nested| {
+                    sanitize_value(nested, allow_urls, policy, out, depth + 1)
+                })?;
                 out.push(')');
             }
             Token::Function(name)
@@ -220,7 +228,9 @@ fn sanitize_value(
             {
                 out.push_str(name.as_ref());
                 out.push('(');
-                input.parse_nested_block(|nested| sanitize_value(nested, false, policy, out))?;
+                input.parse_nested_block(|nested| {
+                    sanitize_value(nested, false, policy, out, depth + 1)
+                })?;
                 out.push(')');
             }
             _ => return Err(ParseError::unexpected_token()),
@@ -231,6 +241,7 @@ fn sanitize_value(
 
 struct MailStyle<'a> {
     policy: &'a CssImagePolicy,
+    is_root: bool,
 }
 
 impl<'i, 'a> DeclarationParser<'i> for MailStyle<'a> {
@@ -247,10 +258,18 @@ impl<'i, 'a> DeclarationParser<'i> for MailStyle<'a> {
         if !MAIL_STYLE_PROPERTIES.contains(&property.as_str()) {
             return Err(ParseError::unexpected_token());
         }
+        if self.is_root
+            && matches!(
+                property.as_str(),
+                "position" | "top" | "right" | "bottom" | "left" | "z-index" | "transform"
+            )
+        {
+            return Err(ParseError::unexpected_token());
+        }
         let allow_urls = matches!(property.as_str(), "background" | "background-image");
         let value = input.parse_until_before(Delimiter::Bang, |input| {
             let mut sanitized = String::new();
-            sanitize_value(input, allow_urls, self.policy, &mut sanitized)?;
+            sanitize_value(input, allow_urls, self.policy, &mut sanitized, 0)?;
             let trimmed = sanitized.trim();
             if trimmed.is_empty()
                 || (property == "position"
@@ -293,12 +312,12 @@ impl<'i, 'a> RuleBodyItemParser<'i, String, ()> for MailStyle<'a> {
 }
 
 pub(super) fn sanitize_style(value: &str, policy: &CssImagePolicy) -> Option<String> {
-    let css = declarations(&mut Parser::new(value), policy);
+    let css = declarations(&mut Parser::new(value), policy, false);
     (!css.is_empty()).then_some(css)
 }
 
-fn declarations(input: &mut Parser<'_>, policy: &CssImagePolicy) -> String {
-    RuleBodyParser::new(input, &mut MailStyle { policy })
+fn declarations(input: &mut Parser<'_>, policy: &CssImagePolicy, is_root: bool) -> String {
+    RuleBodyParser::new(input, &mut MailStyle { policy, is_root })
         .filter_map(std::result::Result::ok)
         .collect::<Vec<_>>()
         .join(";")
@@ -406,7 +425,8 @@ impl<'i, 'a> QualifiedRuleParser<'i> for StylesheetRules<'a> {
         _: &ParserState,
         input: &mut Parser<'i>,
     ) -> Result<String, ParseError<()>> {
-        let css = declarations(input, self.policy);
+        let targets_root = selectors.iter().any(|selector| selector == BODY_SELECTOR);
+        let css = declarations(input, self.policy, targets_root);
         Ok(if css.is_empty() {
             String::new()
         } else {
@@ -521,7 +541,12 @@ impl<'a> TokenSink for StyleTags<'a> {
             },
             CharacterTokens(text) => {
                 if let Some((_, raw)) = self.current.borrow_mut().as_mut() {
-                    raw.push_str(&text);
+                    if raw.len() < MAX_STYLE_BLOCK_BYTES {
+                        let remaining = MAX_STYLE_BLOCK_BYTES - raw.len();
+                        if text.len() <= remaining {
+                            raw.push_str(&text);
+                        }
+                    }
                 }
             }
             HtmlToken::EOFToken => self.finish_rule_group(),

@@ -50,10 +50,32 @@ pub(super) struct Schedule {
     pub replaced: bool,
 }
 
+const MAX_DETAILS_CHARS: usize = 10_000;
+
 pub(super) fn validate(fields: &TodoFields) -> Result<()> {
-    if fields.title.trim().is_empty() || fields.title.chars().count() > 500 {
+    if fields.title.trim().is_empty()
+        || fields.title.chars().count() > 500
+        || fields.title.chars().any(char::is_control)
+    {
         return Err(CoreError::InvalidInput(
-            i18n::pick("标题须为 1–500 个字符", "Title must be 1–500 characters").into(),
+            i18n::pick(
+                "标题须为 1–500 个字符且不能包含控制字符",
+                "Title must be 1–500 characters with no control characters",
+            )
+            .into(),
+        ));
+    }
+    if fields
+        .details
+        .as_deref()
+        .is_some_and(|details| details.chars().count() > MAX_DETAILS_CHARS)
+    {
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "待办详情最多 10,000 个字符",
+                "Details must be at most 10,000 characters",
+            )
+            .into(),
         ));
     }
     if fields.deadline_date.as_deref().is_some_and(|date| {

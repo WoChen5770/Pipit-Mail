@@ -24,6 +24,7 @@ pub(super) struct DigestOptions {
 
 struct Dispatch {
     waiters: HashMap<u64, DigestOptions>,
+    last_options: DigestOptions,
     last_waiter: u64,
     ticket: Option<u64>,
     started: bool,
@@ -44,7 +45,7 @@ impl Dispatch {
                 merged.regenerate |= next.regenerate;
                 merged
             })
-            .expect("a digest is polled by a registered waiter")
+            .unwrap_or(self.last_options)
     }
 
     fn update_priority(&self, scheduler: &AiScheduler) {
@@ -109,10 +110,13 @@ impl DigestRequest {
         options: DigestOptions,
     ) -> Self {
         let waiter = {
-            let mut state = dispatch.lock().unwrap();
+            let mut state = dispatch
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.last_waiter += 1;
             let waiter = state.last_waiter;
             state.waiters.insert(waiter, options);
+            state.last_options = state.options();
             state.update_priority(scheduler);
             waiter
         };
@@ -125,7 +129,10 @@ impl DigestRequest {
     }
 
     pub(super) fn started(&self) -> bool {
-        self.dispatch.lock().unwrap().started
+        self.dispatch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .started
     }
 
     pub(super) async fn result(&mut self) -> DigestResult {
@@ -135,7 +142,10 @@ impl DigestRequest {
 
 impl Drop for DigestRequest {
     fn drop(&mut self) {
-        let mut state = self.dispatch.lock().unwrap();
+        let mut state = self
+            .dispatch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.waiters.remove(&self.waiter);
         state.update_priority(&self.scheduler);
     }
@@ -160,7 +170,11 @@ impl EmailAi {
         version: &str,
         options: DigestOptions,
     ) -> DigestRequest {
-        let mut pending = self.digests.0.lock().unwrap();
+        let mut pending = self
+            .digests
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         pending.retain(|_, entry| Arc::strong_count(&entry.serial) > 1);
         if let Some(entry) = pending
             .get(message_id)
@@ -180,6 +194,7 @@ impl EmailAi {
             .map_or_else(Arc::default, |entry| entry.serial.clone());
         let dispatch = Arc::new(Mutex::new(Dispatch {
             waiters: HashMap::new(),
+            last_options: options,
             last_waiter: 0,
             ticket: None,
             started: false,
@@ -229,7 +244,10 @@ impl EmailAi {
         dispatch: &Mutex<Dispatch>,
     ) -> Result<EmailAiResult, DigestFailure> {
         let action = EmailAiAction::Summarize;
-        let options = dispatch.lock().unwrap().options();
+        let options = dispatch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .options();
         self.settings
             .with_version(action, version, options.background_since, || Ok(()))
             .map_err(DigestFailure::Route)?;
@@ -270,9 +288,15 @@ impl EmailAi {
         .map_err(DigestFailure::Message)?;
         let (email, sent) = message::extract_email(&raw).map_err(DigestFailure::Message)?;
         let excerpt = summary::excerpt_for_model(&email).map_err(DigestFailure::Message)?;
-        let slot = dispatch.lock().unwrap().enqueue(&self.scheduler);
+        let slot = dispatch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .enqueue(&self.scheduler);
         slot.wait().await;
-        let options = dispatch.lock().unwrap().options();
+        let options = dispatch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .options();
         if options.inbox_only {
             digests::require_inbox(
                 &mail.database,
@@ -288,7 +312,10 @@ impl EmailAi {
             .settings
             .prepare_action(action, version)
             .map_err(DigestFailure::Route)?;
-        dispatch.lock().unwrap().started = true;
+        dispatch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .started = true;
         let completion = self
             .client
             .complete(
@@ -301,7 +328,11 @@ impl EmailAi {
         drop(slot);
         let digest =
             summary::parse_summary(completion, &email, sent).map_err(DigestFailure::Message)?;
-        let background_since = dispatch.lock().unwrap().options().background_since;
+        let background_since = dispatch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .options()
+            .background_since;
         self.settings
             .with_version(action, version, background_since, || {
                 digests::save(&mail.database, message_id, &digest, model.language)

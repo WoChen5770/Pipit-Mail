@@ -68,7 +68,7 @@ impl MailSync {
         let assets = self.compose_assets(&draft.id)?;
         let month = Utc::now().format("%Y-%m").to_string();
         if draft.send_separately {
-            self.queue_individual_copies(&account, draft, &assets, &month)?;
+            self.queue_individual_copies(&account, draft, &assets, &month, token)?;
         } else {
             let eml = self.stage_outgoing(&account, draft, &assets, &month)?;
             self.database.with_connection(|db| {
@@ -104,6 +104,7 @@ impl MailSync {
         draft: &Draft,
         available_assets: &[ComposeAsset],
         month: &str,
+        token: Option<&str>,
     ) -> Result<()> {
         if draft.to.is_empty() {
             return Err(CoreError::InvalidInput(
@@ -159,6 +160,9 @@ impl MailSync {
                 return Ok(());
             }
             ensure_draft_not_queued(&transaction, &draft.id)?;
+            if let Some(token) = token {
+                ensure_session(&transaction, &draft.id, token)?;
+            }
             validate_sender(&transaction, account, draft)?;
             transaction.execute(
                 "INSERT INTO separate_draft_submissions(draft_id,account_id) VALUES (?1,?2)",

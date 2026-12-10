@@ -12,7 +12,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     net::{IpAddr, SocketAddr},
     path::Path,
     sync::Arc,
@@ -94,15 +94,18 @@ impl AvatarStore {
     }
 
     pub fn upload(&self, account_id: &str, path: &Path) -> Result<Option<AccountAvatar>> {
-        let bytes = fs::read(path).map_err(|_| {
-            CoreError::InvalidInput(
-                i18n::pick(
-                    "无法读取所选头像文件",
-                    "Could not read the selected avatar file",
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .and_then(|file| file.take((MAX_CUSTOM_BYTES + 1) as u64).read_to_end(&mut bytes))
+            .map_err(|_| {
+                CoreError::InvalidInput(
+                    i18n::pick(
+                        "无法读取所选头像文件",
+                        "Could not read the selected avatar file",
+                    )
+                    .into(),
                 )
-                .into(),
-            )
-        })?;
+            })?;
         let format = validate_image(&bytes, MAX_CUSTOM_BYTES, false).ok_or_else(|| {
             CoreError::InvalidInput(
                 i18n::pick(
@@ -123,7 +126,7 @@ impl AvatarStore {
     ) -> Result<Option<AccountAvatar>> {
         if self.database.with_connection(|db| {
             Ok(db.query_row(
-                "SELECT avatar_source='custom' FROM accounts WHERE id=?1",
+                "SELECT COALESCE(avatar_source='custom', 0) FROM accounts WHERE id=?1",
                 [&account.id],
                 |row| row.get::<_, bool>(0),
             )?)
@@ -216,12 +219,16 @@ impl AvatarStore {
             let _ = fs::remove_file(&temp);
         }
         result?;
-        self.database.with_connection(|db| {
+        let updated = self.database.with_connection(|db| {
             if db.execute("UPDATE accounts SET avatar_source=?2,avatar_path=?3,avatar_updated_at=unixepoch() WHERE id=?1", params![account_id,source,name])? == 0 {
                 return Err(CoreError::NotFound(i18n::pick("邮箱账户已不存在", "Mail account no longer exists").into()));
             }
             Ok(())
-        })?;
+        });
+        if updated.is_err() {
+            let _ = fs::remove_file(&path);
+            return updated;
+        }
         // Remove the previous custom/cached image if its extension changed.
         for entry in fs::read_dir(&self.paths.avatars)? {
             let entry = entry?;
@@ -316,10 +323,9 @@ fn validate_image(bytes: &[u8], cap: usize, ico: bool) -> Option<ImageFormat> {
 }
 
 fn public_ip(ip: IpAddr) -> bool {
-    match ip {
+    match ip.to_canonical() {
         IpAddr::V4(ip) => {
-            let octets = ip.octets();
-            let is_shared = octets[0] == 100 && (octets[1] & 0xc0) == 64;
+            let [first, second, third, _] = ip.octets();
             !(ip.is_private()
                 || ip.is_loopback()
                 || ip.is_link_local()
@@ -327,18 +333,22 @@ fn public_ip(ip: IpAddr) -> bool {
                 || ip.is_broadcast()
                 || ip.is_multicast()
                 || ip.is_documentation()
-                || octets[0] == 0
-                || is_shared)
+                || matches!(
+                    (first, second, third),
+                    (0 | 224..=255, _, _)
+                        | (100, 64..=127, _)
+                        | (192, 0, 0)
+                        | (192, 88, 99)
+                        | (198, 18..=19, _)
+                ))
         }
         IpAddr::V6(ip) => {
-            !(ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
-                || ip
-                    .to_ipv4_mapped()
-                    .is_some_and(|ip| !public_ip(IpAddr::V4(ip))))
+            let [first, second, ..] = ip.segments();
+            (0x2000..=0x3fff).contains(&first)
+                && !matches!(
+                    (first, second),
+                    (0x2001, 0..=0x01ff | 0x0db8) | (0x2002 | 0x3ffe | 0x3fff, _)
+                )
         }
     }
 }

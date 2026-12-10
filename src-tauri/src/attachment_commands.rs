@@ -72,11 +72,18 @@ pub async fn save_attachment(
 ) -> Result<bool, IpcError> {
     let entry = state.mail.attachment(&id)?;
     let filename = safe_filename(&entry.filename, "attachment");
-    let Some(destination) = app
-        .dialog()
-        .file()
-        .set_file_name(filename)
-        .blocking_save_file()
+    let dialog_app = app.clone();
+    let Some(destination) = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .file()
+            .set_file_name(filename)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|_| {
+        CoreError::Internal(i18n::pick("无法打开保存对话框", "Could not open save dialog").into())
+    })?
     else {
         return Ok(false);
     };
@@ -88,12 +95,73 @@ pub async fn save_attachment(
     Ok(true)
 }
 
+fn is_dangerous_executable(filename: &str) -> bool {
+    let Some(ext) = std::path::Path::new(filename)
+        .extension()
+        .and_then(|value| value.to_str())
+    else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe"
+            | "bat"
+            | "cmd"
+            | "com"
+            | "msi"
+            | "msp"
+            | "scr"
+            | "pif"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "ps1"
+            | "ps1xml"
+            | "psc1"
+            | "hta"
+            | "lnk"
+            | "reg"
+            | "inf"
+            | "cpl"
+            | "msc"
+            | "jar"
+            | "app"
+            | "command"
+            | "pkg"
+            | "dmg"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "workflow"
+            | "action"
+            | "scpt"
+            | "apk"
+            | "deb"
+            | "rpm"
+    )
+}
+
 #[tauri::command]
 pub async fn open_attachment(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), IpcError> {
+    let entry = state.mail.attachment(&id)?;
+    let filename = safe_filename(&entry.filename, "attachment");
+    if is_dangerous_executable(&filename) {
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "出于安全考虑，不能直接打开可执行或脚本类附件，请先保存到本地确认后再手动打开",
+                "For security, executable or script attachments cannot be opened directly. Save the file and inspect it before opening.",
+            )
+            .into(),
+        )
+        .into());
+    }
     let entry = state.mail.download_attachment(&id).await?;
     let directory = state
         .paths
@@ -101,7 +169,7 @@ pub async fn open_attachment(
         .join("opened_attachments")
         .join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&directory).map_err(CoreError::from)?;
-    let path = directory.join(safe_filename(&entry.filename, "attachment"));
+    let path = directory.join(filename);
     state.mail.save_cached_attachment(&entry, &path)?;
     app.opener()
         .open_path(path.to_string_lossy().into_owned(), None::<&str>)

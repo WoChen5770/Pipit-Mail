@@ -413,7 +413,11 @@ impl MailSync {
         let mut bytes = Vec::new();
         self.blobs
             .open_attachment(&asset.hash)?
+            .take(MAX_COMPOSE_ATTACHMENT_BYTES + 1)
             .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_COMPOSE_ATTACHMENT_BYTES {
+            return Err(attachment_size_error());
+        }
         Ok(bytes)
     }
 

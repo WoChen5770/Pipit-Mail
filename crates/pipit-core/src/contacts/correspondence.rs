@@ -434,11 +434,18 @@ pub(crate) fn search_ids(database: &Database, scope: &MailScope) -> Result<Vec<S
     })
 }
 
+const MAX_SUMMARY_IDS: usize = 250;
+const MAX_SELECTABLE_IDS: usize = 10_000;
+
 pub fn search_summaries(
     database: &Database,
     scope: &MailScope,
     ids: &[String],
 ) -> Result<Vec<MessageSummary>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = &ids[..ids.len().min(MAX_SUMMARY_IDS)];
     let sql = matching_address();
     let ids = serde_json::json!(ids).to_string();
     database.with_connection(|db| {
@@ -465,8 +472,14 @@ pub fn selectable(
     scope: &MailScope,
     ids: Option<&[String]>,
 ) -> Result<Vec<SelectableMessage>> {
+    if ids.is_some_and(|slice| slice.is_empty()) {
+        return Ok(Vec::new());
+    }
     let sql = matching_address();
-    let ids = ids.map(|ids| serde_json::json!(ids).to_string());
+    let ids = ids.map(|ids| {
+        let capped = &ids[..ids.len().min(MAX_SELECTABLE_IDS)];
+        serde_json::json!(capped).to_string()
+    });
     database.with_connection(|db| {
         let mut statement = db.prepare_cached(&format!(
             "{sql} SELECT m.id,m.account_id,m.is_read,m.is_starred

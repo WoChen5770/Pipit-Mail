@@ -1,7 +1,8 @@
 use super::{
-    edit_sessions::begin_session_in, ensure_draft_not_queued, insert_compose_asset, persist_draft,
-    read_draft, remove_draft, safe_message_id, ComposeAsset, ComposeKind, Draft,
-    DraftRecipientInput, DraftSender, SELECT_DRAFT,
+    attachment_size_error, edit_sessions::begin_session_in, ensure_draft_not_queued,
+    insert_compose_asset, persist_draft, read_draft, remove_draft, safe_message_id, ComposeAsset,
+    ComposeKind, Draft, DraftRecipientInput, DraftSender, MAX_COMPOSE_ATTACHMENT_BYTES,
+    SELECT_DRAFT,
 };
 use crate::i18n;
 use crate::{
@@ -730,15 +731,16 @@ impl MailSync {
             .into_iter()
             .next()
             .unwrap_or_else(|| MailAddress {
-                name: source.sender_name.clone(),
+                name: sanitize_header_text(&source.sender_name),
                 address: source.sender_address.clone(),
             });
         let mut bcc = mime_addresses(parsed.bcc());
         if bcc.is_empty() {
-            bcc = decode_addresses(&source.bcc_json);
+            bcc = sanitize_addresses(decode_addresses(&source.bcc_json));
         }
         let mut html = message.html;
         let mut assets = Vec::new();
+        let mut total_attachment_bytes: u64 = 0;
         // Longer numeric CID paths must be consumed before their prefixes.
         for (index, part) in parsed.parts.iter().enumerate().rev() {
             let url = format!("{READER_CID_ORIGIN}/{}/{index}", source.id);
@@ -747,6 +749,11 @@ impl MailSync {
                 .flatten();
             if inline_type.is_none() && !parsed.attachments.contains(&(index as u32)) {
                 continue;
+            }
+            if assets.len() >= 100 {
+                return Err(CoreError::InvalidInput(
+                    i18n::pick("附件数量上限为 100 个", "You can add up to 100 attachments").into(),
+                ));
             }
             if part.is_encoding_problem {
                 return Err(CoreError::Storage(
@@ -794,6 +801,10 @@ impl MailSync {
                     })?,
                 _ => part.contents(),
             };
+            total_attachment_bytes = total_attachment_bytes.saturating_add(bytes.len() as u64);
+            if total_attachment_bytes > MAX_COMPOSE_ATTACHMENT_BYTES {
+                return Err(attachment_size_error());
+            }
             let blob = self.blobs.store_attachment(bytes)?;
             let asset = ComposeAsset {
                 id: Uuid::new_v4().to_string(),
@@ -822,13 +833,13 @@ impl MailSync {
         let draft = Draft {
             id: source.id.clone(),
             account_id: source.account_id.clone(),
-            subject: parsed.subject().unwrap_or(&source.subject).into(),
+            subject: sanitize_header_text(parsed.subject().unwrap_or(&source.subject)),
             to: parsed.to().map_or_else(
-                || decode_addresses(&source.to_json),
+                || sanitize_addresses(decode_addresses(&source.to_json)),
                 |addr| mime_addresses(Some(addr)),
             ),
             cc: parsed.cc().map_or_else(
-                || decode_addresses(&source.cc_json),
+                || sanitize_addresses(decode_addresses(&source.cc_json)),
                 |addr| mime_addresses(Some(addr)),
             ),
             bcc,
@@ -859,13 +870,38 @@ impl MailSync {
     }
 }
 
+fn sanitize_header_text(value: &str) -> String {
+    value
+        .chars()
+        .filter_map(|ch| {
+            if ch.is_control() {
+                matches!(ch, '\r' | '\n' | '\t').then_some(' ')
+            } else {
+                Some(ch)
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn sanitize_addresses(addresses: Vec<MailAddress>) -> Vec<MailAddress> {
+    addresses
+        .into_iter()
+        .map(|mut item| {
+            item.name = sanitize_header_text(&item.name);
+            item
+        })
+        .collect()
+}
+
 fn mime_addresses(value: Option<&Address<'_>>) -> Vec<MailAddress> {
     value
         .into_iter()
         .flat_map(|value| value.iter())
         .filter_map(|address| {
             Some(MailAddress {
-                name: address.name.as_deref().unwrap_or_default().into(),
+                name: sanitize_header_text(address.name.as_deref().unwrap_or_default()),
                 address: address.address.as_deref()?.into(),
             })
         })

@@ -217,12 +217,19 @@ pub async fn export_message(
 ) -> Result<bool, IpcError> {
     let headers = mailbox::headers(&state.database, &id)?;
     let title = safe_filename(&headers.summary.subject, "message");
-    let Some(destination) = app
-        .dialog()
-        .file()
-        .set_file_name(format!("{title}.eml"))
-        .add_filter("EML", &["eml"])
-        .blocking_save_file()
+    let dialog_app = app.clone();
+    let Some(destination) = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .file()
+            .set_file_name(format!("{title}.eml"))
+            .add_filter("EML", &["eml"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|_| {
+        CoreError::Internal(i18n::pick("无法打开导出对话框", "Could not open export dialog").into())
+    })?
     else {
         return Ok(false);
     };

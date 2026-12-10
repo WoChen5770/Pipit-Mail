@@ -15,12 +15,12 @@ use crate::{
     database::Database,
     events::CoreEvent,
     mailbox::inbox_unread,
-    protocol::{imap_request, ImapConnection},
+    protocol::{imap_command, imap_error, imap_request, ImapConnection},
     provider::AuthType,
     reader::ReaderCache,
     CoreError, Result,
 };
-use async_imap::extensions::idle::IdleResponse;
+use async_imap::{error::Error as ImapError, extensions::idle::IdleResponse};
 use chrono::{DateTime, Utc};
 use envelope::{locations, Location};
 use futures_util::TryStreamExt;
@@ -55,9 +55,11 @@ struct SyncIntervals {
 
 impl From<&Preferences> for SyncIntervals {
     fn from(preferences: &Preferences) -> Self {
+        let full_minutes = preferences.full_sync_interval_minutes.clamp(1, 60);
+        let poll_seconds = preferences.fallback_poll_interval_seconds.clamp(15, 300);
         Self {
-            full: Duration::from_secs(u64::from(preferences.full_sync_interval_minutes) * 60),
-            poll: Duration::from_secs(u64::from(preferences.fallback_poll_interval_seconds)),
+            full: Duration::from_secs(u64::from(full_minutes) * 60),
+            poll: Duration::from_secs(u64::from(poll_seconds)),
         }
     }
 }
@@ -163,14 +165,22 @@ impl MailSync {
     }
 
     pub async fn restart(self: &Arc<Self>, id: &str) -> Result<()> {
-        let mut workers = self.workers.lock().await;
-        if let Some(worker) = workers.remove(id) {
+        let previous = self.workers.lock().await.remove(id);
+        if let Some(worker) = previous {
             Self::stop(worker).await;
         }
         crate::compose::recover_outbox_for(&self.database, Some(id))?;
         let account = self.accounts.get(id)?;
         if account.settings.enabled {
-            Self::launch(self, &mut workers, account);
+            let mut workers = self.workers.lock().await;
+            if let Some(existing) = workers.remove(id) {
+                drop(workers);
+                Self::stop(existing).await;
+                let mut workers = self.workers.lock().await;
+                Self::launch(self, &mut workers, account);
+            } else {
+                Self::launch(self, &mut workers, account);
+            }
         } else {
             self.status(id, "paused", None);
         }
@@ -178,8 +188,8 @@ impl MailSync {
     }
 
     pub async fn delete_account(self: &Arc<Self>, id: &str) -> Result<()> {
-        let mut workers = self.workers.lock().await;
-        if let Some(worker) = workers.remove(id) {
+        let previous = self.workers.lock().await.remove(id);
+        if let Some(worker) = previous {
             Self::stop(worker).await;
         }
         let folders = self.folder_lock(id).await;
@@ -187,7 +197,10 @@ impl MailSync {
         if let Err(error) = self.accounts.delete(id).await {
             if let Ok(account) = self.accounts.get(id) {
                 if account.settings.enabled {
-                    Self::launch(self, &mut workers, account);
+                    let mut workers = self.workers.lock().await;
+                    if !workers.contains_key(id) {
+                        Self::launch(self, &mut workers, account);
+                    }
                 }
             }
             return Err(error);
@@ -276,7 +289,11 @@ impl MailSync {
     }
 
     pub(crate) fn wake_auto_digests(&self) {
-        if let Some(intake) = self.auto_digest_intake.lock().unwrap().as_ref() {
+        let guard = self
+            .auto_digest_intake
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(intake) = guard.as_ref() {
             intake.wake();
         }
     }
@@ -407,14 +424,14 @@ impl MailSync {
             if let Some(inbox) = inbox.filter(|_| idle_supported) {
                 imap_request(connection.session.select(&inbox.name)).await?;
                 let mut idle = connection.session.idle();
-                match imap_request(idle.init()).await {
+                match imap_command(idle.init()).await {
                     Ok(()) => {
                         let result = {
                             let (wait, _interrupt) = idle.wait_with_timeout(IDLE_HEARTBEAT);
                             tokio::select! {
                                 _ = wake.notified() => { manual = true; None }
                                 _ = wait_for_scheduled_sync(&mut intervals, last_full, None) => None,
-                                result = wait => Some(result.map_err(crate::protocol::imap_error)?),
+                                result = wait => Some(result.map_err(imap_error)?),
                             }
                         };
                         connection.session = imap_request(idle.done()).await?;
@@ -422,10 +439,11 @@ impl MailSync {
                             imap_request(connection.session.noop()).await?;
                         }
                     }
-                    Err(_) => {
+                    Err(ImapError::No(_) | ImapError::Bad(_)) => {
                         idle_supported = false;
                         connection = self.accounts.imap(account).await?;
                     }
+                    Err(error) => return Err(imap_error(error)),
                 }
             } else {
                 let polling_since = Instant::now();
@@ -576,8 +594,9 @@ impl MailSync {
     }
 
     async fn background_bodies(&self, account: &Account) {
+        let mut idle_backoff = 2u64;
         loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(Duration::from_secs(idle_backoff)).await;
             if self.foreground_fetches.load(Ordering::Acquire) != 0 {
                 continue;
             }
@@ -589,22 +608,28 @@ impl MailSync {
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             }).unwrap_or_default();
             if ids.is_empty() {
+                idle_backoff = 2;
                 continue;
             }
-            tokio::select! {
+            let made_progress = tokio::select! {
                 biased;
-                _ = self.foreground_started.notified() => {},
-                _ = self.backfill(account, &ids) => {},
+                _ = self.foreground_started.notified() => true,
+                changed = self.backfill(account, &ids) => changed,
+            };
+            if made_progress {
+                idle_backoff = 2;
+            } else {
+                idle_backoff = (idle_backoff.max(5) * 2).min(300);
             }
         }
     }
 
-    async fn backfill(&self, account: &Account, ids: &[String]) {
+    async fn backfill(&self, account: &Account, ids: &[String]) -> bool {
         let mut connection = match self.accounts.imap(account).await {
             Ok(connection) => connection,
             Err(_) => {
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                return;
+                return false;
             }
         };
         let mut changed = false;
@@ -629,6 +654,7 @@ impl MailSync {
             self.changed(&account.id);
         }
         let _ = imap_request(connection.session.logout()).await;
+        changed
     }
 }
 

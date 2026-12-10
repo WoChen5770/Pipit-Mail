@@ -22,30 +22,41 @@ function AttachmentDialog({ entry, close, jump }: { entry: AttachmentEntry; clos
   const [busy, setBusy] = useState("");
   const [saved, setSaved] = useState(false);
   const supported = images.has(entry.mime_type) || entry.mime_type === "application/pdf";
+  const mounted = useRef(true);
+  const activeId = useRef(entry.id);
   useEffect(() => {
     let live = true;
+    mounted.current = true;
+    activeId.current = entry.id;
     let cleanup: (() => void) | undefined;
     void onCoreEvent((event) => {
       if (live && event.type === "attachment_progress" && event.attachment_id === entry.id) {
         setProgress(event.total > 0 ? Math.round(event.downloaded / event.total * 100) : 0);
       }
     }).then((stop) => { if (live) cleanup = stop; else stop(); }).catch(() => {});
-    return () => { live = false; cleanup?.(); };
+    return () => { live = false; mounted.current = false; cleanup?.(); };
   }, [entry.id]);
   const run = async (action: "preview" | "open" | "save") => {
     if (busy) return;
+    const targetId = entry.id;
     setBusy(action);
     setError("");
     setProgress(0);
     setSaved(false);
     try {
-      if (action === "preview") setPreview(await command("preview_attachment", { id: entry.id }));
-      if (action === "save") setSaved(await command("save_attachment", { id: entry.id }));
-      if (action === "open") await command("open_attachment", { id: entry.id });
+      if (action === "preview") {
+        const next = await command("preview_attachment", { id: targetId });
+        if (mounted.current && activeId.current === targetId) setPreview(next);
+      }
+      if (action === "save") {
+        const next = await command("save_attachment", { id: targetId });
+        if (mounted.current && activeId.current === targetId) setSaved(next);
+      }
+      if (action === "open") await command("open_attachment", { id: targetId });
     } catch (error) {
-      setError((error as Error).message);
+      if (mounted.current && activeId.current === targetId) setError((error as Error).message);
     } finally {
-      setBusy("");
+      if (mounted.current && activeId.current === targetId) setBusy("");
     }
   };
   return <Dialog open onOpenChange={(open) => { if (!open) close(); }} title={entry.filename} wide>
@@ -141,7 +152,7 @@ export function AttachmentCenter() {
       })}
       {more && <Button className="mx-auto block" variant="outline" size="sm" disabled={loading} onClick={() => setPage(page + 1)}>{loading ? t("drafts.loadingMore") : t("attachments.more")}</Button>}
     </div>}
-    {active && <AttachmentDialog entry={active} close={() => setActive(null)} jump={() => openMessage(active.message_id, true)} />}
+    {active && <AttachmentDialog key={active.id} entry={active} close={() => setActive(null)} jump={() => openMessage(active.message_id, true)} />}
   </main>;
 }
 
@@ -172,6 +183,6 @@ export function MessageAttachments({ messageId }: { messageId: string }) {
         </span>
       </button>;
     })}
-    {active && <AttachmentDialog entry={active} close={() => setActive(null)} />}
+    {active && <AttachmentDialog key={active.id} entry={active} close={() => setActive(null)} />}
   </div>;
 }

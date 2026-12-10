@@ -1091,21 +1091,60 @@ async fn ensure_folder(
     if let Some(existing) = existing {
         return Ok(existing);
     }
-    if imap_request(connection.session.create(default))
-        .await
-        .is_err()
+    let delimiter: String = sync.database.with_connection(|db| {
+        Ok(db
+            .query_row(
+                "SELECT delimiter FROM folders WHERE account_id=?1 AND delimiter IS NOT NULL AND delimiter != '' LIMIT 1",
+                [&account.id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "/".into()))
+    })?;
+    let mut candidates = vec![default.to_owned()];
+    let nested = format!("INBOX{delimiter}{default}");
+    if !candidates
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(&nested))
     {
-        imap_request(connection.session.select(default)).await?;
+        candidates.push(nested);
     }
+    let mut created_name = None;
+    let mut last_error = None;
+    for candidate in candidates {
+        match imap_request(connection.session.create(&candidate)).await {
+            Ok(()) => {
+                created_name = Some(candidate);
+                break;
+            }
+            Err(error) => {
+                if imap_request(connection.session.select(&candidate))
+                    .await
+                    .is_ok()
+                {
+                    created_name = Some(candidate);
+                    break;
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    let name = created_name.ok_or_else(|| {
+        last_error.unwrap_or_else(|| {
+            CoreError::Network(
+                i18n::pick("无法创建目标文件夹", "Could not create the destination folder").into(),
+            )
+        })
+    })?;
     sync.database.with_connection(|db| {
         db.execute(
             "INSERT INTO folders(id,account_id,name,display_name,role) VALUES (?1,?2,?3,?3,?4)
             ON CONFLICT(account_id,name) DO UPDATE SET role=excluded.role,selectable=1",
-            params![Uuid::new_v4().to_string(), account.id, default, role],
+            params![Uuid::new_v4().to_string(), account.id, name, role],
         )?;
         Ok(db.query_row(
             "SELECT id,name FROM folders WHERE account_id=?1 AND name=?2",
-            params![account.id, default],
+            params![account.id, name],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
     })
@@ -1118,8 +1157,13 @@ async fn append_once(
     flags: &str,
     raw: &[u8],
 ) -> Result<(u32, u32)> {
+    if !safe_message_id(message_id) {
+        return Err(CoreError::InvalidInput(
+            i18n::pick("邮件 Message-ID 无效", "Invalid message Message-ID").into(),
+        ));
+    }
     let selected = imap_request(connection.session.select(folder)).await?;
-    let validity = selected.uid_validity.ok_or_else(|| {
+    let mut validity = selected.uid_validity.ok_or_else(|| {
         CoreError::Network(
             i18n::pick(
                 "目标文件夹没有 UIDVALIDITY",
@@ -1128,12 +1172,17 @@ async fn append_once(
             .into(),
         )
     })?;
-    let search = format!("HEADER Message-ID \"<{message_id}>\"");
+    let escaped = message_id.replace('\\', "\\\\").replace('"', "\\\"");
+    let search = format!("HEADER Message-ID \"<{escaped}>\"");
     let present = imap_request(connection.search_uids(&search)).await?;
     if let Some(uid) = present.into_iter().max() {
         return Ok((validity, uid));
     }
     imap_request(connection.session.append(folder, Some(flags), None, raw)).await?;
+    let refreshed = imap_request(connection.session.select(folder)).await?;
+    if let Some(new_validity) = refreshed.uid_validity {
+        validity = new_validity;
+    }
     let present = imap_request(connection.search_uids(&search)).await?;
     let uid = present.into_iter().max().ok_or_else(|| {
         CoreError::Network(

@@ -144,7 +144,11 @@ struct ActiveRun<'a> {
 
 impl Drop for ActiveRun<'_> {
     fn drop(&mut self) {
-        self.runs.0.lock().unwrap().remove(self.id);
+        self.runs
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(self.id);
     }
 }
 
@@ -182,7 +186,11 @@ impl EmailAi {
         validate_id(run_id)?;
         let (cancel, cancelled) = watch::channel(false);
         {
-            let mut runs = self.summary_runs.0.lock().unwrap();
+            let mut runs = self
+                .summary_runs
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let Entry::Vacant(entry) = runs.entry(run_id.into()) else {
                 return Err(CoreError::InvalidInput(
                     i18n::pick("此总结正在进行", "This digest is already being generated").into(),
@@ -261,7 +269,13 @@ impl EmailAi {
     }
 
     pub fn cancel_summary(&self, run_id: &str) {
-        if let Some(cancel) = self.summary_runs.0.lock().unwrap().get(run_id) {
+        if let Some(cancel) = self
+            .summary_runs
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(run_id)
+        {
             cancel.send_replace(true);
         }
     }

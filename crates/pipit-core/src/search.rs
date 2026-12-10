@@ -16,7 +16,7 @@ use std::{
         mpsc, Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tantivy::{
     collector::{Count, DocSetCollector, TopDocs},
@@ -231,6 +231,8 @@ impl SearchHandle {
                 let _ = ready_sender.send(Ok(()));
                 let mut waiters: Vec<Reply<()>> = Vec::new();
                 let mut indexing_error: Option<String> = None;
+                let mut next_index_retry = Instant::now();
+                let mut retry_backoff_secs: u64 = 1;
                 loop {
                     let pending = has_jobs(&database).unwrap_or(true);
                     let incoming = if pending && indexing_error.is_none() {
@@ -267,6 +269,8 @@ impl SearchHandle {
                                 }
                             }
                             Command::Rebuild(reply) => {
+                                retry_backoff_secs = 1;
+                                next_index_retry = Instant::now();
                                 let result = engine
                                     .writer
                                     .delete_all_documents()
@@ -283,6 +287,8 @@ impl SearchHandle {
                                 }
                             }
                             Command::Flush(reply) => {
+                                retry_backoff_secs = 1;
+                                next_index_retry = Instant::now();
                                 let _ = reply.send(engine.flush());
                             }
                             Command::Shutdown(reply) => {
@@ -291,24 +297,30 @@ impl SearchHandle {
                             }
                         }
                     }
-                    match engine.index_pending(&database, &blobs) {
-                        Ok(()) => {
-                            indexing_error = None;
-                            if matches!(has_jobs(&database), Ok(false)) {
-                                for reply in waiters.drain(..) {
-                                    let _ = reply.send(Ok(()));
-                                }
-                                if let Some(quarantine) = engine.quarantine.take() {
-                                    let _ = fs::remove_dir_all(quarantine);
+                    if indexing_error.is_none() || Instant::now() >= next_index_retry {
+                        match engine.index_pending(&database, &blobs) {
+                            Ok(()) => {
+                                indexing_error = None;
+                                retry_backoff_secs = 1;
+                                if matches!(has_jobs(&database), Ok(false)) {
+                                    for reply in waiters.drain(..) {
+                                        let _ = reply.send(Ok(()));
+                                    }
+                                    if let Some(quarantine) = engine.quarantine.take() {
+                                        let _ = fs::remove_dir_all(quarantine);
+                                    }
                                 }
                             }
-                        }
-                        Err(error) => {
-                            let message = error.to_string();
-                            indexing_error = Some(message.clone());
-                            let _ = engine.writer.rollback();
-                            for reply in waiters.drain(..) {
-                                let _ = reply.send(Err(CoreError::Storage(message.clone())));
+                            Err(error) => {
+                                let message = error.to_string();
+                                indexing_error = Some(message.clone());
+                                next_index_retry =
+                                    Instant::now() + Duration::from_secs(retry_backoff_secs);
+                                retry_backoff_secs = (retry_backoff_secs * 2).min(60);
+                                let _ = engine.writer.rollback();
+                                for reply in waiters.drain(..) {
+                                    let _ = reply.send(Err(CoreError::Storage(message.clone())));
+                                }
                             }
                         }
                     }
@@ -473,6 +485,10 @@ fn schema() -> (Schema, Fields) {
 
 impl SearchEngine {
     fn open(path: &Path) -> Result<Self> {
+        Self::open_inner(path, true)
+    }
+
+    fn open_inner(path: &Path, allow_recover: bool) -> Result<Self> {
         fs::create_dir_all(path)?;
         let (schema, fields) = schema();
         let missing = !path.join("meta.json").exists();
@@ -493,7 +509,7 @@ impl SearchEngine {
         };
         let (index, needs_rebuild) = match index_result {
             Ok(index) => (index, missing),
-            Err(error) if recoverable(&error) => {
+            Err(error) if allow_recover && recoverable(&error) => {
                 let backup = path.with_extension(format!("corrupt-{}", uuid::Uuid::new_v4()));
                 fs::rename(path, &backup)?;
                 fs::create_dir_all(path)?;
@@ -524,13 +540,13 @@ impl SearchEngine {
         let writer = index.writer(32_000_000).map_err(search_error)?;
         let reader = match index.reader() {
             Ok(reader) => reader,
-            Err(error) if recoverable(&error) => {
+            Err(error) if allow_recover && recoverable(&error) => {
                 drop(writer);
                 drop(index);
                 let backup = path.with_extension(format!("corrupt-{}", uuid::Uuid::new_v4()));
                 fs::rename(path, &backup)?;
                 fs::create_dir_all(path)?;
-                let mut fresh = Self::open(path)?;
+                let mut fresh = Self::open_inner(path, false)?;
                 fresh.quarantine = Some(backup);
                 return Ok(fresh);
             }

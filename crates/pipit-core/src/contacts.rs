@@ -282,7 +282,7 @@ pub fn hide(database: &Database, id: &str) -> Result<()> {
         let transaction = db.transaction()?;
         require_recognized(&transaction, &key)?;
         transaction.execute(
-            "INSERT INTO contact_removals(email_key) VALUES (?1)",
+            "INSERT INTO contact_removals(email_key) VALUES (?1) ON CONFLICT(email_key) DO NOTHING",
             [&key],
         )?;
         transaction.commit()?;

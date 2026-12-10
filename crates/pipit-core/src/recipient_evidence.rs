@@ -11,7 +11,7 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     sync::Arc,
     time::Duration,
 };
@@ -170,8 +170,10 @@ pub(crate) fn backfill(
     })
 }
 
+const MAX_HEADER_BYTES: u64 = 512 * 1024;
+
 fn cached_headers(blobs: &BlobStore, path: &str) -> Result<Vec<u8>> {
-    let mut reader = BufReader::new(blobs.open_eml(path)?);
+    let mut reader = BufReader::new(blobs.open_eml(path)?.take(MAX_HEADER_BYTES));
     let mut raw = Vec::new();
     loop {
         let start = raw.len();

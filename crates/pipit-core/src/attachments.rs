@@ -16,6 +16,8 @@ use std::{
     path::Path,
 };
 
+const MAX_PREVIEW_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_DOWNLOAD_ATTACHMENT_BYTES: usize = 128 * 1024 * 1024;
 const FIELDS: &str =
     "a.id,a.message_id,m.account_id,a.filename,a.mime_type,a.size,m.sender_name,m.sender_address,
     m.date,m.subject,a.sha256,a.part_id";
@@ -229,6 +231,16 @@ impl MailSync {
                     ));
                 };
                 let bytes = data.len();
+                if raw.len() - header_len + bytes > MAX_DOWNLOAD_ATTACHMENT_BYTES {
+                    let _ = imap_request(connection.session.logout()).await;
+                    return Err(CoreError::InvalidInput(
+                        i18n::pick(
+                            "附件体积超过支持上限（128 MB）",
+                            "Attachment exceeds the 128 MiB limit",
+                        )
+                        .into(),
+                    ));
+                }
                 raw.extend(data);
                 let downloaded = (raw.len() - header_len) as u64;
                 self.progress(&entry.id, downloaded, entry.size.max(downloaded));
@@ -295,7 +307,7 @@ impl MailSync {
                 )
             })?
             .to_owned();
-        if entry.size > 25 * 1024 * 1024 {
+        if entry.size > MAX_PREVIEW_BYTES {
             return Err(CoreError::InvalidInput(
                 i18n::pick(
                     "请选择用系统应用打开此大附件",
@@ -306,7 +318,17 @@ impl MailSync {
         }
         let mut bytes = Vec::new();
         self.open_cached_attachment(&entry)?
+            .take(MAX_PREVIEW_BYTES + 1)
             .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_PREVIEW_BYTES {
+            return Err(CoreError::InvalidInput(
+                i18n::pick(
+                    "请选择用系统应用打开此大附件",
+                    "Open this large attachment with a system app",
+                )
+                .into(),
+            ));
+        }
         Ok((mime, bytes))
     }
 }

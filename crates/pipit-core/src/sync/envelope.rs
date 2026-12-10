@@ -859,14 +859,44 @@ fn decode_header(data: &[u8]) -> String {
     if data.is_empty() {
         return String::new();
     }
-    if data.contains(&b'\n') || data.contains(&b'\r') {
-        return String::from_utf8_lossy(data).trim().into();
+    // Unfold RFC 5322 folding whitespace (CRLF/LF followed by SP or HTAB) before MIME decoding,
+    // while still rejecting bare line breaks that could inject extra headers.
+    let mut unfolded = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] == b'\r' && data.get(i + 1) == Some(&b'\n') {
+            if matches!(data.get(i + 2), Some(b' ' | b'\t')) {
+                unfolded.push(b' ');
+                i += 3;
+                while matches!(data.get(i), Some(b' ' | b'\t')) {
+                    i += 1;
+                }
+                continue;
+            }
+            return String::from_utf8_lossy(data).trim().into();
+        }
+        if data[i] == b'\n' {
+            if matches!(data.get(i + 1), Some(b' ' | b'\t')) {
+                unfolded.push(b' ');
+                i += 2;
+                while matches!(data.get(i), Some(b' ' | b'\t')) {
+                    i += 1;
+                }
+                continue;
+            }
+            return String::from_utf8_lossy(data).trim().into();
+        }
+        if data[i] == b'\r' {
+            return String::from_utf8_lossy(data).trim().into();
+        }
+        unfolded.push(data[i]);
+        i += 1;
     }
-    let raw = [b"Subject: ".as_slice(), data, b"\r\n\r\n"].concat();
+    let raw = [b"Subject: ".as_slice(), &unfolded, b"\r\n\r\n"].concat();
     MessageParser::default()
         .parse(&raw)
         .and_then(|message| message.subject().map(str::to_owned))
-        .unwrap_or_else(|| String::from_utf8_lossy(data).into_owned())
+        .unwrap_or_else(|| String::from_utf8_lossy(&unfolded).into_owned())
 }
 
 struct AttachmentPart {

@@ -48,6 +48,7 @@ interface AppStore {
 let savedPreferences = defaultPreferences;
 let preferenceWrites = Promise.resolve();
 let preferencesRevision = 0;
+let accountsRequest = 0;
 const pendingPreferences: Partial<Preferences>[] = [];
 
 export const useAppStore = create<AppStore>((set) => ({
@@ -55,8 +56,9 @@ export const useAppStore = create<AppStore>((set) => ({
   setAccountForm: (accountForm) => set({ accountForm }),
   refreshAccounts: async () => {
     if (!native) return;
+    const request = ++accountsRequest;
     const [accounts, aliases] = await Promise.all([command("list_accounts"), command("list_account_aliases")]);
-    set({ accounts, aliases });
+    if (request === accountsRequest) set({ accounts, aliases });
   },
   setBootstrap: (bootstrap) => {
     if (pendingPreferences.length) return;
