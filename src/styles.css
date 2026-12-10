@@ -1304,10 +1304,13 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
   background: var(--list);
   overflow-wrap: anywhere;
 }
-.ai-summary-card h3 { font-size: .98rem; font-weight: 650; }
+.ai-summary-title-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; }
+.ai-summary-card h3 { min-width: 0; font-size: .98rem; font-weight: 650; }
 .ai-summary-title-button { color: var(--primary); text-align: start; text-decoration: underline; text-underline-offset: .17em; }
 .ai-summary-title-button:hover { text-decoration-thickness: 2px; }
 .ai-summary-card .ai-summary-actions { margin-top: 4px; gap: 4px; }
+.ai-summary-card .ai-summary-actions > button { height: 1.5rem; min-height: 1.5rem; padding-inline: .4rem; gap: .28rem; border-radius: .45rem; font-size: .72rem; line-height: 1; }
+.ai-summary-card .ai-summary-actions > button svg { width: .82rem; height: .82rem; }
 .ai-summary-meta,
 .ai-summary-subject { font-size: .78rem; color: var(--muted-foreground); }
 .ai-summary-account,

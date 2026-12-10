@@ -329,10 +329,12 @@ function DigestCard({ item, account, canGenerate, regenerating, mutating, error,
       <span title={item.sender_address}>{senderOf(item)}</span>
       <time dateTime={received.toISOString()}>{formatDateTime(received)}</time>
     </div>
-    <h3><button type="button" className="ai-summary-title-button"
-      onClick={(event) => openSource(item, event.currentTarget)}>{digest.title}</button></h3>
-    <p className="ai-summary-subject">{t("summary.originalSubject")} <button type="button" className="ai-summary-title-button"
-      onClick={(event) => openSource(item, event.currentTarget)}>{subjectOf(item)}</button></p>
+    <div className="ai-summary-title-line">
+      <h3><button type="button" className="ai-summary-title-button"
+        onClick={(event) => openSource(item, event.currentTarget)}>{digest.title}</button></h3>
+      <span className="ai-summary-subject">{t("summary.originalSubject")} <button type="button" className="ai-summary-title-button"
+        onClick={(event) => openSource(item, event.currentTarget)}>{subjectOf(item)}</button></span>
+    </div>
     {digest.details && <p className="ai-summary-details">{summaryTextNodes(digest.details)}</p>}
     {(digest.deadline_date || digest.deadline_at !== null) && <p className="ai-summary-deadline">
       <Clock size={14} aria-hidden="true" />{displayDeadline(digest, language)}
