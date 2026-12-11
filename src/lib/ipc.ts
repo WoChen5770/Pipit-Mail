@@ -5,6 +5,7 @@ import type { DraftItemTarget, DraftListRequest, DraftMailbox, DraftPage, DraftP
 import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals } from "./types";
 import type { AccountSignature, AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, DraftEditSession, DraftEditor, Outgoing, Rule, RuleResult } from "./types";
 import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationProviderDraft, EmailTranslationService, EmailTranslationUpdate } from "./types";
+import type { EmailAiPrivacyRules } from "./types";
 import type { AiScheduling, AutoDigestPreview, AutoDigestScope, AutoDigestSelection, EmailSummary, StoredEmailDigest, SummaryFilter, SummaryItem, SummaryOverviewSection, SummaryProgress } from "./types";
 import type { Contact, ContactDirectoryPage, ContactDirectoryQuery, ContactHistory, ContactSuggestionQuery, ContactSuggestions, CorrespondenceScope, MessageContact } from "./types";
 import type { AccountAlias, RecipientMatches } from "./types";
@@ -20,6 +21,9 @@ interface Commands {
   delete_email_ai_provider: { args: { id: string }; result: EmailAiSettings };
   select_email_ai_model: { args: { selection: EmailAiModelSelection | null }; result: EmailAiSettings };
   select_email_ai_features: { args: { selection: EmailAiFeatures }; result: EmailAiSettings };
+  select_email_ai_privacy: { args: { selection: { privacy_mode: boolean; confirmed?: boolean } }; result: EmailAiSettings };
+  save_email_ai_privacy_rules: { args: { selection: EmailAiPrivacyRules }; result: EmailAiSettings };
+  restore_email_ai_digests: { args: undefined; result: number };
   select_email_ai_scheduling: { args: { selection: AiScheduling }; result: EmailAiSettings };
   select_auto_digest_scope: { args: { selection: AutoDigestSelection }; result: EmailAiSettings };
   resume_auto_digests: { args: undefined; result: EmailAiSettings };

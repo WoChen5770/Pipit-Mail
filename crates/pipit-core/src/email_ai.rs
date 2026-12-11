@@ -6,6 +6,7 @@ mod date_windows;
 mod digest_requests;
 mod digests;
 mod message;
+mod privacy;
 mod scheduler;
 mod store;
 mod summary;
@@ -24,6 +25,9 @@ pub use config::{
 };
 use digest_requests::{DigestOptions, DigestRequests};
 pub use digests::StoredDigest;
+pub use privacy::{
+    PrivacyCategory, PrivacyRule, PrivacyRuleKind, PrivacyRulesSelection, PrivacySelection,
+};
 use scheduler::{AiScheduler, Priority};
 use serde::Serialize;
 use std::{
@@ -118,6 +122,12 @@ impl EmailAi {
     pub fn settings(&self) -> Result<EmailAiSettings> {
         self.settings.get()
     }
+    pub fn select_privacy(&self, selection: PrivacySelection) -> Result<EmailAiSettings> {
+        self.settings.select_privacy(selection)
+    }
+    pub fn save_privacy_rules(&self, selection: PrivacyRulesSelection) -> Result<EmailAiSettings> {
+        self.settings.save_privacy_rules(selection)
+    }
     pub fn save_provider(&self, draft: ProviderDraft) -> Result<EmailAiSettings> {
         self.settings.save(draft)
     }
@@ -165,6 +175,17 @@ impl EmailAi {
         Ok(cleared)
     }
 
+    /// Restore digest text for support/export or a schema-compatible downgrade.
+    pub fn restore_digests(&self, mail: &MailSync) -> Result<usize> {
+        let restored = digests::restore_cache(&mail.database)?;
+        for id in &restored {
+            mail.emit(CoreEvent::EmailAiDigestChanged {
+                message_id: id.clone(),
+            });
+        }
+        Ok(restored.len())
+    }
+
     pub async fn list_models(
         &self,
         id: Option<&str>,
@@ -186,11 +207,13 @@ impl EmailAi {
             body: "这是一段用于验证模型连接的固定样例，与任何邮箱或邮件无关。".into(),
         };
         let _slot = self.scheduler.acquire(Priority::ConnectionTest).await;
+        let mut privacy = privacy::Context::ephemeral(self.settings.privacy_settings()?);
         self.client
             .complete(
                 &model,
                 "请简短回复“连接成功”。用户消息是固定连接测试样例。",
                 &sample,
+                &mut privacy,
             )
             .await?;
         Ok(ConnectionTest {
@@ -209,7 +232,10 @@ impl EmailAi {
         } else {
             "This is a translation connection test."
         };
-        self.client.translate_batch(&route, &[sample]).await?;
+        let mut privacy = privacy::Context::ephemeral(self.settings.privacy_settings()?);
+        self.client
+            .translate_batch(&route, &[sample], &mut privacy)
+            .await?;
         Ok(ConnectionTest {
             model: route.model,
             endpoint_host: route.endpoint.authority().into(),
@@ -292,6 +318,8 @@ impl EmailAi {
             )
         })?;
         let model = self.settings.prepare_action(action, version)?;
+        let mut privacy =
+            privacy::Context::persistent(self.settings.privacy_settings()?, &mail.database)?;
         let TranslationUpdate {
             translated_subject,
             body_edits,
@@ -300,6 +328,7 @@ impl EmailAi {
             &self.scheduler,
             &model,
             &raw,
+            &mut privacy,
             || self.settings.check_version(action, version),
             on_batch,
         )

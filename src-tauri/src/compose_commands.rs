@@ -142,9 +142,7 @@ pub async fn select_compose_assets(
         let mut remaining = MAX_COMPOSE_ATTACHMENT_BYTES;
         for choice in choices.unwrap_or_default() {
             let path = choice.into_path().map_err(|_| {
-                CoreError::InvalidInput(
-                    i18n::pick("请选择本地文件", "Choose a local file").into(),
-                )
+                CoreError::InvalidInput(i18n::pick("请选择本地文件", "Choose a local file").into())
             })?;
             let mut bytes = Vec::new();
             File::open(&path)
@@ -172,8 +170,11 @@ pub async fn select_compose_assets(
     .await
     .map_err(|_| {
         CoreError::Internal(
-            i18n::pick("无法读取所选附件，请重试", "Could not read selected files. Try again.")
-                .into(),
+            i18n::pick(
+                "无法读取所选附件，请重试",
+                "Could not read selected files. Try again.",
+            )
+            .into(),
         )
     })??;
     if files.is_empty() {

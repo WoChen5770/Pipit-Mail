@@ -96,7 +96,10 @@ impl AvatarStore {
     pub fn upload(&self, account_id: &str, path: &Path) -> Result<Option<AccountAvatar>> {
         let mut bytes = Vec::new();
         fs::File::open(path)
-            .and_then(|file| file.take((MAX_CUSTOM_BYTES + 1) as u64).read_to_end(&mut bytes))
+            .and_then(|file| {
+                file.take((MAX_CUSTOM_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)
+            })
             .map_err(|_| {
                 CoreError::InvalidInput(
                     i18n::pick(

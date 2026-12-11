@@ -3,6 +3,7 @@ use super::{
     date_windows::{custom_window, recent_window, Window},
     digest_requests::DigestOptions,
     digests::{inbox_condition, read_summary, SUMMARY_COLUMNS, TODO_FOR_MESSAGE},
+    privacy,
     scheduler::Priority,
     summary::model_json,
     DigestCategory, EmailAi, EmailAiAction, EmailAiOutput, EmailSummary,
@@ -100,7 +101,9 @@ fn query(db: &Database, filter: &SummaryFilter) -> Result<Vec<SummaryItem>> {
                     date: row.get(5)?,
                     is_read: row.get(6)?,
                     todo_id: row.get(7)?,
-                    digest: digest.map(|_| read_summary(row, 9)).transpose()?,
+                    digest: digest
+                        .map(|id| read_summary(row, 9, &privacy::load_message_tokens(db, &id)?))
+                        .transpose()?,
                 })
             },
         )?;
@@ -330,7 +333,12 @@ impl EmailAi {
                 .into(),
             ));
         }
-        let input: Vec<_> = digests.iter().map(OverviewDigest::from).collect();
+        let mut privacy =
+            privacy::Context::persistent(self.settings.privacy_settings()?, &mail.database)?;
+        let mut input: Vec<_> = digests.iter().map(OverviewDigest::from).collect();
+        for digest in &mut input {
+            digest.title = privacy.protect(&digest.title)?;
+        }
         started()?;
         let overview = tokio::select! {
             biased;
@@ -344,14 +352,22 @@ impl EmailAi {
                      每组提炼 1 至 3 条纯文本要点，每条一句且不超过 300 字符。突出需要采取的行动和已有的期限，\
                      更紧急的事项放在前面，合并重复内容。只写输入能够支持的事实，不补造行动或日期。\n\
                      仅返回 JSON 数组，数组元素包含 category 和 highlights 两个键，highlights 是字符串数组。\n\
+                     所有 ⟦CATEGORY_ID⟧ 占位符必须逐字保留，不得编造新占位符。\n\
                      不添加 Markdown 围栏、项目符号或额外说明。",
                     model.language.label()
                 );
-                self.client.complete(&model, &instruction, &input).await
+                self.client.complete(&model, &instruction, &input, &mut privacy).await
             } => result?,
         };
         self.settings.check_version(action, version)?;
-        Ok(Some(parse_overview(&overview, &input)?))
+        privacy.validate_response(model_json(&overview))?;
+        let mut sections = parse_overview(&overview, &input)?;
+        for section in &mut sections {
+            for highlight in &mut section.highlights {
+                *highlight = privacy::restore(highlight, &privacy.tokens);
+            }
+        }
+        Ok(Some(sections))
     }
 }
 
@@ -365,13 +381,13 @@ fn summary_output(output: EmailAiOutput) -> Result<EmailSummary> {
 }
 
 #[derive(Serialize)]
-struct OverviewDigest<'a> {
+struct OverviewDigest {
     category: DigestCategory,
-    title: &'a str,
+    title: String,
     deadline: Option<String>,
 }
 
-fn parse_overview(text: &str, input: &[OverviewDigest<'_>]) -> Result<Vec<SummaryOverviewSection>> {
+fn parse_overview(text: &str, input: &[OverviewDigest]) -> Result<Vec<SummaryOverviewSection>> {
     let invalid = || {
         CoreError::Network(
             i18n::pick(
@@ -407,11 +423,11 @@ fn parse_overview(text: &str, input: &[OverviewDigest<'_>]) -> Result<Vec<Summar
     Ok(sections)
 }
 
-impl<'a> From<&'a EmailSummary> for OverviewDigest<'a> {
-    fn from(digest: &'a EmailSummary) -> Self {
+impl From<&EmailSummary> for OverviewDigest {
+    fn from(digest: &EmailSummary) -> Self {
         Self {
             category: digest.category,
-            title: &digest.title,
+            title: digest.title.clone(),
             deadline: digest.deadline_date.clone().or_else(|| {
                 let date = chrono::DateTime::from_timestamp(digest.deadline_at?, 0)?;
                 Some(date.with_timezone(&Local).to_rfc3339())

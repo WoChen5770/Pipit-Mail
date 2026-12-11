@@ -260,8 +260,7 @@ impl EmailAi {
 
     pub async fn run_auto_digests(self, mail: Arc<MailSync>) {
         let mut changes = self.settings.subscribe();
-        loop {
-            let Ok(settings) = self.settings() else { break };
+        while let Ok(settings) = self.settings() {
             if let Some(since) = settings
                 .auto_digest_since
                 .filter(|_| settings.auto_digest_enabled && settings.auto_digest_error.is_none())

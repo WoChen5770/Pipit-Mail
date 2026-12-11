@@ -4,9 +4,9 @@ use pipit_core::{
     email_ai::{
         AutoDigestScope, AutoDigestSelection, ConnectionTest, CredentialUpdate, EmailAi,
         EmailAiAction, EmailAiResult, EmailAiSettings, EmailSummary, FeatureSelection,
-        ProviderDraft, SchedulingSelection, ScopePreview, StoredDigest, SummaryFilter, SummaryItem,
-        SummaryOverviewSection, SummaryProgress, SummaryRunResult, TranslationProviderDraft,
-        TranslationService, TranslationUpdate,
+        PrivacyRulesSelection, PrivacySelection, ProviderDraft, SchedulingSelection, ScopePreview,
+        StoredDigest, SummaryFilter, SummaryItem, SummaryOverviewSection, SummaryProgress,
+        SummaryRunResult, TranslationProviderDraft, TranslationService, TranslationUpdate,
     },
     error::IpcError,
     events::{CoreEvent, EVENT_NAME},
@@ -88,6 +88,29 @@ pub async fn select_email_ai_features(
     selection: FeatureSelection,
 ) -> Result<EmailAiSettings, IpcError> {
     update_settings(app, state, move |ai| ai.select_features(selection)).await
+}
+
+#[tauri::command]
+pub async fn select_email_ai_privacy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    selection: PrivacySelection,
+) -> Result<EmailAiSettings, IpcError> {
+    update_settings(app, state, move |ai| ai.select_privacy(selection)).await
+}
+
+#[tauri::command]
+pub async fn save_email_ai_privacy_rules(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    selection: PrivacyRulesSelection,
+) -> Result<EmailAiSettings, IpcError> {
+    update_settings(app, state, move |ai| ai.save_privacy_rules(selection)).await
+}
+
+#[tauri::command]
+pub async fn restore_email_ai_digests(state: State<'_, AppState>) -> Result<usize, IpcError> {
+    Ok(state.email_ai()?.restore_digests(&state.mail)?)
 }
 
 #[tauri::command]

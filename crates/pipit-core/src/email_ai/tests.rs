@@ -1,4 +1,5 @@
 use super::*;
+mod privacy_feature;
 mod summary_feature;
 use crate::{
     error::IpcError,
@@ -1268,7 +1269,14 @@ async fn microsoft_builtin_posts_ordered_plain_fragments_without_credentials() {
     route.endpoint = url::Url::parse(&endpoint).unwrap();
     let pieces = ["会議は月曜日です。", "Please reply to this email."];
     assert_eq!(
-        ai.client.translate_batch(&route, &pieces).await.unwrap(),
+        ai.client
+            .translate_batch(
+                &route,
+                &pieces,
+                &mut privacy::Context::ephemeral(ai.settings.privacy_settings().unwrap())
+            )
+            .await
+            .unwrap(),
         ["週一開會", "請回覆這封郵件"]
     );
     let request = request.await.unwrap();
@@ -1340,7 +1348,11 @@ async fn yandex_groups_languages_and_restores_input_order_in_traditional_chinese
     });
     let translations = ai
         .client
-        .translate_batch(&route, &[ENGLISH, JAPANESE, ENGLISH])
+        .translate_batch(
+            &route,
+            &[ENGLISH, JAPANESE, ENGLISH],
+            &mut privacy::Context::ephemeral(ai.settings.privacy_settings().unwrap()),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1507,7 +1519,14 @@ async fn deepl_uses_native_batch_format_and_rejects_missing_fragments() {
         // Keep the request format and credentials while routing transport to the local fixture.
         route.endpoint = url::Url::parse(&endpoint).unwrap();
         route.endpoint.set_path("/v2/translate");
-        let received = ai.client.translate_batch(&route, &pieces).await;
+        let received = ai
+            .client
+            .translate_batch(
+                &route,
+                &pieces,
+                &mut privacy::Context::ephemeral(ai.settings.privacy_settings().unwrap()),
+            )
+            .await;
         if index == 0 {
             assert_eq!(received.unwrap(), ["编号123", "请在星期五之前回复。"]);
         } else {

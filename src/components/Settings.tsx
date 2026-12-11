@@ -89,8 +89,8 @@ export function Settings() {
           <button type="button" aria-label={t("workspace.dismissNotice")} onClick={() => setError(null)}><X size={16} /></button>
         </div>}
         <div key={emailPage ? "email-tools" : tab} className="settings-tab-panel">
-        {tab === "appearance" && <section className="settings-section">
-          <div className="settings-section-heading"><div><h2>{t("settings.appearance")}</h2><p>{t("settings.appearanceDescription")}</p></div></div>
+        {tab === "appearance" && <section className="settings-section settings-appearance">
+          <div className="settings-section-heading"><h2>{t("settings.appearance")}</h2></div>
           <div className="settings-card settings-presets-card">
             <div className="settings-card-title">
               <span>{t("settings.themePresets")}</span>

@@ -1,5 +1,6 @@
 use super::{
     config::{is_loopback, valid_model_id, TargetLanguage, TranslationService},
+    privacy,
     store::PreparedRoute,
 };
 use crate::i18n;
@@ -76,6 +77,10 @@ struct AzureText<'a> {
 struct DeepLRequest<'a> {
     text: &'a [&'a str],
     target_lang: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag_handling: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ignore_tags: Option<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -134,19 +139,23 @@ impl ChatClient {
         model: &PreparedRoute,
         instruction: &str,
         input: &(impl Serialize + ?Sized),
+        privacy: &mut privacy::Context<'_>,
     ) -> Result<String> {
-        let content = serde_json::to_string(input).map_err(|_| {
+        let mut input = serde_json::to_value(input).map_err(|_| {
             CoreError::Internal(
                 i18n::pick("无法准备邮件文本", "Could not prepare the message text").into(),
             )
         })?;
+        privacy.final_json(&mut input)?;
+        let content = serde_json::to_string(&input).map_err(|_| invalid_response())?;
+        let instruction = privacy.final_text(instruction)?;
         let body = ChatRequest {
             model: &model.model,
             stream: false,
             messages: [
                 ChatMessage {
                     role: "system",
-                    content: instruction,
+                    content: &instruction,
                 },
                 ChatMessage {
                     role: "user",
@@ -224,9 +233,32 @@ impl ChatClient {
         &self,
         route: &PreparedRoute,
         pieces: &[&str],
+        privacy: &mut privacy::Context<'_>,
     ) -> Result<Vec<String>> {
+        let protected = privacy.final_fragments(pieces)?;
+        let pieces: Vec<_> = protected.iter().map(String::as_str).collect();
+        let pieces = pieces.as_slice();
         let service = route.service;
-        let translations = match service {
+        let markup = privacy.settings.enabled
+            && matches!(
+                service,
+                TranslationService::Azure | TranslationService::DeepL
+            )
+            && pieces
+                .iter()
+                .any(|piece| !privacy::placeholders(piece).is_empty());
+        let wrapped: Vec<_> = pieces
+            .iter()
+            .map(|piece| {
+                if markup {
+                    wrap_placeholders(piece, service)
+                } else {
+                    (*piece).to_owned()
+                }
+            })
+            .collect();
+        let wire: Vec<_> = wrapped.iter().map(String::as_str).collect();
+        let mut translations = match service {
             TranslationService::Microsoft => {
                 let mut endpoint = route.endpoint.clone();
                 endpoint.query_pairs_mut().extend_pairs([
@@ -244,12 +276,12 @@ impl ChatClient {
             }
             TranslationService::Yandex => self.translate_yandex(route, pieces).await?,
             TranslationService::Azure => {
-                let body: Vec<_> = pieces.iter().map(|text| AzureText { text }).collect();
+                let body: Vec<_> = wire.iter().map(|text| AzureText { text }).collect();
                 let mut endpoint = route.endpoint.clone();
                 endpoint.query_pairs_mut().extend_pairs([
                     ("api-version", "3.0"),
                     ("to", microsoft_target_language(route.language)),
-                    ("textType", "plain"),
+                    ("textType", if markup { "html" } else { "plain" }),
                 ]);
                 let mut request = self
                     .post(&endpoint)
@@ -281,8 +313,10 @@ impl ChatClient {
                     .post(&route.endpoint)
                     .header(AUTHORIZATION, credential_header(&authorization, service)?)
                     .json(&DeepLRequest {
-                        text: pieces,
+                        text: &wire,
                         target_lang: target,
+                        tag_handling: markup.then_some("xml"),
+                        ignore_tags: markup.then_some("pipit-privacy"),
                     });
                 let bytes = self.send(request, service).await?;
                 let response: TranslationResponse =
@@ -295,8 +329,18 @@ impl ChatClient {
             }
             TranslationService::AiModel => unreachable!("dedicated translator request"),
         };
+        if markup {
+            for text in &mut translations {
+                *text = unwrap_placeholders(text, service);
+            }
+        }
         if translations.len() != pieces.len()
             || translations.iter().any(|text| text.trim().is_empty())
+            || (privacy.settings.enabled
+                && pieces
+                    .iter()
+                    .zip(&translations)
+                    .any(|(source, text)| !privacy::validate_translation(source, text)))
         {
             return Err(incomplete_translation(service));
         }
@@ -498,6 +542,52 @@ impl ChatClient {
     }
 }
 
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn wrap_placeholders(text: &str, service: TranslationService) -> String {
+    let mut output = String::new();
+    let mut offset = 0;
+    for (range, _) in privacy::placeholders(text) {
+        output.push_str(&escape_markup(&text[offset..range.start]));
+        let (open, close) = if service == TranslationService::Azure {
+            ("<span class=\"notranslate\">", "</span>")
+        } else {
+            ("<pipit-privacy>", "</pipit-privacy>")
+        };
+        output.push_str(open);
+        output.push_str(&text[range.clone()]);
+        output.push_str(close);
+        offset = range.end;
+    }
+    output.push_str(&escape_markup(&text[offset..]));
+    output
+}
+
+fn unwrap_placeholders(text: &str, service: TranslationService) -> String {
+    let output = if service == TranslationService::Azure {
+        static SPAN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"(?i)<span\s+class=["']notranslate["']\s*>\s*(⟦[^<>]+⟧)\s*</span>"#)
+                .expect("privacy translation span")
+        });
+        SPAN.replace_all(text, "$1").into_owned()
+    } else {
+        text.replace("<pipit-privacy>", "")
+            .replace("</pipit-privacy>", "")
+    };
+    output
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
 fn model_quota_error() -> CoreError {
     CoreError::InvalidInput(
         i18n::pick(
@@ -579,7 +669,7 @@ fn translation_key(route: &PreparedRoute) -> Result<&str> {
         })
 }
 
-fn incomplete_translation(service: TranslationService) -> CoreError {
+pub(super) fn incomplete_translation(service: TranslationService) -> CoreError {
     CoreError::Network(i18n::format!(
         "{} 未返回完整的分段译文，请重试",
         "{} did not return a complete translation. Try again.",

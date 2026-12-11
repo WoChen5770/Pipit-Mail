@@ -1,4 +1,4 @@
-use super::{EmailSummary, TargetLanguage};
+use super::{privacy, EmailSummary, TargetLanguage};
 use crate::i18n;
 use crate::{
     database::Database,
@@ -57,15 +57,31 @@ pub struct StoredDigest {
     pub todo_id: Option<String>,
 }
 
-pub(super) fn read_summary(row: &Row<'_>, offset: usize) -> rusqlite::Result<EmailSummary> {
-    Ok(EmailSummary {
-        category: row.get(offset)?,
-        title: row.get(offset + 1)?,
-        details: row.get(offset + 2)?,
-        deadline_date: row.get(offset + 3)?,
-        deadline_at: row.get(offset + 4)?,
-        source_excerpted: row.get(offset + 5)?,
-    })
+pub(super) fn read_summary(
+    row: &Row<'_>,
+    offset: usize,
+    tokens: &privacy::TokenMap,
+) -> rusqlite::Result<EmailSummary> {
+    Ok(restore_summary(
+        EmailSummary {
+            category: row.get(offset)?,
+            title: row.get(offset + 1)?,
+            details: row.get(offset + 2)?,
+            deadline_date: row.get(offset + 3)?,
+            deadline_at: row.get(offset + 4)?,
+            source_excerpted: row.get(offset + 5)?,
+        },
+        tokens,
+    ))
+}
+
+pub(super) fn restore_summary(
+    mut summary: EmailSummary,
+    tokens: &privacy::TokenMap,
+) -> EmailSummary {
+    summary.title = privacy::restore(&summary.title, tokens);
+    summary.details = summary.details.map(|text| privacy::restore(&text, tokens));
+    summary
 }
 
 pub(super) fn get(db: &Database, message_id: &str) -> Result<Option<StoredDigest>> {
@@ -80,7 +96,7 @@ pub(super) fn get(db: &Database, message_id: &str) -> Result<Option<StoredDigest
             |row| {
                 Ok(StoredDigest {
                     message_id: row.get(0)?,
-                    summary: read_summary(row, 1)?,
+                    summary: read_summary(row, 1, &privacy::load_message_tokens(db, message_id)?)?,
                     target_language: row.get(7)?,
                     created_at: row.get(8)?,
                     updated_at: row.get(9)?,
@@ -91,11 +107,22 @@ pub(super) fn get(db: &Database, message_id: &str) -> Result<Option<StoredDigest
     })
 }
 
+#[cfg(test)]
 pub(super) fn save(
     db: &Database,
     message_id: &str,
     digest: &EmailSummary,
     language: TargetLanguage,
+) -> Result<()> {
+    save_protected(db, message_id, digest, language, &privacy::TokenMap::new())
+}
+
+pub(super) fn save_protected(
+    db: &Database,
+    message_id: &str,
+    digest: &EmailSummary,
+    language: TargetLanguage,
+    tokens: &privacy::TokenMap,
 ) -> Result<()> {
     db.with_connection(|db| {
         let tx = db.transaction()?;
@@ -116,6 +143,7 @@ pub(super) fn save(
         if affected == 0 {
             return Err(CoreError::NotFound(i18n::pick("原邮件已不存在", "The original message no longer exists").into()));
         }
+        privacy::save_tokens(&tx, message_id, &[&digest.title, digest.details.as_deref().unwrap_or_default()], tokens)?;
         tx.execute("DELETE FROM email_ai_digest_jobs WHERE message_id=?1", [message_id])?;
         tx.commit()?;
         Ok(())
@@ -134,5 +162,49 @@ pub(super) fn count(db: &Database) -> Result<u64> {
 }
 
 pub(super) fn clear(db: &Database) -> Result<usize> {
-    db.with_connection(|db| Ok(db.execute("DELETE FROM email_ai_digests", [])?))
+    db.with_connection(|db| {
+        let tx = db.transaction()?;
+        let count = tx.execute("DELETE FROM email_ai_digests", [])?;
+        tx.execute("DELETE FROM email_ai_privacy_token_refs", [])?;
+        tx.execute("DELETE FROM email_ai_privacy_tokens", [])?;
+        tx.commit()?;
+        Ok(count)
+    })
+}
+
+pub(super) fn restore_cache(db: &Database) -> Result<Vec<String>> {
+    db.with_connection(|db| {
+        let tx = db.transaction()?;
+        let rows = {
+            let mut statement =
+                tx.prepare("SELECT message_id,title,details FROM email_ai_digests")?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut restored = Vec::new();
+        for (id, title, details) in rows {
+            let tokens = privacy::load_message_tokens(&tx, &id)?;
+            let plain_title = privacy::restore(&title, &tokens);
+            let plain_details = details.as_ref().map(|text| privacy::restore(text, &tokens));
+            if plain_title != title || plain_details != details {
+                tx.execute(
+                    "UPDATE email_ai_digests SET title=?2,details=?3 WHERE message_id=?1",
+                    params![id, plain_title, plain_details],
+                )?;
+                restored.push(id);
+            }
+        }
+        tx.execute("DELETE FROM email_ai_privacy_token_refs", [])?;
+        tx.execute("DELETE FROM email_ai_privacy_tokens", [])?;
+        tx.commit()?;
+        Ok(restored)
+    })
 }

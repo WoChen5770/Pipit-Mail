@@ -1,3 +1,4 @@
+use super::privacy::PrivacyRule;
 use crate::i18n;
 use crate::{secrets::Secret, CoreError, Result};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -132,6 +133,9 @@ pub struct ProviderConfig {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailAiSettings {
+    pub privacy_mode: bool,
+    pub custom_rules: Vec<PrivacyRule>,
+    pub allowlist: Vec<String>,
     pub providers: Vec<ProviderConfig>,
     pub translation_service: TranslationService,
     pub azure_translation: TranslationProviderConfig,
@@ -160,6 +164,10 @@ pub enum RequestMode {
 
 pub(super) fn default_concurrency() -> usize {
     3
+}
+
+pub(super) fn default_privacy_mode() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]

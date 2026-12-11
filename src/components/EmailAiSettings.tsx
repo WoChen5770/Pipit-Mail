@@ -7,6 +7,7 @@ import { useEmailAiStore } from "../lib/email-ai-store";
 import { builtinTranslationProvider, dedicatedTranslationProvider, selectedEmailAiModel } from "../lib/email-ai-context";
 import type { AiScheduling, EmailAiFeatures, EmailAiModelSelection, EmailAiProvider, EmailTranslationProviderDraft, EmailTranslationService, TargetLanguage } from "../lib/types";
 import { EmailAutoDigestSettings, EmailDigestCacheSettings } from "./EmailAutoDigestSettings";
+import { EmailAiPrivacySettings } from "./EmailAiPrivacySettings";
 import { EmailAiProviderEditor, providerDraft, testProviderModel } from "./EmailAiProviderEditor";
 import { EmailTranslationProviderEditor } from "./EmailTranslationProviderEditor";
 import { Button } from "./ui/button";
@@ -333,6 +334,7 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
           </article>
         ))}
       </div>}
+      <EmailAiPrivacySettings disabled={disabled} />
     </section>}
     {page === "models" && editing && <EmailAiProviderEditor provider={editing === "new" ? null : editing} currentModel={currentModel}
       usesModelForTranslation={translationService === "ai_model"} onClose={closeEditor} onSaved={(result) => {

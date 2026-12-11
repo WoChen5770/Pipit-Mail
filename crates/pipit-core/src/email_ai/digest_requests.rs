@@ -1,5 +1,5 @@
 use super::{
-    digests, message,
+    digests, message, privacy,
     scheduler::{AiScheduler, Priority, Ticket},
     store::PreparedRoute,
     summary, EmailAi, EmailAiAction, EmailAiOutput, EmailAiResult,
@@ -286,7 +286,20 @@ impl EmailAi {
             })
         }
         .map_err(DigestFailure::Message)?;
-        let (email, sent) = message::extract_email(&raw).map_err(DigestFailure::Message)?;
+        let (mut email, sent) = message::extract_email(&raw).map_err(DigestFailure::Message)?;
+        let mut privacy = privacy::Context::persistent(
+            self.settings
+                .privacy_settings()
+                .map_err(DigestFailure::Route)?,
+            &mail.database,
+        )
+        .map_err(DigestFailure::Message)?;
+        let mut fields = privacy
+            .protect_fragments(&[&email.subject, &email.body])
+            .map_err(DigestFailure::Message)?
+            .into_iter();
+        email.subject = fields.next().unwrap_or_default();
+        email.body = fields.next().unwrap_or_default();
         let excerpt = summary::excerpt_for_model(&email).map_err(DigestFailure::Message)?;
         let slot = dispatch
             .lock()
@@ -322,10 +335,14 @@ impl EmailAi {
                 &model,
                 &summary::summary_instruction(model.language),
                 excerpt.as_ref().unwrap_or(&email),
+                &mut privacy,
             )
             .await
             .map_err(DigestFailure::Model)?;
         drop(slot);
+        privacy
+            .validate_response(summary::model_json(&completion))
+            .map_err(DigestFailure::Message)?;
         let digest =
             summary::parse_summary(completion, &email, sent).map_err(DigestFailure::Message)?;
         let background_since = dispatch
@@ -335,13 +352,24 @@ impl EmailAi {
             .background_since;
         self.settings
             .with_version(action, version, background_since, || {
-                digests::save(&mail.database, message_id, &digest, model.language)
+                digests::save_protected(
+                    &mail.database,
+                    message_id,
+                    &digest,
+                    model.language,
+                    &privacy.tokens,
+                )
             })
             .map_err(DigestFailure::Route)?;
         mail.emit(CoreEvent::EmailAiDigestChanged {
             message_id: message_id.into(),
         });
-        Ok(digest_result(message_id, version, model, digest))
+        Ok(digest_result(
+            message_id,
+            version,
+            model,
+            digests::restore_summary(digest, &privacy.tokens),
+        ))
     }
 }
 

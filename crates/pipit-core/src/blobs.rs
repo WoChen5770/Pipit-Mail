@@ -373,7 +373,9 @@ fn validate_month(value: &str) -> Result<()> {
 
 fn read_bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    reader.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(CoreError::Storage(
             i18n::pick(

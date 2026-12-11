@@ -41,7 +41,13 @@ export interface AutoDigestSelection { enabled: boolean; scope: AutoDigestScope;
 export interface AutoDigestPreview { pending: number; without_body: number }
 export type EmailTranslationService = "ai_model" | "microsoft" | "yandex" | "azure" | "deepl";
 export interface EmailTranslationProvider { name: string; endpoint: string; region: string; has_api_key: boolean }
+export type EmailAiPrivacyCategory = "CUSTOM" | "PHONE" | "EMAIL" | "ID_CARD" | "PASSPORT" | "BANK_CARD" | "IP" | "ADDRESS" | "ACCOUNT" | "LINK";
+export interface EmailAiPrivacyRule { kind: "literal" | "regex"; pattern: string; category: EmailAiPrivacyCategory }
+export interface EmailAiPrivacyRules { custom_rules: EmailAiPrivacyRule[]; allowlist: string[] }
 export interface EmailAiSettings extends EmailAiFeatures, AiScheduling {
+  privacy_mode: boolean;
+  custom_rules: EmailAiPrivacyRule[];
+  allowlist: string[];
   providers: EmailAiProvider[];
   translation_service: EmailTranslationService;
   azure_translation: EmailTranslationProvider;

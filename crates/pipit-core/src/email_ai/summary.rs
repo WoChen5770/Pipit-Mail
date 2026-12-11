@@ -1,6 +1,6 @@
 use super::{
     message::{EmailText, MAX_INPUT_BYTES},
-    TargetLanguage,
+    privacy, TargetLanguage,
 };
 use crate::i18n;
 use crate::{CoreError, Result};
@@ -145,7 +145,7 @@ fn char_boundary_at_or_before(text: &str, mut index: usize) -> usize {
     while !text.is_char_boundary(index) {
         index -= 1;
     }
-    index
+    privacy::snap_boundary(text, index, false)
 }
 
 static EXCERPT_CUE: LazyLock<Regex> = LazyLock::new(|| {
@@ -173,6 +173,7 @@ pub(super) fn summary_instruction(language: TargetLanguage) -> String {
          逐字保留原文的日期、时刻、时区和「前」等限定词。原文只写日期或省略年份时，也照录。\
          跳过进度统计时点、仅供参考和已被更新的历史期限。当前邮件要求处理转发的事项时，检查转发内容中仍适用的期限。\
          当前事项没有明确期限时填 JSON null，字段也必须保留。\n\
+         所有 ⟦CATEGORY_ID⟧ 形式的占位符是本地保护后的数据。如引用它们，必须逐字保留，不得编造新的占位符。\n\
          下列两个例子仅演示格式，实际内容以当前邮件为准。\n\
          {{\"category\":\"important\",\"title\":\"提交签署材料\",\"details\":\"回传签字版 PDF\",\"deadline_excerpt\":\"11月5日17：30前\"}}\n\
          {{\"category\":\"notification\",\"title\":\"阅读例行通知\",\"details\":null,\"deadline_excerpt\":null}}",
@@ -210,12 +211,12 @@ pub(super) fn parse_summary(
         return Err(invalid_summary());
     }
     let response: ModelSummary = serde_json::from_str(json).map_err(|_| invalid_summary())?;
-    let title: String = response
-        .title
-        .trim()
-        .chars()
-        .take(MAX_TITLE_CHARS)
-        .collect();
+    let trimmed_title = response.title.trim();
+    let title_end = trimmed_title
+        .char_indices()
+        .nth(MAX_TITLE_CHARS)
+        .map_or(trimmed_title.len(), |(index, _)| index);
+    let title = trimmed_title[..privacy::snap_boundary(trimmed_title, title_end, false)].to_owned();
     if title.is_empty()
         || response
             .deadline_excerpt

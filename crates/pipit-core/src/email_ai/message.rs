@@ -3,6 +3,7 @@ use crate::{
     reader::{decode_part_text, extract_body_html, sanitize_translation_source},
     CoreError, Result,
 };
+use dom_query::Document;
 use mail_parser::{
     decoders::html::{html_to_text, text_to_html},
     Message, MessageParser, MessagePart, MimeHeaders, PartType,
@@ -144,7 +145,14 @@ fn extract_body(message: &Message<'_>) -> Option<String> {
         .filter(|(_, html)| *html)
         .find_map(|(part, _)| {
             let html = decode_part_text(message, part)?;
-            let text = html_to_text(&cleaner.clean(&html).to_string());
+            let cleaned = cleaner.clean(&html).to_string();
+            let document = Document::fragment(cleaned.as_str());
+            // html_to_text recognizes <br> and </p>, but merges adjacent table cells
+            // and divs. Preserve visible block boundaries so labels cannot join values.
+            let blocks = document.select("td,th,div,li,dt,dd,pre,blockquote,h1,h2,h3,h4,h5,h6");
+            blocks.prepend_html("<br>");
+            blocks.append_html("<br>");
+            let text = html_to_text(&document.html());
             let text = text.trim();
             (!text.is_empty()).then(|| text.to_owned())
         })

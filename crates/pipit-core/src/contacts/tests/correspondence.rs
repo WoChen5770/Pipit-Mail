@@ -595,7 +595,7 @@ async fn text_search_and_selection_share_the_directional_scope() {
     );
     assert_eq!(selectable(&database, &unread, None).unwrap().len(), 1);
     assert!(
-        search_summaries(&database, &unread, &[already_read.clone()])
+        search_summaries(&database, &unread, std::slice::from_ref(&already_read))
             .unwrap()
             .is_empty()
     );

@@ -1132,7 +1132,11 @@ async fn ensure_folder(
     let name = created_name.ok_or_else(|| {
         last_error.unwrap_or_else(|| {
             CoreError::Network(
-                i18n::pick("无法创建目标文件夹", "Could not create the destination folder").into(),
+                i18n::pick(
+                    "无法创建目标文件夹",
+                    "Could not create the destination folder",
+                )
+                .into(),
             )
         })
     })?;
