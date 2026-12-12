@@ -46,6 +46,7 @@ interface AppStore {
 }
 
 let savedPreferences = defaultPreferences;
+let bootstrapLoaded = false;
 let preferenceWrites = Promise.resolve();
 let preferencesRevision = 0;
 let accountsRequest = 0;
@@ -61,9 +62,12 @@ export const useAppStore = create<AppStore>((set) => ({
     if (request === accountsRequest) set({ accounts, aliases });
   },
   setBootstrap: (bootstrap) => {
-    if (pendingPreferences.length) return;
     savedPreferences = { ...defaultPreferences, ...bootstrap.preferences };
-    set({ bootstrap: { ...bootstrap, preferences: savedPreferences }, preferences: savedPreferences });
+    bootstrapLoaded = true;
+    const merged = pendingPreferences.length
+      ? Object.assign({}, savedPreferences, ...pendingPreferences)
+      : savedPreferences;
+    set({ bootstrap: { ...bootstrap, preferences: savedPreferences }, preferences: merged });
   },
   setError: (error) => set({ error }),
   setSettingsOpen: (settingsOpen, settingsMailPage) => set({ settingsOpen, settingsMailPage: settingsMailPage ?? null }),
@@ -74,8 +78,14 @@ export const useAppStore = create<AppStore>((set) => ({
     preferencesRevision++;
     pendingPreferences.push(patch);
     const write = preferenceWrites.then(async () => {
-      const preferences = { ...savedPreferences, ...patch };
       try {
+        if (!bootstrapLoaded) {
+          const bootstrap = await command("get_bootstrap");
+          savedPreferences = { ...defaultPreferences, ...bootstrap.preferences };
+          bootstrapLoaded = true;
+          set({ bootstrap: { ...bootstrap, preferences: savedPreferences } });
+        }
+        const preferences = { ...savedPreferences, ...patch };
         await command("save_preferences", { preferences });
         savedPreferences = preferences;
         set((state) => ({ bootstrap: state.bootstrap && { ...state.bootstrap, preferences } }));

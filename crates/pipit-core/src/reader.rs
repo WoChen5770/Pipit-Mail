@@ -135,7 +135,7 @@ impl ReaderContent {
             let Some(mime) = safe_image_type(part) else {
                 continue;
             };
-            let cid = cid.trim_matches(['<', '>']).to_owned();
+            let cid = cid.trim_matches(['<', '>']).to_ascii_lowercase();
             cache_bytes += cid.capacity() + size_of::<(String, usize)>();
             cids.insert(cid, index);
             let bytes = part.contents();
@@ -551,7 +551,8 @@ pub(crate) fn sanitize_with_styles(
                 let url = Url::parse(value).ok()?;
                 match url.scheme() {
                     "cid" => {
-                        let part = parts.get(url.path().trim_matches(['<', '>']))?;
+                        let key = url.path().trim_matches(['<', '>']).to_ascii_lowercase();
+                        let part = parts.get(&key)?;
                         Some(Cow::Owned(format!("{cid_base}/{part}")))
                     }
                     "data" => data_image(&url).map(Cow::Owned),

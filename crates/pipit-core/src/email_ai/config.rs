@@ -135,7 +135,6 @@ pub struct ProviderConfig {
 pub struct EmailAiSettings {
     pub privacy_mode: bool,
     pub custom_rules: Vec<PrivacyRule>,
-    pub allowlist: Vec<String>,
     pub providers: Vec<ProviderConfig>,
     pub translation_service: TranslationService,
     pub azure_translation: TranslationProviderConfig,

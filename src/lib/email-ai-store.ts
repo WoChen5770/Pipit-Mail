@@ -3,7 +3,7 @@ import { command, native } from "./ipc";
 import type { EmailAiSettings } from "./types";
 
 const defaults: EmailAiSettings = {
-  privacy_mode: true, custom_rules: [], allowlist: [],
+  privacy_mode: true, custom_rules: [],
   providers: [], translation_enabled: false, summarization_enabled: false, target_language: "zh_cn",
   translation_service: "ai_model",
   azure_translation: { name: "Azure Translator", endpoint: "https://api.cognitive.microsofttranslator.com/translate", region: "", has_api_key: false },

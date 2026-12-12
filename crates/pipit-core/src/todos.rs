@@ -93,6 +93,7 @@ pub fn save_for_message(
     fields: &TodoFields,
     now: i64,
 ) -> Result<String> {
+    time::validate(fields)?;
     database.with_connection(|db| {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Keep legacy records and prefer a pending task when a message already has several.
@@ -109,7 +110,6 @@ pub fn save_for_message(
             "SELECT subject FROM messages WHERE id=?1 AND is_deleted=0",
             [message_id], |row| row.get(0),
         ).optional()?.ok_or_else(|| CoreError::NotFound(i18n::pick("原邮件已不可用", "The original message is no longer available").into()))?;
-        time::validate(fields)?;
         let reminder = time::schedule(fields, None, now)?;
         let id = Uuid::new_v4().to_string();
         tx.execute(

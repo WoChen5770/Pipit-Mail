@@ -260,15 +260,29 @@ impl EmailAi {
 
     pub async fn run_auto_digests(self, mail: Arc<MailSync>) {
         let mut changes = self.settings.subscribe();
-        while let Ok(settings) = self.settings() {
-            if let Some(since) = settings
-                .auto_digest_since
-                .filter(|_| settings.auto_digest_enabled && settings.auto_digest_error.is_none())
-            {
-                self.process_auto_digests(&mail, &mut changes, &settings, since)
-                    .await;
-            } else if changes.changed().await.is_err() {
-                break;
+        loop {
+            match self.settings() {
+                Ok(settings) => {
+                    if let Some(since) = settings.auto_digest_since.filter(|_| {
+                        settings.auto_digest_enabled && settings.auto_digest_error.is_none()
+                    }) {
+                        self.process_auto_digests(&mail, &mut changes, &settings, since)
+                            .await;
+                    } else if changes.changed().await.is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Could not load email AI settings for auto digests: {error}");
+                    tokio::select! {
+                        changed = changes.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        }
+                        _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                    }
+                }
             }
         }
     }

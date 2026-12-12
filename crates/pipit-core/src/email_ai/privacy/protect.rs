@@ -155,9 +155,6 @@ impl<'a> Context<'a> {
         if !self.settings.enabled {
             return Ok(());
         }
-        // Scan the serialization too, then rewrite string leaves to preserve JSON syntax.
-        let serialized = serde_json::to_string(input).map_err(|_| privacy_error())?;
-        let _credentials = detect::detect(&serialized, &self.settings, true);
         fn leaves<'v>(
             value: &'v mut serde_json::Value,
             priority: u8,

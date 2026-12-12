@@ -453,6 +453,7 @@ impl MailSync {
         remote: bool,
     ) -> Result<Draft> {
         if !remote {
+            let _assets = self.lock_compose_assets()?;
             return self.database.with_connection(|db| {
                 let tx = db.transaction()?;
                 let local = local_draft(&tx, id, Some(account_id), folder_id)?;

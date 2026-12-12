@@ -115,14 +115,6 @@ pub(in crate::email_ai) fn detect(
         if range.is_empty() {
             return;
         }
-        if !credential
-            && settings.allowlist.iter().any(|allowed| {
-                codec::normalize(category, allowed)
-                    == codec::normalize(category, &text[range.clone()])
-            })
-        {
-            return;
-        }
         candidates.push(Match {
             range,
             category,
@@ -275,23 +267,31 @@ pub(in crate::email_ai) fn detect(
             }
         }
     }
+    // Preserve the highest-priority category but cover the entire overlap. A
+    // shorter custom term must not expose the rest of a URL or another rule.
     candidates.sort_by_key(|found| {
         (
-            !found.credential,
+            found.range.start,
             found.priority,
             std::cmp::Reverse(found.range.len()),
-            found.range.start,
         )
     });
     let mut accepted: Vec<Match> = Vec::new();
     for found in candidates {
-        if !accepted.iter().any(|previous| {
-            previous.range.start < found.range.end && found.range.start < previous.range.end
-        }) {
+        if let Some(previous) = accepted
+            .last_mut()
+            .filter(|m| found.range.start < m.range.end)
+        {
+            if (!found.credential, found.priority) < (!previous.credential, previous.priority) {
+                previous.credential = found.credential;
+                previous.priority = found.priority;
+                previous.category = found.category;
+            }
+            previous.range.end = previous.range.end.max(found.range.end);
+        } else {
             accepted.push(found);
         }
     }
-    accepted.sort_by_key(|found| found.range.start);
     accepted
 }
 

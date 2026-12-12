@@ -60,9 +60,18 @@ impl DataPaths {
                 .into(),
             )
         })?;
-        if !data
-            .lines()
-            .any(|line| line.trim_start().starts_with("ui_style"))
+        let raw_table: toml::Value = toml::from_str(&data).map_err(|_| {
+            CoreError::Storage(
+                i18n::pick(
+                    "config.toml 格式无效，请检查配置文件",
+                    "Invalid config.toml. Check the configuration file.",
+                )
+                .into(),
+            )
+        })?;
+        if !raw_table
+            .as_table()
+            .is_some_and(|table| table.contains_key("ui_style"))
         {
             let legacy: LegacyPreferences = toml::from_str(&data).map_err(|_| {
                 CoreError::Storage(

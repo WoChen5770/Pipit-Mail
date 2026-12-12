@@ -209,7 +209,10 @@ pub fn run() {
                 .initialization_script("window.__PIPIT_WINDOWS_TITLE_BAR__ = true;");
             let _main_window = main_window
                 .on_new_window(move |url, _| {
-                    if matches!(url.scheme(), "https" | "http" | "mailto") {
+                    if matches!(url.scheme(), "https" | "http" | "mailto")
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                    {
                         let _ = opener_app.opener().open_url(url.as_str(), None::<&str>);
                     }
                     NewWindowResponse::Deny

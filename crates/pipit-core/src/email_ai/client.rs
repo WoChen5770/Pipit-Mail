@@ -182,7 +182,7 @@ impl ChatClient {
         if choice
             .finish_reason
             .as_deref()
-            .is_some_and(|reason| reason != "stop")
+            .is_some_and(|reason| !reason.eq_ignore_ascii_case("stop"))
         {
             return Err(CoreError::Network(
                 i18n::pick("模型未返回完整的文本结果，请检查模型设置后重试", "The model did not return a complete text response. Check the model settings and try again.").into(),
@@ -584,6 +584,8 @@ fn unwrap_placeholders(text: &str, service: TranslationService) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#x27;", "'")
         .replace("&#39;", "'")
         .replace("&amp;", "&")
 }

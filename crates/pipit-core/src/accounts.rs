@@ -369,7 +369,7 @@ impl Accounts {
             Ok(())
         });
         if result.is_err() && credential.is_some() {
-            self.restore_credential(&id, previous.as_ref())?;
+            let _ = self.restore_credential(&id, previous.as_ref());
         }
         result?;
         self.get(&id)
@@ -378,9 +378,13 @@ impl Accounts {
     pub async fn delete(&self, id: &str) -> Result<()> {
         let _guard = self.credentials_lock.lock().await;
         self.get(id)?;
-        let previous = self.secrets.get(id, SecretKind::MailCredential)?;
+        let previous = self
+            .secrets
+            .get(id, SecretKind::MailCredential)
+            .ok()
+            .flatten();
         let legacy_password = if previous.is_none() {
-            self.secrets.get(id, SecretKind::Password)?
+            self.secrets.get(id, SecretKind::Password).ok().flatten()
         } else {
             None
         };
@@ -391,10 +395,11 @@ impl Accounts {
         });
         if removed.is_err() {
             if let Some(password) = legacy_password {
-                self.secrets
-                    .set(id, SecretKind::Password, password.expose())?;
+                let _ = self
+                    .secrets
+                    .set(id, SecretKind::Password, password.expose());
             } else {
-                self.restore_credential(id, previous.as_ref())?;
+                let _ = self.restore_credential(id, previous.as_ref());
             }
         }
         removed?;

@@ -161,12 +161,8 @@ fn detects_credentials_structured_data_and_links_with_negative_fixtures() {
 }
 
 #[test]
-fn allowlist_never_exempts_credentials_and_overlap_prefers_credentials() {
-    let settings = Settings {
-        allowlist: vec!["support@example.com".into(), "13812345678".into()],
-        ..Settings::default()
-    };
-    assert!(detect("support@example.com", &settings, false).is_empty());
+fn overlap_prefers_credentials() {
+    let settings = Settings::default();
     let matches = detect("Password: 13812345678", &settings, false);
     assert_eq!(matches.len(), 1);
     assert!(matches[0].credential);
@@ -212,25 +208,39 @@ fn custom_rules_are_bounded_and_diagnostics_do_not_echo_patterns() {
         category: PrivacyCategory::Custom,
     };
     let mut ctx = Context::ephemeral(Settings {
-        custom_rules: vec![rule],
+        custom_rules: vec![
+            rule,
+            PrivacyRule {
+                kind: PrivacyRuleKind::Regex,
+                pattern: "项目-[0-9]+".into(),
+                category: PrivacyCategory::Custom,
+            },
+        ],
         ..Settings::default()
     });
-    let protected = ctx.protect("讨论北极星项目").unwrap();
+    let protected = ctx.protect("讨论北极星项目-123 和项目-456").unwrap();
     assert!(!protected.contains("北极星项目"));
-    assert_eq!(restore(&protected, &ctx.tokens), "讨论北极星项目");
+    let tokens = codec::placeholders(&protected);
+    assert_eq!(tokens.len(), 2);
+    assert_eq!(&protected[tokens[0].0.end..tokens[1].0.start], " 和");
+    assert_eq!(tokens[1].0.end, protected.len());
+    assert_eq!(
+        restore(&protected, &ctx.tokens),
+        "讨论北极星项目-123 和项目-456"
+    );
     let invalid = PrivacyRule {
         kind: PrivacyRuleKind::Regex,
         pattern: "private-value[".into(),
         category: PrivacyCategory::Custom,
     };
-    let error = validate_rules(&[invalid], &[]).unwrap_err().to_string();
+    let error = validate_rules(&[invalid]).unwrap_err().to_string();
     assert!(!error.contains("private-value"));
     let huge = PrivacyRule {
         kind: PrivacyRuleKind::Regex,
         pattern: "a{100000000}".into(),
         category: PrivacyCategory::Custom,
     };
-    assert!(validate_rules(&[huge], &[]).is_err());
+    assert!(validate_rules(&[huge]).is_err());
 }
 
 #[test]

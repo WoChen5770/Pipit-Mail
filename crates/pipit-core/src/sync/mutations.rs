@@ -354,6 +354,9 @@ pub(super) async fn drain(
                     )?;
                     Ok(())
                 })?;
+                if matches!(error, CoreError::InvalidInput(_) | CoreError::NotFound(_)) {
+                    continue;
+                }
                 return Err(error);
             }
         }

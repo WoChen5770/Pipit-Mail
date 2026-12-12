@@ -47,8 +47,13 @@ impl Record {
 }
 
 pub(super) fn write(account_id: &str, value: &str) -> Result<()> {
+    if value.is_empty() {
+        return Err(CoreError::InvalidInput(
+            i18n::pick("账户凭据不能为空", "The account credential cannot be empty").into(),
+        ));
+    }
     let entry = OsSecretStore::entry(account_id, SecretKind::MailCredential)?;
-    let previous = Record::load(&entry)?;
+    let previous = Record::load(&entry).ok().flatten();
     let record = Record {
         generation: Uuid::new_v4(),
         count: value.len().div_ceil(CHUNK_SIZE),
@@ -102,10 +107,10 @@ pub(super) fn read(account_id: &str) -> Result<Option<Secret>> {
 
 pub(super) fn delete(account_id: &str) -> Result<()> {
     let entry = OsSecretStore::entry(account_id, SecretKind::MailCredential)?;
-    if let Some(record) = Record::load(&entry)? {
+    if let Ok(Some(record)) = Record::load(&entry) {
         record.remove_chunks(account_id)?;
-        remove(&entry)?;
     }
+    remove(&entry)?;
     Ok(())
 }
 

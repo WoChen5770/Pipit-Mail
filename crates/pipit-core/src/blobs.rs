@@ -91,11 +91,45 @@ impl BlobStore {
         validate_uuid(account_id)?;
         validate_uuid(message_id)?;
         validate_month(year_month)?;
+        if raw.len() as u64 > MAX_EML_BYTES {
+            return Err(CoreError::Storage(
+                i18n::pick(
+                    "邮件归档文件超过允许的最大大小",
+                    "The archived message exceeds the maximum allowed size",
+                )
+                .into(),
+            ));
+        }
         let id = format!("blobs/eml/{account_id}/{year_month}/{message_id}.eml.zst");
         let lease = self.lease(format!("eml:{id}"))?;
         let path = self.eml_path(&id)?;
-        self.database.with_connection(|connection| {
+        let mut prepared_temp = None;
+        if !path.exists() {
+            fs::create_dir_all(path.parent().ok_or_else(|| {
+                CoreError::InvalidInput(i18n::pick("归档路径无效", "Invalid archive path").into())
+            })?)?;
+            let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+            let result = (|| -> Result<()> {
+                let file = File::options()
+                    .create_new(true)
+                    .write(true)
+                    .open(&temporary)?;
+                let mut encoder = zstd::stream::write::Encoder::new(file, 3)?;
+                encoder.write_all(raw)?;
+                encoder.finish()?.sync_all()?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&temporary);
+            }
+            result?;
+            prepared_temp = Some(temporary);
+        }
+        let db_result = self.database.with_connection(|connection| {
             if path.exists() {
+                if let Some(temp) = prepared_temp.take() {
+                    let _ = fs::remove_file(temp);
+                }
                 let bytes = read_bounded(
                     zstd::stream::read::Decoder::new(File::open(&path)?)?,
                     MAX_EML_BYTES,
@@ -105,31 +139,19 @@ impl BlobStore {
                         i18n::pick("邮件原文已存在且内容不同，不能覆盖归档", "The archived message already exists with different content and cannot be overwritten").into(),
                     ));
                 }
-            } else {
-                fs::create_dir_all(
-                    path.parent()
-                        .ok_or_else(|| CoreError::InvalidInput(i18n::pick("归档路径无效", "Invalid archive path").into()))?,
-                )?;
-                let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-                let result = (|| -> Result<()> {
-                    let file = File::options()
-                        .create_new(true)
-                        .write(true)
-                        .open(&temporary)?;
-                    let mut encoder = zstd::stream::write::Encoder::new(file, 3)?;
-                    encoder.write_all(raw)?;
-                    encoder.finish()?.sync_all()?;
-                    fs::rename(&temporary, &path)?;
-                    Ok(())
-                })();
-                if result.is_err() {
-                    let _ = fs::remove_file(&temporary);
+            } else if let Some(temp) = prepared_temp.take() {
+                if let Err(error) = fs::rename(&temp, &path) {
+                    let _ = fs::remove_file(&temp);
+                    return Err(error.into());
                 }
-                result?;
             }
             connection.execute("INSERT OR IGNORE INTO eml_blobs(path) VALUES (?1)", [&id])?;
             Ok(())
-        })?;
+        });
+        if let Some(temp) = prepared_temp {
+            let _ = fs::remove_file(temp);
+        }
+        db_result?;
         Ok(StoredBlob {
             id,
             size: raw.len() as u64,
@@ -167,14 +189,31 @@ impl BlobStore {
     }
 
     pub fn export_eml(&self, id: &str, destination: &Path) -> Result<u64> {
-        let mut reader = self.open_eml(id)?;
+        let reader = self.open_eml(id)?;
+        let mut bounded = reader.take(MAX_EML_BYTES.saturating_add(1));
         let mut file = File::options()
             .write(true)
             .create_new(true)
             .open(destination)?;
-        let written = io::copy(&mut reader, &mut file)?;
-        file.sync_all()?;
-        Ok(written)
+        let result = (|| -> Result<u64> {
+            let written = io::copy(&mut bounded, &mut file)?;
+            if written > MAX_EML_BYTES {
+                return Err(CoreError::Storage(
+                    i18n::pick(
+                        "邮件归档文件超过允许的最大大小",
+                        "The archived message exceeds the maximum allowed size",
+                    )
+                    .into(),
+                ));
+            }
+            file.sync_all()?;
+            Ok(written)
+        })();
+        if result.is_err() {
+            drop(file);
+            let _ = fs::remove_file(destination);
+        }
+        result
     }
 
     pub fn store_attachment(&self, bytes: &[u8]) -> Result<StoredBlob> {
@@ -184,44 +223,59 @@ impl BlobStore {
             .collect();
         let lease = self.lease(format!("attachment:{id}"))?;
         let path = self.attachment_path(&id)?;
-        self.database.with_connection(|connection| {
-            if !path.exists() {
-                fs::create_dir_all(path.parent().ok_or_else(|| {
-                    CoreError::InvalidInput(
-                        i18n::pick("附件路径无效", "Invalid attachment path").into(),
-                    )
-                })?)?;
-                let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-                let result = (|| -> Result<()> {
-                    let mut file = File::options()
-                        .create_new(true)
-                        .write(true)
-                        .open(&temporary)?;
-                    file.write_all(bytes)?;
-                    file.sync_all()?;
-                    drop(file);
-                    fs::rename(&temporary, &path)?;
-                    Ok(())
-                })();
-                if result.is_err() {
-                    let _ = fs::remove_file(&temporary);
+        let mut prepared_temp = None;
+        if !path.exists() {
+            fs::create_dir_all(path.parent().ok_or_else(|| {
+                CoreError::InvalidInput(
+                    i18n::pick("附件路径无效", "Invalid attachment path").into(),
+                )
+            })?)?;
+            let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+            let result = (|| -> Result<()> {
+                let mut file = File::options()
+                    .create_new(true)
+                    .write(true)
+                    .open(&temporary)?;
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&temporary);
+            }
+            result?;
+            prepared_temp = Some(temporary);
+        }
+        let db_result = self.database.with_connection(|connection| {
+            if path.exists() {
+                if let Some(temp) = prepared_temp.take() {
+                    let _ = fs::remove_file(temp);
                 }
-                result?;
-            } else if fs::read(&path)? != bytes {
-                return Err(CoreError::Storage(
-                    i18n::pick(
-                        "附件缓存校验失败，请重新下载",
-                        "The cached attachment failed verification. Download it again.",
-                    )
-                    .into(),
-                ));
+                if fs::read(&path)? != bytes {
+                    return Err(CoreError::Storage(
+                        i18n::pick(
+                            "附件缓存校验失败，请重新下载",
+                            "The cached attachment failed verification. Download it again.",
+                        )
+                        .into(),
+                    ));
+                }
+            } else if let Some(temp) = prepared_temp.take() {
+                if let Err(error) = fs::rename(&temp, &path) {
+                    let _ = fs::remove_file(&temp);
+                    return Err(error.into());
+                }
             }
             connection.execute(
                 "INSERT OR IGNORE INTO attachment_blobs(sha256, size) VALUES (?1, ?2)",
                 params![id, bytes.len() as i64],
             )?;
             Ok(())
-        })?;
+        });
+        if let Some(temp) = prepared_temp {
+            let _ = fs::remove_file(temp);
+        }
+        db_result?;
         Ok(StoredBlob {
             id,
             size: bytes.len() as u64,
@@ -261,12 +315,12 @@ impl BlobStore {
     }
 
     pub fn gc(&self) -> Result<usize> {
-        let readers = self.readers.lock().map_err(|_| {
-            CoreError::Internal(
-                i18n::pick("文件读取锁不可用", "File access is temporarily unavailable").into(),
-            )
-        })?;
         self.database.with_connection(|connection| {
+            let readers = self.readers.lock().map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick("文件读取锁不可用", "File access is temporarily unavailable").into(),
+                )
+            })?;
             let transaction = connection.transaction()?;
             let eml = transaction
                 .prepare("SELECT path FROM eml_blobs WHERE ref_count=0")?

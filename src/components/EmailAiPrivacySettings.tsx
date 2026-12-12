@@ -1,22 +1,12 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { editRules, formatRules, saveRules, useRuleEditor } from "../lib/privacy-rule-editor";
 import { command } from "../lib/ipc";
 import { useEmailAiStore } from "../lib/email-ai-store";
 import { useI18n } from "../lib/i18n";
-import type { MessageKey } from "../lib/i18n/types";
-import type { EmailAiPrivacyCategory, EmailAiPrivacyRule } from "../lib/types";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 
 const noticeKey = "pipit-email-ai-privacy-default-notice-v1";
-const categories: { value: EmailAiPrivacyCategory; label: MessageKey }[] = [
-  { value: "CUSTOM", label: "emailAi.privacyCustom" }, { value: "PHONE", label: "emailAi.privacyPhone" },
-  { value: "EMAIL", label: "emailAi.privacyEmail" }, { value: "ID_CARD", label: "emailAi.privacyIdCard" },
-  { value: "PASSPORT", label: "emailAi.privacyPassport" }, { value: "BANK_CARD", label: "emailAi.privacyBankCard" },
-  { value: "IP", label: "emailAi.privacyIp" }, { value: "ADDRESS", label: "emailAi.privacyAddress" },
-  { value: "ACCOUNT", label: "emailAi.privacyAccount" }, { value: "LINK", label: "emailAi.privacyLink" },
-];
-
 export function EmailAiPrivacySettings({ disabled }: { disabled: boolean }) {
   const { t } = useI18n();
   const { settings, accept } = useEmailAiStore();
@@ -26,51 +16,23 @@ export function EmailAiPrivacySettings({ disabled }: { disabled: boolean }) {
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
-  const [rules, setRules] = useState<EmailAiPrivacyRule[]>(settings.custom_rules ?? []);
-  const [allowlist, setAllowlist] = useState((settings.allowlist ?? []).join("\n"));
+  const editor = useRuleEditor();
+  const composing = useRef(false);
   const [noticeSeen, setNoticeSeen] = useState(() => {
     try { return localStorage.getItem(noticeKey) === "seen"; } catch { return false; }
   });
-  const rulesVersion = JSON.stringify([settings.custom_rules ?? [], settings.allowlist ?? []]);
-  useEffect(() => {
-    const [rules, allowlist] = JSON.parse(rulesVersion) as [EmailAiPrivacyRule[], string[]];
-    setRules(rules);
-    setAllowlist(allowlist.join("\n"));
-  }, [rulesVersion]);
-
   const changePrivacy = async (privacy_mode: boolean, confirmed = false) => {
     if (pending.current || disabled) return;
     pending.current = true;
     setBusy(true);
     setError("");
-    setSaved(false);
     try {
       accept(await command("select_email_ai_privacy", { selection: { privacy_mode, confirmed } }));
       setConfirming(false);
     } catch (error) { setError((error as Error).message); }
     finally { pending.current = false; setBusy(false); }
   };
-  const saveRules = async () => {
-    if (pending.current || disabled) return;
-    pending.current = true;
-    setBusy(true);
-    setError("");
-    setSaved(false);
-    try {
-      accept(await command("save_email_ai_privacy_rules", { selection: {
-        custom_rules: rules, allowlist: allowlist.split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
-      } }));
-      setSaved(true);
-    } catch (error) { setError((error as Error).message); }
-    finally { pending.current = false; setBusy(false); }
-  };
   const closeConfirmation = () => { if (!busy) { setConfirming(false); setError(""); } };
-  const patchRule = (index: number, patch: Partial<EmailAiPrivacyRule>) => {
-    setSaved(false);
-    setRules((rules) => rules.map((rule, position) => position === index ? { ...rule, ...patch } : rule));
-  };
-
   return <section className="settings-card email-ai-privacy" aria-label={t("emailAi.privacyProtection")}>
     <div className="settings-card-head"><h3>{t("emailAi.privacyProtection")}</h3></div>
     <label className="settings-toggle">
@@ -91,36 +53,25 @@ export function EmailAiPrivacySettings({ disabled }: { disabled: boolean }) {
         }}>{t("emailAi.privacyNoticeDismiss")}</Button>
       </div>}
       <p className="settings-help">{t("emailAi.privacyLimits")}</p>
-      <div className="email-ai-section-bar">
-        <h4>{t("emailAi.privacyRules")}</h4>
-        <Button type="button" variant="outline" size="sm" disabled={disabled || busy || rules.length >= 100} onClick={() => {
-          setSaved(false);
-          setRules((rules) => [...rules, { kind: "literal", pattern: "", category: "CUSTOM" }]);
-        }}><Plus aria-hidden="true" />{t("emailAi.privacyAddRule")}</Button>
-      </div>
-      {!rules.length && <p className="settings-help">{t("emailAi.privacyRulesEmpty")}</p>}
-      {rules.map((rule, index) => <div className="email-ai-privacy-rule" key={index}>
-        <select className="settings-select" aria-label={t("emailAi.privacyRuleKind", { number: index + 1 })}
-          value={rule.kind} disabled={disabled || busy} onChange={(event) => patchRule(index, { kind: event.target.value as EmailAiPrivacyRule["kind"] })}>
-          <option value="literal">{t("emailAi.privacyLiteral")}</option><option value="regex">{t("emailAi.privacyRegex")}</option>
-        </select>
-        <input className="settings-input" aria-label={t("emailAi.privacyRulePattern", { number: index + 1 })} value={rule.pattern}
-          maxLength={4096} disabled={disabled || busy} placeholder={t("emailAi.privacyPatternHint")} onChange={(event) => patchRule(index, { pattern: event.target.value })} />
-        <select className="settings-select" aria-label={t("emailAi.privacyRuleCategory", { number: index + 1 })}
-          value={rule.category} disabled={disabled || busy} onChange={(event) => patchRule(index, { category: event.target.value as EmailAiPrivacyCategory })}>
-          {categories.map((category) => <option key={category.value} value={category.value}>{t(category.label)}</option>)}
-        </select>
-        <Button type="button" variant="ghost" size="icon" disabled={disabled || busy} aria-label={t("emailAi.privacyRemoveRule", { number: index + 1 })}
-          onClick={() => { setSaved(false); setRules((rules) => rules.filter((_, position) => position !== index)); }}><Trash2 aria-hidden="true" /></Button>
-      </div>)}
-      <label className="email-ai-privacy-allowlist">
-        <span><strong>{t("emailAi.privacyAllowlist")}</strong><small className="settings-help">{t("emailAi.privacyAllowlistHint")}</small></span>
-        <textarea className="settings-input" aria-label={t("emailAi.privacyAllowlist")} value={allowlist} rows={2} disabled={disabled || busy}
-          onChange={(event) => { setSaved(false); setAllowlist(event.target.value); }} />
+      <label className="email-ai-privacy-rules">
+        <strong>{t("emailAi.privacyRules")}</strong>
+        <small className="settings-help" id={`${id}-rules-hint`}>{t("emailAi.privacyRulesHint")}</small>
+        <textarea rows={5} spellCheck={false} autoCapitalize="off" autoCorrect="off" disabled={disabled || busy}
+          aria-label={t("emailAi.privacyRules")} aria-describedby={`${id}-rules-hint`} aria-invalid={Boolean(editor.error)}
+          placeholder={t("emailAi.privacyPatternHint")} value={editor.text ?? formatRules(settings.custom_rules)}
+          onCompositionStart={() => { composing.current = true; }}
+          onCompositionEnd={(event) => { composing.current = false; editRules(event.currentTarget.value); }}
+          onChange={(event) => editRules(event.target.value, composing.current)}
+          onBlur={() => { if (editor.status === "saving") void saveRules(); }} />
       </label>
       {!confirming && error && <p role="alert" className="email-ai-notice">{error}</p>}
-      {saved && <p role="status" className="email-ai-notice">{t("emailAi.privacyRulesSaved")}</p>}
-      <Button type="button" className="justify-self-start" size="sm" disabled={disabled || busy} onClick={() => void saveRules()}>{t("emailAi.privacySaveRules")}</Button>
+      {editor.error && <div className="email-ai-section-bar">
+        <p role="alert" className="email-ai-notice">{editor.error}</p>
+        <Button type="button" variant="outline" size="sm" disabled={disabled || busy} onClick={() => void saveRules()}>{t("common.retry")}</Button>
+      </div>}
+      {(editor.status === "saving" || editor.status === "saved") && <p role="status" className="settings-help">
+        {t(editor.status === "saving" ? "common.saving" : "emailAi.privacyRulesSaved")}
+      </p>}
     </div>
     {confirming && <Dialog open title={t("emailAi.privacyDisableTitle")} description={t("emailAi.privacyDisableHint")}
       onOpenChange={(open) => { if (!open) closeConfirmation(); }} onCloseAutoFocus={(event) => { event.preventDefault(); switchRef.current?.focus(); }}>

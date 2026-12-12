@@ -54,8 +54,6 @@ struct StoredSettings {
     privacy_mode: bool,
     #[serde(default)]
     custom_rules: Vec<PrivacyRule>,
-    #[serde(default)]
-    allowlist: Vec<String>,
     providers: Vec<StoredProvider>,
     #[serde(default)]
     translation_service: TranslationService,
@@ -89,7 +87,6 @@ impl Default for StoredSettings {
             format_version: FORMAT_VERSION,
             privacy_mode: default_privacy_mode(),
             custom_rules: vec![],
-            allowlist: vec![],
             providers: vec![],
             translation_service: TranslationService::AiModel,
             azure_translation: None,
@@ -122,7 +119,6 @@ impl StoredSettings {
         EmailAiSettings {
             privacy_mode: self.privacy_mode,
             custom_rules: self.custom_rules.clone(),
-            allowlist: self.allowlist.clone(),
             providers: self.providers.iter().map(StoredProvider::public).collect(),
             translation_service: self.translation_service,
             azure_translation: self
@@ -240,8 +236,7 @@ impl StoredSettings {
         }
         let language_changed = self.target_language != previous.target_language;
         let privacy_changed = self.privacy_mode != previous.privacy_mode
-            || self.custom_rules != previous.custom_rules
-            || self.allowlist != previous.allowlist;
+            || self.custom_rules != previous.custom_rules;
         if self.translation_enabled != previous.translation_enabled
             || privacy_changed
             || language_changed
@@ -296,7 +291,7 @@ impl StoredSettings {
             return Err(storage_error());
         }
         self.auto_digest_scope.validate()?;
-        privacy::validate_rules(&self.custom_rules, &self.allowlist)?;
+        privacy::validate_rules(&self.custom_rules)?;
         let mut ids = HashSet::new();
         let mut credentials = HashSet::new();
         let mut selected_count = 0;
@@ -444,7 +439,6 @@ impl SettingsStore {
         Ok(privacy::Settings {
             enabled: current.privacy_mode,
             custom_rules: current.custom_rules.clone(),
-            allowlist: current.allowlist.clone(),
         })
     }
 
@@ -463,17 +457,10 @@ impl SettingsStore {
     }
 
     pub fn save_privacy_rules(&self, selection: PrivacyRulesSelection) -> Result<EmailAiSettings> {
-        privacy::validate_rules(&selection.custom_rules, &selection.allowlist)?;
+        privacy::validate_rules(&selection.custom_rules)?;
         let mut current = self.lock()?;
         let mut next = current.clone();
         next.custom_rules = selection.custom_rules;
-        let mut seen = HashSet::new();
-        next.allowlist = selection
-            .allowlist
-            .into_iter()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| seen.insert(value.clone()))
-            .collect();
         self.commit(&mut current, next)?;
         Ok(current.public())
     }

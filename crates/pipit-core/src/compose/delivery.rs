@@ -871,24 +871,28 @@ pub(crate) async fn deliver_in_background(sync: &MailSync, account: &Account) {
     }
 }
 
+const MAX_DELIVERY_ATTEMPTS: i64 = 12;
+
 fn record_delivery_failure(
     sync: &MailSync,
     id: &str,
     error: &CoreError,
     uncertain: bool,
 ) -> Result<()> {
-    let state = if uncertain {
-        "uncertain"
-    } else if matches!(error, CoreError::Network(_)) {
-        "retry"
-    } else {
-        "failed"
-    };
+    let retryable = !uncertain && matches!(error, CoreError::Network(_));
+    let fallback_state = if uncertain { "uncertain" } else { "failed" };
     sync.database.with_connection(|db| {
         db.execute(
-            "UPDATE outbox SET state=?2,last_error=?3,attempts=attempts+1,
+            "UPDATE outbox SET state=CASE WHEN ?2 AND attempts+1 < ?4 THEN 'retry' ELSE ?3 END,
+             last_error=?5,attempts=attempts+1,
              next_attempt_at=unixepoch()+min(300, 3 << min(attempts, 8)) WHERE id=?1",
-            params![id, state, error.to_string()],
+            params![
+                id,
+                retryable,
+                fallback_state,
+                MAX_DELIVERY_ATTEMPTS,
+                error.to_string()
+            ],
         )?;
         Ok(())
     })
@@ -1176,19 +1180,17 @@ async fn append_once(
             .into(),
         )
     })?;
-    let escaped = message_id.replace('\\', "\\\\").replace('"', "\\\"");
-    let search = format!("HEADER Message-ID \"<{escaped}>\"");
-    let present = imap_request(connection.search_uids(&search)).await?;
-    if let Some(uid) = present.into_iter().max() {
-        return Ok((validity, uid));
+    let present = find_mirror(connection, message_id).await?;
+    if let Some(matched) = present.last() {
+        return Ok((validity, matched.uid));
     }
     imap_request(connection.session.append(folder, Some(flags), None, raw)).await?;
     let refreshed = imap_request(connection.session.select(folder)).await?;
     if let Some(new_validity) = refreshed.uid_validity {
         validity = new_validity;
     }
-    let present = imap_request(connection.search_uids(&search)).await?;
-    let uid = present.into_iter().max().ok_or_else(|| {
+    let present = find_mirror(connection, message_id).await?;
+    let uid = present.last().map(|matched| matched.uid).ok_or_else(|| {
         CoreError::Network(
             i18n::pick(
                 "正在等待服务器确认已保存的邮件副本",

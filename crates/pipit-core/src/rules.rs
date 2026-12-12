@@ -349,8 +349,13 @@ fn evaluate(db: &Connection, rules: &[Rule], candidate: &Candidate) -> Result<Op
                     }
                 }
             };
-            outcome.updated |=
-                enqueue_mutation(db, &candidate.id, &mutation, Some(&candidate.folder))?.is_some();
+            match enqueue_mutation(db, &candidate.id, &mutation, Some(&candidate.folder)) {
+                Ok(changed) => outcome.updated |= changed.is_some(),
+                Err(CoreError::InvalidInput(_)) if matches!(action, Action::Move { .. }) => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             if matches!(action, Action::Delete) {
                 return Ok(Some(outcome));
             }

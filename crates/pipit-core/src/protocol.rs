@@ -294,6 +294,9 @@ pub(crate) async fn metadata_items<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
 {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let sequence = uid_set(ids);
     let responses: Vec<Fetch> = session
         .uid_fetch(&sequence, query)

@@ -192,11 +192,7 @@ impl SecretStore for OsSecretStore {
 
     fn retry_access(&self) {
         if let Ok(mut access) = self.access.lock() {
-            match &mut *access {
-                Access::Failed(_) => *access = Access::Unopened,
-                Access::Open(vault) => vault.blocked_legacy.clear(),
-                Access::Unopened => {}
-            }
+            *access = Access::Unopened;
         }
     }
 }

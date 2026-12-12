@@ -91,7 +91,18 @@ pub async fn save_attachment(
         CoreError::InvalidInput(i18n::pick("请选择本地文件路径", "Choose a local file path").into())
     })?;
     let entry = state.mail.download_attachment(&id).await?;
-    state.mail.save_cached_attachment(&entry, &path)?;
+    let mail = state.mail.clone();
+    tauri::async_runtime::spawn_blocking(move || mail.save_cached_attachment(&entry, &path))
+        .await
+        .map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "保存附件任务异常中断",
+                    "Saving the attachment was interrupted",
+                )
+                .into(),
+            )
+        })??;
     Ok(true)
 }
 
@@ -138,6 +149,29 @@ fn is_dangerous_executable(filename: &str) -> bool {
             | "workflow"
             | "action"
             | "scpt"
+            | "scptd"
+            | "applescript"
+            | "terminal"
+            | "webloc"
+            | "inetloc"
+            | "mobileconfig"
+            | "mpkg"
+            | "dylib"
+            | "chm"
+            | "iso"
+            | "img"
+            | "vhd"
+            | "vhdx"
+            | "msix"
+            | "msixbundle"
+            | "appx"
+            | "appxbundle"
+            | "url"
+            | "scf"
+            | "dll"
+            | "ocx"
+            | "py"
+            | "pyw"
             | "apk"
             | "deb"
             | "rpm"

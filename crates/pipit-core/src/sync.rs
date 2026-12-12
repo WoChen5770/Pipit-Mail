@@ -172,14 +172,15 @@ impl MailSync {
         crate::compose::recover_outbox_for(&self.database, Some(id))?;
         let account = self.accounts.get(id)?;
         if account.settings.enabled {
-            let mut workers = self.workers.lock().await;
-            if let Some(existing) = workers.remove(id) {
-                drop(workers);
-                Self::stop(existing).await;
+            loop {
                 let mut workers = self.workers.lock().await;
-                Self::launch(self, &mut workers, account);
-            } else {
-                Self::launch(self, &mut workers, account);
+                if let Some(existing) = workers.remove(id) {
+                    drop(workers);
+                    Self::stop(existing).await;
+                } else {
+                    Self::launch(self, &mut workers, account);
+                    break;
+                }
             }
         } else {
             self.status(id, "paused", None);

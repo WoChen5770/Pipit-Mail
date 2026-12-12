@@ -132,7 +132,8 @@ impl CssImagePolicy {
         let url = Url::parse(trimmed).ok()?;
         match url.scheme() {
             "cid" => {
-                let part = self.parts.get(url.path().trim_matches(['<', '>']))?;
+                let key = url.path().trim_matches(['<', '>']).to_ascii_lowercase();
+                let part = self.parts.get(&key)?;
                 Some(format!("{}/{part}", self.cid_base))
             }
             "data" => data_image(&url),

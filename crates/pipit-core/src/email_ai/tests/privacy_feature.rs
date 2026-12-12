@@ -56,7 +56,6 @@ fn privacy_rule_validation_is_atomic_and_changes_invalidate_both_versions() {
     let saved = ai
         .save_privacy_rules(PrivacyRulesSelection {
             custom_rules: vec![good.clone()],
-            allowlist: vec!["support@example.com".into()],
         })
         .unwrap();
     assert_both_versions_changed(&before, &saved);
@@ -69,7 +68,6 @@ fn privacy_rule_validation_is_atomic_and_changes_invalidate_both_versions() {
     let error = ai
         .save_privacy_rules(PrivacyRulesSelection {
             custom_rules: vec![invalid],
-            allowlist: vec![],
         })
         .unwrap_err();
     assert!(!error.to_string().contains("private-project"));
@@ -80,8 +78,7 @@ fn privacy_rule_validation_is_atomic_and_changes_invalidate_both_versions() {
     );
     let changed = ai
         .save_privacy_rules(PrivacyRulesSelection {
-            custom_rules: vec![good],
-            allowlist: vec!["public@example.com".into()],
+            custom_rules: vec![],
         })
         .unwrap();
     assert_both_versions_changed(&saved, &changed);

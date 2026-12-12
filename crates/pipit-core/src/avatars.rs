@@ -127,13 +127,19 @@ impl AvatarStore {
         account: &Account,
         token: Option<Secret>,
     ) -> Result<Option<AccountAvatar>> {
-        if self.database.with_connection(|db| {
-            Ok(db.query_row(
+        let Some(is_custom) = self.database.with_connection(|db| {
+            db.query_row(
                 "SELECT COALESCE(avatar_source='custom', 0) FROM accounts WHERE id=?1",
                 [&account.id],
                 |row| row.get::<_, bool>(0),
-            )?)
-        })? {
+            )
+            .optional()
+            .map_err(CoreError::from)
+        })?
+        else {
+            return Ok(None);
+        };
+        if is_custom {
             return self.get(&account.id);
         }
         let email = account.settings.email.trim().to_ascii_lowercase();
@@ -210,27 +216,54 @@ impl AvatarStore {
             .paths
             .avatars
             .join(format!(".{account_id}.{}.tmp", uuid::Uuid::new_v4()));
-        let result = (|| -> Result<()> {
+        let write_result = (|| -> Result<()> {
             let mut file = fs::File::create_new(&temp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, &path)?;
             Ok(())
         })();
-        if result.is_err() {
+        if write_result.is_err() {
             let _ = fs::remove_file(&temp);
         }
-        result?;
-        let updated = self.database.with_connection(|db| {
-            if db.execute("UPDATE accounts SET avatar_source=?2,avatar_path=?3,avatar_updated_at=unixepoch() WHERE id=?1", params![account_id,source,name])? == 0 {
-                return Err(CoreError::NotFound(i18n::pick("邮箱账户已不存在", "Mail account no longer exists").into()));
+        write_result?;
+        let stored = self.database.with_connection(|db| {
+            let current_source: Option<Option<String>> = db
+                .query_row(
+                    "SELECT avatar_source FROM accounts WHERE id=?1",
+                    [account_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(current_source) = current_source else {
+                return Err(CoreError::NotFound(
+                    i18n::pick("邮箱账户已不存在", "Mail account no longer exists").into(),
+                ));
+            };
+            if source == "automatic" && current_source.as_deref() == Some("custom") {
+                return Ok(false);
             }
-            Ok(())
+            fs::rename(&temp, &path)?;
+            let sql = if source == "automatic" {
+                "UPDATE accounts SET avatar_source=?2,avatar_path=?3,avatar_updated_at=unixepoch() WHERE id=?1 AND COALESCE(avatar_source,'') <> 'custom'"
+            } else {
+                "UPDATE accounts SET avatar_source=?2,avatar_path=?3,avatar_updated_at=unixepoch() WHERE id=?1"
+            };
+            db.execute(sql, params![account_id, source, name])?;
+            Ok(true)
         });
-        if updated.is_err() {
-            let _ = fs::remove_file(&path);
-            return updated;
+        let stored = match stored {
+            Ok(true) => true,
+            Ok(false) => {
+                let _ = fs::remove_file(&temp);
+                false
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&temp);
+                return Err(error);
+            }
+        };
+        if !stored {
+            return Ok(());
         }
         // Remove the previous custom/cached image if its extension changed.
         for entry in fs::read_dir(&self.paths.avatars)? {
@@ -419,11 +452,15 @@ async fn fetch_image(url: &str) -> Result<Option<(Vec<u8>, ImageFormat)>> {
             else {
                 return Ok(None);
             };
-            url = url.join(location).map_err(|_| {
+            let next = url.join(location).map_err(|_| {
                 CoreError::InvalidInput(
                     i18n::pick("头像重定向无效", "Invalid avatar redirect").into(),
                 )
             })?;
+            if url.scheme() == "https" && next.scheme() != "https" {
+                return Ok(None);
+            }
+            url = next;
             continue;
         }
         if !response.status().is_success() {
@@ -497,11 +534,15 @@ async fn fetch_html(url: &str) -> Result<Option<(String, Url)>> {
             else {
                 return Ok(None);
             };
-            url = url.join(location).map_err(|_| {
+            let next = url.join(location).map_err(|_| {
                 CoreError::InvalidInput(
                     i18n::pick("头像重定向无效", "Invalid avatar redirect").into(),
                 )
             })?;
+            if url.scheme() == "https" && next.scheme() != "https" {
+                return Ok(None);
+            }
+            url = next;
             continue;
         }
         if !response.status().is_success() {

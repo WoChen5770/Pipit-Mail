@@ -116,14 +116,12 @@ pub struct PrivacySelection {
 #[derive(Deserialize)]
 pub struct PrivacyRulesSelection {
     pub custom_rules: Vec<PrivacyRule>,
-    pub allowlist: Vec<String>,
 }
 
 #[derive(Clone)]
 pub(super) struct Settings {
     pub enabled: bool,
     pub custom_rules: Vec<PrivacyRule>,
-    pub allowlist: Vec<String>,
 }
 
 impl Default for Settings {
@@ -131,13 +129,12 @@ impl Default for Settings {
         Self {
             enabled: true,
             custom_rules: vec![],
-            allowlist: vec![],
         }
     }
 }
 
-pub(super) fn validate_rules(rules: &[PrivacyRule], allowlist: &[String]) -> Result<()> {
-    if rules.len() > 100 || allowlist.len() > 200 {
+pub(super) fn validate_rules(rules: &[PrivacyRule]) -> Result<()> {
+    if rules.len() > 100 {
         return Err(rule_error());
     }
     for rule in rules {
@@ -155,19 +152,13 @@ pub(super) fn validate_rules(rules: &[PrivacyRule], allowlist: &[String]) -> Res
             }
         }
     }
-    if allowlist
-        .iter()
-        .any(|value| value.trim().is_empty() || value.len() > 4096)
-    {
-        return Err(rule_error());
-    }
     Ok(())
 }
 
 fn rule_error() -> CoreError {
     CoreError::InvalidInput(i18n::pick(
-        "隐私规则无效：请填写非空内容、有效且不过大的正则表达式，并选择非凭据类别（最多 100 条规则、200 项白名单）",
-        "Invalid privacy rules: use nonempty terms, valid bounded regular expressions and a non-credential category (up to 100 rules and 200 allowlist entries)",
+        "隐私规则无效：最多 100 条，请填写非空词语或有效且不匹配空串的正则表达式。",
+        "Invalid privacy rules: use up to 100 nonempty terms or valid regular expressions that do not match empty strings.",
     ).into())
 }
 

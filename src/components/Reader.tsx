@@ -1,3 +1,4 @@
+import scrollbarStyles from "../scrollbars.css?raw";
 import { t as translate, useI18n } from "../lib/i18n";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Archive, Forward, Languages, LoaderCircle, Mail, MailOpen, Reply, ReplyAll, Shield, Sparkles, Star, Sun, Trash2 } from "lucide-react";
@@ -37,7 +38,8 @@ export function documentHtml(html: string, stylesheet: string, uiStyle: import("
     <meta name="referrer" content="no-referrer">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${imageOrigins}; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
     <style>
-      html { color-scheme: ${dark ? "dark" : "light"}; background: ${background}; color: ${foreground}; }
+      html { --primary: ${uiStyle === "obsidian_precision" ? "#6c9cff" : link}; color-scheme: ${dark ? "dark" : "light"}; background: ${background}; color: ${foreground}; }
+      ${scrollbarStyles}
       *, *::before, *::after { box-sizing: border-box; }
       body { margin: 0; font: 14.2px/1.78 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; -webkit-font-smoothing: antialiased; }
       .mail-content { max-width: 780px; padding: 20px clamp(20px, 3vw, 34px) 40px; }
@@ -124,8 +126,11 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
       const shouldMarkRead = markRead && markReadOnOpen.current && !result.headers.is_read;
       if (markRead) markReadOnOpen.current = false;
       if (shouldMarkRead) {
-        void command("mutate_messages", { ids: [id], action: { type: "read", value: true } }).catch((reason: Error) => setAppError(reason.message));
         setMessage({ ...result, headers: { ...result.headers, is_read: true } });
+        void command("mutate_messages", { ids: [id], action: { type: "read", value: true } }).catch((reason: Error) => {
+          setAppError(reason.message);
+          setMessage((current) => current?.headers.id === id ? { ...current, headers: { ...current.headers, is_read: false } } : current);
+        });
       }
     } catch (error) {
       if (generation === token.current) setFailure({ id, message: (error as Error).message });

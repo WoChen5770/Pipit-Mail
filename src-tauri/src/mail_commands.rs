@@ -240,7 +240,18 @@ pub async fn export_message(
         state.mail.raw_message(&id).await?;
     }
     let path = state.mail.cached_path(&id)?;
-    state.mail.blobs.export_eml(&path, &destination)?;
+    let blobs = state.mail.blobs.clone();
+    tauri::async_runtime::spawn_blocking(move || blobs.export_eml(&path, &destination))
+        .await
+        .map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "导出邮件任务异常中断",
+                    "Exporting the message was interrupted",
+                )
+                .into(),
+            )
+        })??;
     Ok(true)
 }
 
