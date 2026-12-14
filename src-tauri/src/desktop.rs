@@ -13,8 +13,9 @@ use pipit_core::{
     i18n, mailbox, CoreError,
 };
 use std::{
+    collections::{HashMap, HashSet},
     sync::{
-        atomic::{AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Mutex,
     },
     time::Duration,
@@ -23,7 +24,7 @@ use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, RunEvent, Window, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, WebviewWindow, Window, WindowEvent,
 };
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::{mpsc, oneshot};
@@ -34,6 +35,479 @@ const EXIT_FLUSHING: u8 = 1;
 const EXIT_READY: u8 = 2;
 const PREPARE_QUIT: &str = "pipit:prepare-quit";
 const QUIT_FAILED: &str = "pipit:quit-failed";
+const TRAY_IDLE_SUSPEND_DELAY: Duration = Duration::from_secs(30);
+const INITIAL_REVEAL_FALLBACK_DELAY: Duration = Duration::from_millis(1200);
+const MAX_DEFERRED_DIGEST_IDS: usize = 64;
+
+#[derive(Default)]
+struct DeferredEvents {
+    mail_changed: bool,
+    accounts_changed: bool,
+    contacts_changed: bool,
+    todos_changed: bool,
+    preferences_changed: bool,
+    email_ai_settings_changed: bool,
+    digest_cache_cleared: bool,
+    digest_changed_ids: HashSet<String>,
+    sync_status: HashMap<String, CoreEvent>,
+}
+
+impl DeferredEvents {
+    fn record(&mut self, event: &CoreEvent) -> bool {
+        match event {
+            CoreEvent::MailChanged { .. } => {
+                self.mail_changed = true;
+                true
+            }
+            CoreEvent::AccountsChanged => {
+                self.accounts_changed = true;
+                true
+            }
+            CoreEvent::ContactsChanged => {
+                self.contacts_changed = true;
+                true
+            }
+            CoreEvent::TodosChanged => {
+                self.todos_changed = true;
+                true
+            }
+            CoreEvent::PreferencesChanged => {
+                self.preferences_changed = true;
+                true
+            }
+            CoreEvent::EmailAiSettingsChanged => {
+                self.email_ai_settings_changed = true;
+                true
+            }
+            CoreEvent::EmailAiDigestCacheCleared => {
+                self.digest_cache_cleared = true;
+                self.digest_changed_ids.clear();
+                true
+            }
+            CoreEvent::EmailAiDigestChanged { message_id } => {
+                if !self.digest_cache_cleared {
+                    if self.digest_changed_ids.len() >= MAX_DEFERRED_DIGEST_IDS {
+                        self.digest_cache_cleared = true;
+                        self.digest_changed_ids.clear();
+                    } else {
+                        self.digest_changed_ids.insert(message_id.clone());
+                    }
+                }
+                true
+            }
+            CoreEvent::SyncStatus { account_id, .. } => {
+                self.sync_status.insert(account_id.clone(), event.clone());
+                true
+            }
+            CoreEvent::UnreadChanged { .. } => true,
+            CoreEvent::OpenMessage { .. }
+            | CoreEvent::OpenTodo { .. }
+            | CoreEvent::AttachmentProgress { .. }
+            | CoreEvent::NewMail { .. } => false,
+        }
+    }
+
+    fn take_all(&mut self) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        if std::mem::take(&mut self.preferences_changed) {
+            events.push(CoreEvent::PreferencesChanged);
+        }
+        if std::mem::take(&mut self.email_ai_settings_changed) {
+            events.push(CoreEvent::EmailAiSettingsChanged);
+        }
+        if std::mem::take(&mut self.accounts_changed) {
+            events.push(CoreEvent::AccountsChanged);
+        }
+        if std::mem::take(&mut self.contacts_changed) {
+            events.push(CoreEvent::ContactsChanged);
+        }
+        if std::mem::take(&mut self.mail_changed) {
+            events.push(CoreEvent::MailChanged {
+                account_id: String::new(),
+            });
+        }
+        if std::mem::take(&mut self.todos_changed) {
+            events.push(CoreEvent::TodosChanged);
+        }
+        if std::mem::take(&mut self.digest_cache_cleared) {
+            self.digest_changed_ids.clear();
+            events.push(CoreEvent::EmailAiDigestCacheCleared);
+        } else {
+            for message_id in self.digest_changed_ids.drain() {
+                events.push(CoreEvent::EmailAiDigestChanged { message_id });
+            }
+        }
+        for (_, status) in self.sync_status.drain() {
+            events.push(status);
+        }
+        events
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TraySuspendState {
+    generation: AtomicU64,
+    blocked: AtomicBool,
+    low_memory: AtomicBool,
+    webview_hidden: AtomicBool,
+    suspended: AtomicBool,
+    initial_reveal_done: AtomicBool,
+    deferred_events: Mutex<DeferredEvents>,
+}
+
+impl TraySuspendState {
+    pub(crate) fn reset_initial_reveal(&self) {
+        self.initial_reveal_done.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn claim_initial_reveal(&self) -> bool {
+        !self.initial_reveal_done.swap(true, Ordering::AcqRel)
+    }
+
+    fn is_blocked(&self) -> bool {
+        self.blocked.load(Ordering::Acquire)
+    }
+
+    fn begin_hide(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn cancel_hide(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn should_suspend(&self, generation: u64) -> bool {
+        !self.blocked.load(Ordering::Acquire)
+            && self.generation.load(Ordering::Acquire) == generation
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    fn mark_low_memory(&self, low: bool) {
+        self.low_memory.store(low, Ordering::Release);
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    fn mark_webview_hidden(&self, hidden: bool) {
+        self.webview_hidden.store(hidden, Ordering::Release);
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    fn mark_suspended(&self, generation: u64) -> bool {
+        if !self.should_suspend(generation) {
+            return false;
+        }
+        self.suspended.store(true, Ordering::Release);
+        true
+    }
+
+    fn is_webview_suspended_or_hidden(&self) -> bool {
+        self.webview_hidden.load(Ordering::Acquire) || self.suspended.load(Ordering::Acquire)
+    }
+
+    fn take_deferred_events(&self) -> Vec<CoreEvent> {
+        self.deferred_events
+            .lock()
+            .map(|mut deferred| deferred.take_all())
+            .unwrap_or_default()
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    fn clear_webview_hidden(&self) -> Vec<CoreEvent> {
+        self.webview_hidden.store(false, Ordering::Release);
+        self.suspended.store(false, Ordering::Release);
+        self.take_deferred_events()
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    fn clear_suspend_flags(&self) -> Vec<CoreEvent> {
+        self.low_memory.store(false, Ordering::Release);
+        self.webview_hidden.store(false, Ordering::Release);
+        self.suspended.store(false, Ordering::Release);
+        self.take_deferred_events()
+    }
+
+    fn defer_event_if_suspended(&self, event: &CoreEvent) -> bool {
+        if !self.is_webview_suspended_or_hidden() {
+            return false;
+        }
+        let Ok(mut deferred) = self.deferred_events.lock() else {
+            return false;
+        };
+        if !self.is_webview_suspended_or_hidden() {
+            return false;
+        }
+        deferred.record(event)
+    }
+
+    fn resume(&self) -> (bool, Vec<CoreEvent>) {
+        self.cancel_hide();
+        let was_low = self.low_memory.swap(false, Ordering::AcqRel);
+        let was_hidden = self.webview_hidden.swap(false, Ordering::AcqRel);
+        let was_suspended = self.suspended.swap(false, Ordering::AcqRel);
+        let needs_restore = was_low || was_hidden || was_suspended;
+        let deferred = self.take_deferred_events();
+        (needs_restore, deferred)
+    }
+
+    fn set_blocked(&self, blocked: bool) -> (bool, bool, Vec<CoreEvent>) {
+        let previous = self.blocked.swap(blocked, Ordering::AcqRel);
+        if blocked {
+            let (needs_restore, deferred) = self.resume();
+            (previous, needs_restore, deferred)
+        } else {
+            (previous, false, Vec::new())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_webview {
+    use super::AppState;
+    use tauri::{AppHandle, Manager, WebviewWindow};
+    use tokio::sync::oneshot;
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Controller, ICoreWebView2_19, ICoreWebView2_3,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        },
+        TrySuspendCompletedHandler,
+    };
+    use windows::core::{Interface, BOOL};
+
+    pub(super) fn set_memory_low(window: &WebviewWindow, app: AppHandle, generation: u64) {
+        let _ = window.with_webview(move |webview| {
+            let Some(state) = app.try_state::<AppState>() else {
+                return;
+            };
+            if !state.tray_suspend.should_suspend(generation) {
+                return;
+            }
+            if app
+                .get_webview_window("main")
+                .is_none_or(|main| main.is_visible().unwrap_or(true))
+            {
+                return;
+            }
+            // SAFETY: Tauri executes `with_webview` on the UI thread that owns the controller.
+            unsafe {
+                if let Ok(core) = webview.controller().CoreWebView2() {
+                    if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                        if core19
+                            .SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
+                            .is_ok()
+                        {
+                            state.tray_suspend.mark_low_memory(true);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) fn suspend(window: &WebviewWindow, app: AppHandle, generation: u64) {
+        let _ = window.with_webview(move |webview| {
+            let Some(state) = app.try_state::<AppState>() else {
+                return;
+            };
+            let Some(main_window) = app.get_webview_window("main") else {
+                return;
+            };
+            if !state.tray_suspend.should_suspend(generation)
+                || main_window.is_visible().unwrap_or(true)
+            {
+                return;
+            }
+            let controller = webview.controller();
+            // SAFETY: Tauri executes `with_webview` on the UI thread that owns the controller.
+            unsafe {
+                let Ok(core) = controller.CoreWebView2() else {
+                    return;
+                };
+                if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                    if core19
+                        .SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
+                        .is_ok()
+                    {
+                        state.tray_suspend.mark_low_memory(true);
+                    }
+                }
+                let Ok(core3) = core.cast::<ICoreWebView2_3>() else {
+                    return;
+                };
+                if controller.SetIsVisible(false).is_err() {
+                    return;
+                }
+                state.tray_suspend.mark_webview_hidden(true);
+
+                let callback_app = app.clone();
+                let callback_controller = controller.clone();
+                let handler =
+                    TrySuspendCompletedHandler::create(Box::new(move |result, is_successful| {
+                        let Some(state) = callback_app.try_state::<AppState>() else {
+                            return Ok(());
+                        };
+                        let still_hidden = callback_app
+                            .get_webview_window("main")
+                            .is_some_and(|main| !main.is_visible().unwrap_or(true));
+                        if !still_hidden || !state.tray_suspend.should_suspend(generation) {
+                            restore_controller(&callback_controller);
+                            let deferred = state.tray_suspend.clear_suspend_flags();
+                            super::flush_deferred_events(&callback_app, deferred);
+                            return Ok(());
+                        }
+                        if result.is_ok() && is_successful {
+                            if !state.tray_suspend.mark_suspended(generation) {
+                                restore_controller(&callback_controller);
+                                let deferred = state.tray_suspend.clear_suspend_flags();
+                                super::flush_deferred_events(&callback_app, deferred);
+                            }
+                        } else {
+                            let _ = callback_controller.SetIsVisible(true);
+                            let deferred = state.tray_suspend.clear_webview_hidden();
+                            super::flush_deferred_events(&callback_app, deferred);
+                        }
+                        Ok(())
+                    }));
+
+                if core3.TrySuspend(&handler).is_err() {
+                    let _ = controller.SetIsVisible(true);
+                    let deferred = state.tray_suspend.clear_webview_hidden();
+                    super::flush_deferred_events(&app, deferred);
+                }
+            }
+        });
+    }
+
+    pub(super) fn restore(window: &WebviewWindow, done: Option<oneshot::Sender<()>>) {
+        let _ = window.with_webview(move |webview| {
+            // SAFETY: Tauri executes `with_webview` on the UI thread that owns the controller.
+            unsafe {
+                restore_controller(&webview.controller());
+            }
+            if let Some(done) = done {
+                let _ = done.send(());
+            }
+        });
+    }
+
+    unsafe fn restore_controller(controller: &ICoreWebView2Controller) {
+        if let Ok(core) = controller.CoreWebView2() {
+            if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                let mut suspended = BOOL::default();
+                if core3.IsSuspended(&mut suspended).is_err() || suspended.as_bool() {
+                    let _ = core3.Resume();
+                }
+            }
+            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                let _ =
+                    core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            }
+        }
+        let _ = controller.SetIsVisible(true);
+    }
+}
+
+pub fn emit_core_event(app: &AppHandle, event: CoreEvent) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if state.tray_suspend.defer_event_if_suspended(&event) {
+            return;
+        }
+    }
+    let _ = app.emit(EVENT_NAME, event);
+}
+
+fn flush_deferred_events(app: &AppHandle, events: Vec<CoreEvent>) {
+    for event in events {
+        let _ = app.emit_to("main", EVENT_NAME, event);
+    }
+}
+
+fn restore_webview_if_needed(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    needs_restore: bool,
+    deferred: Vec<CoreEvent>,
+    done: Option<oneshot::Sender<()>>,
+) {
+    #[cfg(target_os = "windows")]
+    if needs_restore {
+        windows_webview::restore(window, done);
+    } else if let Some(done) = done {
+        let _ = done.send(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, needs_restore);
+        if let Some(done) = done {
+            let _ = done.send(());
+        }
+    }
+    flush_deferred_events(app, deferred);
+}
+
+pub(crate) fn schedule_initial_reveal_fallback(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(INITIAL_REVEAL_FALLBACK_DELAY).await;
+        reveal_initial_main_window(&handle);
+    });
+}
+
+fn reveal_initial_main_window(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if state.exit.load(Ordering::Acquire) != EXIT_RUNNING
+        || !state.tray_suspend.claim_initial_reveal()
+    {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    });
+}
+
+#[tauri::command]
+pub fn reveal_main_window(app: AppHandle) {
+    reveal_initial_main_window(&app);
+}
+
+#[tauri::command]
+pub fn set_tray_suspend_blocked(app: AppHandle, state: tauri::State<'_, AppState>, blocked: bool) {
+    let (was_blocked, needs_restore, deferred) = state.tray_suspend.set_blocked(blocked);
+    if blocked && (needs_restore || !deferred.is_empty()) {
+        if let Some(window) = app.get_webview_window("main") {
+            restore_webview_if_needed(&app, &window, needs_restore, deferred, None);
+        }
+        return;
+    }
+    if was_blocked && !blocked && state.exit.load(Ordering::Acquire) == EXIT_RUNNING {
+        let hidden = app
+            .get_webview_window("main")
+            .and_then(|window| window.is_visible().ok())
+            .is_some_and(|visible| !visible);
+        if hidden {
+            schedule_hidden_suspend(&app);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn take_message_activation(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<String>, IpcError> {
+    let mut pending = state.pending_message_activation.lock().map_err(|_| {
+        CoreError::Internal(
+            i18n::pick("通知状态暂不可用", "Notification state is unavailable").into(),
+        )
+    })?;
+    Ok(pending.take())
+}
 
 type QuitReply = Result<bool, String>;
 
@@ -125,7 +599,7 @@ async fn prepare_quit(app: &AppHandle, preparation: &QuitPreparation) -> QuitRep
     struct Request {
         request_id: u64,
     }
-    focus(app);
+    focus_and_wait_resume(app).await;
     let (request_id, started, mut reply) =
         preparation.begin().map_err(|error| error.to_string())?;
     let outcome = match window.emit(PREPARE_QUIT, Request { request_id }) {
@@ -266,11 +740,17 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn open_from_notification(app: &AppHandle, message_id: Option<String>) {
+    if let Some(ref message_id) = message_id {
+        let state = app.state::<AppState>();
+        if let Ok(mut pending) = state.pending_message_activation.lock() {
+            *pending = Some(message_id.clone());
+        };
+    }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         focus(&handle);
         if let Some(message_id) = message_id {
-            let _ = handle.emit(EVENT_NAME, CoreEvent::OpenMessage { message_id });
+            let _ = handle.emit_to("main", EVENT_NAME, CoreEvent::OpenMessage { message_id });
         }
     });
 }
@@ -287,12 +767,111 @@ fn open_todo_from_notification(app: &AppHandle, todo_id: String) {
     });
 }
 
-fn focus(app: &AppHandle) {
+fn show_existing_main_window(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    state: &AppState,
+    done: Option<oneshot::Sender<()>>,
+) {
+    state.tray_suspend.claim_initial_reveal();
+    let (needs_restore, deferred) = state.tray_suspend.resume();
+    restore_webview_if_needed(app, window, needs_restore, deferred, done);
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+async fn focus_and_wait_resume(app: &AppHandle) {
+    let state = app.state::<AppState>();
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        let (done_tx, done_rx) = oneshot::channel();
+        show_existing_main_window(app, &window, &state, Some(done_tx));
+        let _ = tokio::time::timeout(Duration::from_secs(1), done_rx).await;
+        return;
     }
+    focus(app);
+}
+
+fn focus(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Some(window) = app.get_webview_window("main") {
+        show_existing_main_window(app, &window, &state, None);
+        return;
+    }
+    state.tray_suspend.cancel_hide();
+    if state.exit.load(Ordering::Acquire) != EXIT_RUNNING {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let state = handle.state::<AppState>();
+        if let Some(window) = handle.get_webview_window("main") {
+            show_existing_main_window(&handle, &window, &state, None);
+            return;
+        }
+        state.tray_suspend.cancel_hide();
+        if state.exit.load(Ordering::Acquire) != EXIT_RUNNING {
+            return;
+        }
+        match crate::create_main_window(&handle) {
+            Ok(window) => {
+                state.tray_suspend.claim_initial_reveal();
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            Err(error) => {
+                eprintln!("Could not recreate the main window: {error}");
+            }
+        }
+    });
+}
+
+fn schedule_hidden_suspend(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.exit.load(Ordering::Acquire) != EXIT_RUNNING || state.tray_suspend.is_blocked() {
+        return;
+    }
+    let generation = state.tray_suspend.begin_hide();
+    #[cfg(target_os = "windows")]
+    if let Some(window) = app.get_webview_window("main") {
+        windows_webview::set_memory_low(&window, app.clone(), generation);
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(TRAY_IDLE_SUSPEND_DELAY).await;
+        suspend_hidden_main_window(&handle, generation);
+    });
+}
+
+fn suspend_hidden_main_window(app: &AppHandle, generation: u64) {
+    let state = app.state::<AppState>();
+    if state.exit.load(Ordering::Acquire) != EXIT_RUNNING
+        || !state.tray_suspend.should_suspend(generation)
+    {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = handle.state::<AppState>();
+            if state.exit.load(Ordering::Acquire) != EXIT_RUNNING
+                || !state.tray_suspend.should_suspend(generation)
+            {
+                return;
+            }
+            let Some(window) = handle.get_webview_window("main") else {
+                return;
+            };
+            if window.is_visible().unwrap_or(true) {
+                return;
+            }
+            windows_webview::suspend(&window, handle.clone(), generation);
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, generation);
 }
 
 fn unread_icon(base: &Image<'_>) -> Image<'static> {
@@ -495,6 +1074,22 @@ pub fn window_event(window: &Window, event: &WindowEvent) {
     if window.label() != "main" {
         return;
     }
+    if let WindowEvent::Focused(true) = event {
+        let state = window.state::<AppState>();
+        let (needs_restore, deferred) = state.tray_suspend.resume();
+        if needs_restore || !deferred.is_empty() {
+            if let Some(main_window) = window.app_handle().get_webview_window("main") {
+                restore_webview_if_needed(
+                    window.app_handle(),
+                    &main_window,
+                    needs_restore,
+                    deferred,
+                    None,
+                );
+            }
+        }
+        return;
+    }
     let WindowEvent::CloseRequested { api, .. } = event else {
         return;
     };
@@ -517,7 +1112,9 @@ pub fn window_event(window: &Window, event: &WindowEvent) {
         (false, false)
     };
     if hide {
+        state.tray_suspend.claim_initial_reveal();
         let _ = window.hide();
+        schedule_hidden_suspend(window.app_handle());
         if hint {
             let _ = window.emit(EVENT_NAME, CoreEvent::PreferencesChanged);
             let app = window.app_handle().clone();
@@ -559,6 +1156,7 @@ fn quit_app(app: &AppHandle) {
         focus(app);
         return;
     }
+    state.tray_suspend.cancel_hide();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = handle.state::<AppState>();
@@ -585,12 +1183,11 @@ fn quit_app(app: &AppHandle) {
 pub fn run_event(app: &AppHandle, event: RunEvent) {
     match event {
         RunEvent::ExitRequested { api, .. } => {
-            if app
-                .try_state::<AppState>()
-                .is_some_and(|state| state.exit.load(Ordering::Acquire) != EXIT_READY)
-            {
-                api.prevent_exit();
-                quit_app(app);
+            if let Some(state) = app.try_state::<AppState>() {
+                if state.exit.load(Ordering::Acquire) != EXIT_READY {
+                    api.prevent_exit();
+                    quit_app(app);
+                }
             }
         }
         #[cfg(target_os = "macos")]
@@ -605,7 +1202,8 @@ pub fn exit_state() -> AtomicU8 {
 
 #[cfg(test)]
 mod tests {
-    use super::QuitPreparation;
+    use super::{QuitPreparation, TraySuspendState};
+    use pipit_core::{config::UiLanguage, events::CoreEvent};
 
     #[test]
     fn quit_preparation_ignores_late_replies_from_a_previous_attempt() {
@@ -630,5 +1228,87 @@ mod tests {
             .send(Ok(true))
             .unwrap();
         assert_eq!(current.try_recv().unwrap(), Ok(true));
+    }
+
+    #[test]
+    fn tray_suspend_cancels_stale_hide_respects_blockers_and_coalesces_events() {
+        let suspend = TraySuspendState::default();
+        assert!(suspend.claim_initial_reveal());
+        assert!(!suspend.claim_initial_reveal());
+        suspend.reset_initial_reveal();
+        assert!(suspend.claim_initial_reveal());
+
+        let first = suspend.begin_hide();
+        assert!(suspend.should_suspend(first));
+        suspend.mark_low_memory(true);
+        let (needs_restore, deferred) = suspend.resume();
+        assert!(needs_restore);
+        assert!(deferred.is_empty());
+        assert!(!suspend.should_suspend(first));
+
+        let second = suspend.begin_hide();
+        assert!(suspend.should_suspend(second));
+        suspend.mark_low_memory(true);
+        suspend.mark_webview_hidden(true);
+        assert!(suspend.mark_suspended(second));
+
+        // Events while suspended are coalesced and flushed on resume.
+        assert!(suspend.defer_event_if_suspended(&CoreEvent::MailChanged {
+            account_id: "a1".into()
+        }));
+        assert!(suspend.defer_event_if_suspended(&CoreEvent::MailChanged {
+            account_id: "a2".into()
+        }));
+        assert!(suspend.defer_event_if_suspended(&CoreEvent::TodosChanged));
+        assert!(suspend.defer_event_if_suspended(&CoreEvent::SyncStatus {
+            account_id: "a1".into(),
+            phase: "syncing".into(),
+            message: None,
+            language: UiLanguage::ZhCn,
+        }));
+        assert!(suspend.defer_event_if_suspended(&CoreEvent::SyncStatus {
+            account_id: "a1".into(),
+            phase: "idle".into(),
+            message: None,
+            language: UiLanguage::ZhCn,
+        }));
+        assert!(!suspend.defer_event_if_suspended(&CoreEvent::OpenMessage {
+            message_id: "m1".into()
+        }));
+
+        let (was_blocked, needs_restore, deferred) = suspend.set_blocked(true);
+        assert!(!was_blocked);
+        assert!(needs_restore);
+        assert!(!suspend.should_suspend(second));
+        assert_eq!(deferred.len(), 3);
+        assert!(deferred
+            .iter()
+            .any(|e| matches!(e, CoreEvent::MailChanged { .. })));
+        assert!(deferred
+            .iter()
+            .any(|e| matches!(e, CoreEvent::TodosChanged)));
+        assert!(deferred.iter().any(|e| matches!(
+            e,
+            CoreEvent::SyncStatus {
+                account_id,
+                phase,
+                ..
+            } if account_id == "a1" && phase == "idle"
+        )));
+
+        // Unblocking allows a fresh hide cycle; active events are not deferred.
+        let (was_blocked, needs_restore, deferred) = suspend.set_blocked(false);
+        assert!(was_blocked);
+        assert!(!needs_restore);
+        assert!(deferred.is_empty());
+        assert!(!suspend.defer_event_if_suspended(&CoreEvent::TodosChanged));
+
+        let third = suspend.begin_hide();
+        suspend.mark_webview_hidden(true);
+        assert!(suspend.defer_event_if_suspended(&CoreEvent::ContactsChanged));
+        let flushed = suspend.clear_webview_hidden();
+        assert_eq!(flushed.len(), 1);
+        assert!(matches!(flushed[0], CoreEvent::ContactsChanged));
+        assert!(suspend.should_suspend(third));
     }
 }

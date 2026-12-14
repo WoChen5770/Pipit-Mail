@@ -400,9 +400,12 @@
 }
 
 * { box-sizing: border-box; }
+html {
+  background: var(--workspace-bg);
+}
 body {
   margin: 0;
-  background: var(--background);
+  background: var(--workspace-bg);
   color: var(--foreground);
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
@@ -770,7 +773,7 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 
 .list-notice { padding: 8px 18px; background: var(--muted); color: var(--muted-foreground); border-bottom: 1px solid var(--border); font-size: 12px; overflow-wrap: anywhere; }
 .message-scroll { min-height: 0; flex: 1; overflow: auto; overflow-anchor: none; scrollbar-width: thin; outline-offset: -2px; padding: 6px 0; }
-.virtual-row { position: absolute; inset: 0 0 auto; width: 100%; }
+.virtual-row { position: absolute; inset: 0 0 auto; width: 100%; contain: layout style paint; }
 .message-row {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr) 20px;

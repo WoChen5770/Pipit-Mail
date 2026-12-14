@@ -1,4 +1,4 @@
-use std::{cell::Cell, ffi::c_void};
+use std::{cell::Cell, ffi::c_void, sync::OnceLock};
 
 use serde::Serialize;
 use tauri::{Emitter, WebviewWindow, WindowEvent};
@@ -43,21 +43,30 @@ struct SnapButton {
     appearance: Cell<Appearance>,
 }
 
+static SNAP_BUTTON_CLASS: OnceLock<()> = OnceLock::new();
+
 pub fn attach(window: &WebviewWindow) -> Result<(), Box<dyn std::error::Error>> {
     let parent = window.hwnd()?;
     let class_name = w!("PipitMailSnapButton");
-    // SAFETY: Setup runs on the parent window's UI thread. The class and callback
+    // SAFETY: Attach runs on the parent window's UI thread. The class and callback
     // live for the process, and the parent owns the lifetime of the child window.
     let child = unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
-        if RegisterClassW(&WNDCLASSW {
-            hInstance: instance,
-            lpszClassName: class_name,
-            lpfnWndProc: Some(button_proc),
-            ..Default::default()
-        }) == 0
-        {
-            return Err(std::io::Error::last_os_error().into());
+        if SNAP_BUTTON_CLASS.get().is_none() {
+            const ERROR_CLASS_ALREADY_EXISTS: i32 = 1410;
+            if RegisterClassW(&WNDCLASSW {
+                hInstance: instance,
+                lpszClassName: class_name,
+                lpfnWndProc: Some(button_proc),
+                ..Default::default()
+            }) == 0
+            {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_CLASS_ALREADY_EXISTS) {
+                    return Err(error.into());
+                }
+            }
+            let _ = SNAP_BUTTON_CLASS.set(());
         }
         let child = CreateWindowExW(
             WS_EX_NOPARENTNOTIFY,

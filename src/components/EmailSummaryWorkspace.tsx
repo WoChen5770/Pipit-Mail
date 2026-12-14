@@ -1,6 +1,6 @@
 import { t, useI18n } from "../lib/i18n";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, ChevronRight, Clock, ListRestart, ListTodo, LoaderCircle, MailOpen, Newspaper, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
@@ -28,7 +28,7 @@ const overviewTitles = {
 const senderOf = (item: SummaryItem) => item.sender_name || item.sender_address || t("mail.unknownSender");
 const subjectOf = (item: SummaryItem) => item.subject || t("common.noSubject");
 
-export function EmailSummaryWorkspace({ visible, sourceOpen }: { visible: boolean; sourceOpen: boolean }) {
+export function EmailSummaryWorkspace({ visible, sourceOpen, onBusyChange }: { visible: boolean; sourceOpen: boolean; onBusyChange?: (busy: boolean) => void }) {
   const { t, language } = useI18n();
   const accounts = useAppStore((state) => state.accounts);
   const setError = useAppStore((state) => state.setError);
@@ -110,7 +110,7 @@ export function EmailSummaryWorkspace({ visible, sourceOpen }: { visible: boolea
       {rangeProblem && <p className="email-ai-notice" role="alert">{rangeProblem}</p>}
     </header>
     <div ref={scroller} className="ai-summary-scroll">
-      {!rangeProblem && <SummaryRange key={JSON.stringify(filter)} filter={filter} visible={visible} accounts={enabledAccounts}
+      {!rangeProblem && <SummaryRange key={JSON.stringify(filter)} filter={filter} visible={visible} onBusyChange={onBusyChange} accounts={enabledAccounts}
         overviewTitle={t(overviewTitles[windowId])}
         overviewActionHost={overviewActionHost} revealOverview={() => scroller.current?.scrollTo({ top: 0 })}
         collapsed={collapsed} toggleCategory={toggleCategory} openSource={openSource}
@@ -135,8 +135,13 @@ interface SummaryRangeProps {
   revealOverview: () => void;
 }
 
-function SummaryRange({ visible, ...props }: SummaryRangeProps & { visible: boolean }) {
+function SummaryRange({ visible, onBusyChange, ...props }: SummaryRangeProps & { visible: boolean; onBusyChange?: (busy: boolean) => void }) {
   const summary = useEmailSummary(props.filter, visible);
+  const busy = Boolean(summary.progress?.running || summary.overview.pending || summary.regenerating.size > 0);
+  useEffect(() => {
+    onBusyChange?.(busy);
+    return () => { onBusyChange?.(false); };
+  }, [busy, onBusyChange]);
   return visible && <SummaryRangeContent {...props} summary={summary} />;
 }
 

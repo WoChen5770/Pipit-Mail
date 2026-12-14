@@ -1,6 +1,6 @@
 use crate::{todo_commands::now, AppState};
 use pipit_core::{
-    events::{CoreEvent, EVENT_NAME},
+    events::CoreEvent,
     i18n,
     todos::{self, ClaimedReminder, DeliveryFailure, ReminderClaim},
 };
@@ -11,7 +11,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::Notify;
@@ -119,7 +119,7 @@ async fn dispatch_due(
             }
         }
         drop(submission);
-        let _ = app.emit(EVENT_NAME, CoreEvent::TodosChanged);
+        super::emit_core_event(app, CoreEvent::TodosChanged);
     }
 }
 

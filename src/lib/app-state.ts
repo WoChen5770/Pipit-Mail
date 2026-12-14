@@ -126,17 +126,22 @@ export function useAppLifecycle() {
     };
     const fail = (error: unknown) => { if (!disposed) useAppStore.getState().setError((error as Error).message); };
     const refreshAccounts = () => { void useAppStore.getState().refreshAccounts().catch(fail); };
-    if (native) void onCoreEvent((event) => {
-      if (event.type === "preferences_changed") void refresh();
-      if (event.type === "accounts_changed") refreshAccounts();
-      if (event.type === "email_ai_settings_changed") void useEmailAiStore.getState().refresh();
-    }).then((unlisten) => {
-      if (disposed) unlisten();
-      else { stop = unlisten; void refresh(); refreshAccounts(); void useEmailAiStore.getState().refresh(); }
-    }).catch(fail);
+    if (native) {
+      void refresh();
+      refreshAccounts();
+      void useEmailAiStore.getState().refresh();
+      void onCoreEvent((event) => {
+        if (event.type === "preferences_changed") void refresh();
+        if (event.type === "accounts_changed") refreshAccounts();
+        if (event.type === "email_ai_settings_changed") void useEmailAiStore.getState().refresh();
+      }).then((unlisten) => {
+        if (disposed) unlisten();
+        else stop = unlisten;
+      }).catch(fail);
+    }
     return () => { disposed = true; stop?.(); };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dark = uiStyle === "obsidian_precision";
     document.documentElement.dataset.uiStyle = uiStyle;
     document.documentElement.classList.toggle("dark", dark);

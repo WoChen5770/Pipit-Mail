@@ -14,7 +14,7 @@ mod windows_titlebar;
 use pipit_core::{
     accounts::Accounts,
     blobs::BlobStore,
-    config::{DataPaths, Preferences},
+    config::{DataPaths, Preferences, UiStyle},
     database::Database,
     email_ai::EmailAi,
     error::IpcError,
@@ -25,7 +25,10 @@ use pipit_core::{
     sync::MailSync,
 };
 use serde::Serialize;
-use tauri::{webview::NewWindowResponse, Emitter, Manager, State, WebviewWindowBuilder};
+use tauri::{
+    webview::NewWindowResponse, window::Color, AppHandle, Emitter, Manager, State, WebviewWindow,
+    WebviewWindowBuilder,
+};
 use tauri_plugin_opener::OpenerExt;
 
 struct AppState {
@@ -39,6 +42,8 @@ struct AppState {
     preferences: std::sync::Mutex<Preferences>,
     exit: std::sync::atomic::AtomicU8,
     quit_preparation: desktop::QuitPreparation,
+    tray_suspend: desktop::TraySuspendState,
+    pending_message_activation: std::sync::Mutex<Option<String>>,
     todos: todo_commands::TodoRuntime,
 }
 
@@ -82,8 +87,16 @@ struct Bootstrap {
     preferences: Preferences,
 }
 
-#[tauri::command]
-fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, IpcError> {
+fn theme_background_color(style: UiStyle) -> Color {
+    match style {
+        UiStyle::WarmEditorial => Color(244, 239, 231, 255),
+        UiStyle::QuietPaper => Color(243, 242, 237, 255),
+        UiStyle::FloatingIsland => Color(231, 238, 247, 255),
+        UiStyle::ObsidianPrecision => Color(15, 17, 23, 255),
+    }
+}
+
+fn build_bootstrap(state: &AppState) -> Result<Bootstrap, IpcError> {
     let preferences = state
         .preferences
         .lock()
@@ -98,6 +111,37 @@ fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, IpcError> {
         paths: state.paths.clone(),
         preferences,
     })
+}
+
+fn initial_bootstrap_script(bootstrap: &Bootstrap) -> Option<String> {
+    let serialized = serde_json::to_string(bootstrap).ok()?;
+    let escaped = serialized
+        .replace('<', r"\u003c")
+        .replace('\u{2028}', r"\u2028")
+        .replace('\u{2029}', r"\u2029");
+    Some(format!(
+        r#"(() => {{
+          if (window !== window.top || !['http://tauri.localhost', 'https://tauri.localhost',
+              'tauri://localhost', 'http://127.0.0.1:1420'].includes(location.origin)) return;
+          const bootstrap = {escaped};
+          window.__PIPIT_INITIAL_BOOTSTRAP__ = bootstrap;
+          const applyTheme = () => {{
+            const root = document.documentElement;
+            if (!root) return;
+            const style = bootstrap.preferences.ui_style || 'warm_editorial';
+            root.dataset.uiStyle = style;
+            root.classList.toggle('dark', style === 'obsidian_precision');
+            root.lang = bootstrap.preferences.ui_language === 'en' ? 'en' : 'zh-CN';
+          }};
+          if (document.documentElement) applyTheme();
+          else document.addEventListener('DOMContentLoaded', applyTheme, {{ once: true }});
+        }})();"#
+    ))
+}
+
+#[tauri::command]
+fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, IpcError> {
+    build_bootstrap(&state)
 }
 
 #[tauri::command]
@@ -116,14 +160,86 @@ fn save_preferences(
     state.paths.save_preferences(&preferences)?;
     state.mail.set_sync_intervals(&preferences);
     let language_changed = current.ui_language != preferences.ui_language;
+    let style_changed = current.ui_style != preferences.ui_style;
+    let next_style = preferences.ui_style;
     *current = preferences;
     i18n::set_language(current.ui_language);
     drop(current);
     if language_changed {
         desktop::refresh_tray_language(&app);
     }
+    if style_changed {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_background_color(Some(theme_background_color(next_style)));
+        }
+    }
     let _ = app.emit(EVENT_NAME, CoreEvent::PreferencesChanged);
     Ok(())
+}
+
+pub(crate) fn create_main_window(
+    app: &AppHandle,
+) -> Result<WebviewWindow, Box<dyn std::error::Error>> {
+    let main = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .ok_or("Missing main window configuration")?;
+    let state = app.state::<AppState>();
+    state.tray_suspend.reset_initial_reveal();
+    let bootstrap = build_bootstrap(&state).ok();
+    let background = theme_background_color(
+        bootstrap
+            .as_ref()
+            .map_or(UiStyle::WarmEditorial, |entry| entry.preferences.ui_style),
+    );
+    let opener_app = app.clone();
+    let mut main_window = WebviewWindowBuilder::from_config(app, main)?
+        .visible(false)
+        .background_color(background)
+        .initialization_script_for_all_frames(
+            "window.addEventListener('contextmenu', event => event.preventDefault(), true);",
+        );
+    if let Some(script) = bootstrap.as_ref().and_then(initial_bootstrap_script) {
+        main_window = main_window.initialization_script(script);
+    }
+    #[cfg(target_os = "windows")]
+    let main_window = main_window
+        .decorations(false)
+        .initialization_script("window.__PIPIT_WINDOWS_TITLE_BAR__ = true;");
+    let main_window = main_window
+        .on_new_window(move |url, _| {
+            if matches!(url.scheme(), "https" | "http" | "mailto")
+                && url.username().is_empty()
+                && url.password().is_none()
+            {
+                let _ = opener_app.opener().open_url(url.as_str(), None::<&str>);
+            }
+            NewWindowResponse::Deny
+        })
+        .build()?;
+    #[cfg(target_os = "windows")]
+    main_window.with_webview(|webview| {
+        // SAFETY: Tauri runs this callback on the UI thread that owns the controller.
+        let result = unsafe {
+            webview
+                .controller()
+                .CoreWebView2()
+                .and_then(|webview| webview.Settings())
+                .and_then(|settings| settings.SetAreDefaultContextMenusEnabled(false))
+        };
+        if let Err(error) = result {
+            eprintln!("Could not disable browser context menus: {error}");
+        }
+    })?;
+    #[cfg(target_os = "windows")]
+    if let Err(error) = windows_titlebar::attach(&main_window) {
+        eprintln!("Could not enable the Windows snap layout button: {error}");
+    }
+    desktop::schedule_initial_reveal_fallback(app);
+    Ok(main_window)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -167,10 +283,13 @@ pub fn run() {
                         }
                         CoreEvent::UnreadChanged { count } => {
                             desktop::update_tray(&event_app, count);
-                            let _ = event_app.emit(EVENT_NAME, CoreEvent::UnreadChanged { count });
+                            desktop::emit_core_event(
+                                &event_app,
+                                CoreEvent::UnreadChanged { count },
+                            );
                         }
                         event => {
-                            let _ = event_app.emit(EVENT_NAME, event);
+                            desktop::emit_core_event(&event_app, event);
                         }
                     },
                 );
@@ -188,58 +307,21 @@ pub fn run() {
                 preferences: std::sync::Mutex::new(preferences),
                 exit: desktop::exit_state(),
                 quit_preparation: desktop::QuitPreparation::default(),
+                tray_suspend: desktop::TraySuspendState::default(),
+                pending_message_activation: std::sync::Mutex::new(None),
                 todos: todo_commands::TodoRuntime::default(),
             });
-            attachment_commands::cleanup_opened(&app.state::<AppState>());
-            let main = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|window| window.label == "main")
-                .ok_or("Missing main window configuration")?;
-            let opener_app = app.handle().clone();
-            let main_window = WebviewWindowBuilder::from_config(app, main)?
-                .initialization_script_for_all_frames(
-                "window.addEventListener('contextmenu', event => event.preventDefault(), true);",
-            );
-            #[cfg(target_os = "windows")]
-            let main_window = main_window
-                .decorations(false)
-                .initialization_script("window.__PIPIT_WINDOWS_TITLE_BAR__ = true;");
-            let _main_window = main_window
-                .on_new_window(move |url, _| {
-                    if matches!(url.scheme(), "https" | "http" | "mailto")
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                    {
-                        let _ = opener_app.opener().open_url(url.as_str(), None::<&str>);
-                    }
-                    NewWindowResponse::Deny
-                })
-                .build()?;
-            #[cfg(target_os = "windows")]
-            _main_window.with_webview(|webview| {
-                // SAFETY: Tauri runs this callback on the UI thread that owns the controller.
-                let result = unsafe {
-                    webview
-                        .controller()
-                        .CoreWebView2()
-                        .and_then(|webview| webview.Settings())
-                        .and_then(|settings| settings.SetAreDefaultContextMenusEnabled(false))
-                };
-                if let Err(error) = result {
-                    eprintln!("Could not disable browser context menus: {error}");
-                }
-            })?;
-            #[cfg(target_os = "windows")]
-            if let Err(error) = windows_titlebar::attach(&_main_window) {
-                eprintln!("Could not enable the Windows snap layout button: {error}");
-            }
+            let _main_window = create_main_window(app.handle())?;
             desktop::setup(app.handle())?;
             desktop::start_todo_reminders(app.handle());
-            let _ = app.state::<AppState>().email_ai();
+            let startup_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                let background_app = startup_app.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    attachment_commands::cleanup_opened(&background_app.state::<AppState>());
+                    let _ = background_app.state::<AppState>().email_ai();
+                })
+                .await;
                 let _ = mail.start().await;
             });
             Ok(())
@@ -350,6 +432,9 @@ pub fn run() {
             compose_commands::edit_outbox,
             desktop::complete_quit_preparation,
             desktop::begin_quit_operation,
+            desktop::reveal_main_window,
+            desktop::set_tray_suspend_blocked,
+            desktop::take_message_activation,
             draft_commands::list_draft_items,
             draft_commands::open_draft_item,
             draft_commands::get_draft_preview,

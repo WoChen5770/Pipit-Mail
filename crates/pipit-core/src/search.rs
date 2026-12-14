@@ -13,14 +13,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant},
 };
 use tantivy::{
     collector::{Count, DocSetCollector, TopDocs},
-    directory::error::OpenReadError,
+    directory::{error::OpenReadError, Directory, DirectoryLock, Lock, MmapDirectory},
     query::{AllQuery, BooleanQuery, Occur, Query, QueryParser, TermQuery, TermSetQuery},
     schema::{
         Field, IndexRecordOption, Schema, TantivyDocument, TextFieldIndexing, TextOptions, Value,
@@ -32,9 +32,14 @@ use tantivy::{
 };
 use tokio::sync::oneshot;
 
+const WRITER_HEAP_BYTES: usize = 15_000_000;
+const WRITER_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+const IDLE_POLL_MIN: Duration = Duration::from_millis(250);
+const IDLE_POLL_MAX: Duration = Duration::from_secs(2);
+
 #[derive(Clone)]
 struct JiebaTokenizer {
-    jieba: Arc<Jieba>,
+    jieba: Arc<OnceLock<Jieba>>,
     query_only: bool,
 }
 struct Tokens {
@@ -68,7 +73,8 @@ impl Tokenizer for JiebaTokenizer {
             .chain(std::iter::once(text.len()))
             .collect();
         let mut tokens = Vec::new();
-        for word in self.jieba.tokenize(text, TokenizeMode::Search, true) {
+        let jieba = self.jieba.get_or_init(Jieba::new);
+        for word in jieba.tokenize(text, TokenizeMode::Search, true) {
             if !word.word.chars().any(char::is_alphanumeric)
                 || word.word.len() > 128
                 || (self.query_only
@@ -210,41 +216,56 @@ pub struct SearchHandle {
 
 impl SearchHandle {
     pub fn start(path: PathBuf, database: Arc<Database>, blobs: BlobStore) -> Result<Self> {
+        let process_lock = acquire_process_lock(&path)?;
         let (sender, receiver) = mpsc::channel();
-        let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("pipit-search".into())
             .spawn(move || {
+                let _process_lock = process_lock;
                 let mut engine = match SearchEngine::open(&path) {
-                    Ok(engine) => engine,
+                    Ok(engine) => {
+                        if engine.needs_rebuild {
+                            if let Err(error) = enqueue_all(&database) {
+                                run_failed_worker(receiver, error.to_string());
+                                return;
+                            }
+                        }
+                        engine
+                    }
                     Err(error) => {
-                        let _ = ready_sender.send(Err(error));
+                        run_failed_worker(receiver, error.to_string());
                         return;
                     }
                 };
-                if engine.needs_rebuild {
-                    if let Err(error) = enqueue_all(&database) {
-                        let _ = ready_sender.send(Err(error));
-                        return;
-                    }
-                }
-                let _ = ready_sender.send(Ok(()));
                 let mut waiters: Vec<Reply<()>> = Vec::new();
                 let mut indexing_error: Option<String> = None;
                 let mut next_index_retry = Instant::now();
                 let mut retry_backoff_secs: u64 = 1;
+                let mut idle_poll = IDLE_POLL_MIN;
                 loop {
                     let pending = has_jobs(&database).unwrap_or(true);
                     let incoming = if pending && indexing_error.is_none() {
+                        idle_poll = IDLE_POLL_MIN;
                         match receiver.try_recv() {
                             Ok(command) => Some(command),
                             Err(mpsc::TryRecvError::Empty) => None,
                             Err(mpsc::TryRecvError::Disconnected) => break,
                         }
                     } else {
-                        match receiver.recv_timeout(Duration::from_millis(250)) {
-                            Ok(command) => Some(command),
-                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        let wait = if engine.writer.is_some() {
+                            idle_poll.min(Duration::from_secs(1))
+                        } else {
+                            idle_poll
+                        };
+                        match receiver.recv_timeout(wait) {
+                            Ok(command) => {
+                                idle_poll = IDLE_POLL_MIN;
+                                Some(command)
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                idle_poll = (idle_poll * 2).min(IDLE_POLL_MAX);
+                                None
+                            }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
                     };
@@ -271,11 +292,9 @@ impl SearchHandle {
                             Command::Rebuild(reply) => {
                                 retry_backoff_secs = 1;
                                 next_index_retry = Instant::now();
+                                idle_poll = IDLE_POLL_MIN;
                                 let result = engine
-                                    .writer
-                                    .delete_all_documents()
-                                    .map_err(search_error)
-                                    .and_then(|_| engine.flush())
+                                    .delete_all_and_flush()
                                     .and_then(|_| enqueue_all(&database));
                                 match result {
                                     Ok(()) => {
@@ -292,7 +311,9 @@ impl SearchHandle {
                                 let _ = reply.send(engine.flush());
                             }
                             Command::Shutdown(reply) => {
-                                let _ = reply.send(engine.flush());
+                                let result = engine.flush();
+                                engine.release_writer();
+                                let _ = reply.send(result);
                                 break;
                             }
                         }
@@ -309,6 +330,7 @@ impl SearchHandle {
                                     if let Some(quarantine) = engine.quarantine.take() {
                                         let _ = fs::remove_dir_all(quarantine);
                                     }
+                                    engine.release_idle_writer(WRITER_IDLE_TIMEOUT);
                                 }
                             }
                             Err(error) => {
@@ -317,27 +339,22 @@ impl SearchHandle {
                                 next_index_retry =
                                     Instant::now() + Duration::from_secs(retry_backoff_secs);
                                 retry_backoff_secs = (retry_backoff_secs * 2).min(60);
-                                let _ = engine.writer.rollback();
+                                if let Some(writer) = engine.writer.as_mut() {
+                                    let _ = writer.rollback();
+                                }
+                                engine.release_writer();
                                 for reply in waiters.drain(..) {
                                     let _ = reply.send(Err(CoreError::Storage(message.clone())));
                                 }
                             }
                         }
+                    } else {
+                        engine.release_idle_writer(WRITER_IDLE_TIMEOUT);
                     }
                 }
                 let _ = engine.flush();
+                engine.release_writer();
             })?;
-        ready_receiver
-            .recv_timeout(Duration::from_secs(30))
-            .map_err(|_| {
-                CoreError::Internal(
-                    i18n::pick(
-                        "搜索引擎启动超时",
-                        "The search engine took too long to start",
-                    )
-                    .into(),
-                )
-            })??;
         Ok(Self {
             inner: Arc::new(Inner {
                 sender,
@@ -450,7 +467,10 @@ struct Fields {
 struct SearchEngine {
     index: Index,
     reader: IndexReader,
-    writer: IndexWriter,
+    writer: Option<IndexWriter>,
+    writer_idle_since: Option<Instant>,
+    #[cfg(test)]
+    jieba: Arc<OnceLock<Jieba>>,
     fields: Fields,
     query_tokenizers: TokenizerManager,
     needs_rebuild: bool,
@@ -521,7 +541,7 @@ impl SearchEngine {
             }
             Err(error) => return Err(search_error(error)),
         };
-        let jieba = Arc::new(Jieba::new());
+        let jieba = Arc::new(OnceLock::new());
         index.tokenizers().register(
             "jieba",
             JiebaTokenizer {
@@ -533,15 +553,13 @@ impl SearchEngine {
         query_tokenizers.register(
             "jieba",
             JiebaTokenizer {
-                jieba,
+                jieba: jieba.clone(),
                 query_only: true,
             },
         );
-        let writer = index.writer(32_000_000).map_err(search_error)?;
         let reader = match index.reader() {
             Ok(reader) => reader,
             Err(error) if allow_recover && recoverable(&error) => {
-                drop(writer);
                 drop(index);
                 let backup = path.with_extension(format!("corrupt-{}", uuid::Uuid::new_v4()));
                 fs::rename(path, &backup)?;
@@ -555,7 +573,10 @@ impl SearchEngine {
         Ok(Self {
             index,
             reader,
-            writer,
+            writer: None,
+            writer_idle_since: None,
+            #[cfg(test)]
+            jieba,
             fields,
             query_tokenizers,
             needs_rebuild,
@@ -563,9 +584,46 @@ impl SearchEngine {
         })
     }
 
+    fn ensure_writer(&mut self) -> Result<&mut IndexWriter> {
+        self.writer_idle_since = None;
+        if self.writer.is_none() {
+            let writer = self
+                .index
+                .writer_with_num_threads(1, WRITER_HEAP_BYTES)
+                .map_err(search_error)?;
+            self.writer = Some(writer);
+        }
+        Ok(self.writer.as_mut().expect("search writer initialized"))
+    }
+
+    fn release_writer(&mut self) {
+        self.writer = None;
+        self.writer_idle_since = None;
+    }
+
+    fn release_idle_writer(&mut self, idle_after: Duration) {
+        if self.writer.is_some()
+            && self
+                .writer_idle_since
+                .is_some_and(|since| since.elapsed() >= idle_after)
+        {
+            self.release_writer();
+        }
+    }
+
+    fn delete_all_and_flush(&mut self) -> Result<()> {
+        self.ensure_writer()?
+            .delete_all_documents()
+            .map_err(search_error)?;
+        self.flush()
+    }
+
     fn flush(&mut self) -> Result<()> {
-        self.writer.commit().map_err(search_error)?;
-        self.reader.reload().map_err(search_error)?;
+        if let Some(writer) = self.writer.as_mut() {
+            writer.commit().map_err(search_error)?;
+            self.reader.reload().map_err(search_error)?;
+            self.writer_idle_since = Some(Instant::now());
+        }
         Ok(())
     }
 
@@ -584,9 +642,11 @@ impl SearchEngine {
         if snapshots.is_empty() {
             return Ok(());
         }
+        let fields = self.fields;
+        self.ensure_writer()?;
         for (id, _, snapshot) in &snapshots {
-            self.writer
-                .delete_term(Term::from_field_text(self.fields.id, id));
+            let writer = self.writer.as_mut().expect("search writer initialized");
+            writer.delete_term(Term::from_field_text(fields.id, id));
             if let Some((source, eml_path)) = snapshot {
                 let mut source = source.clone();
                 if source.body.is_empty() {
@@ -603,7 +663,6 @@ impl SearchEngine {
                     }
                 }
                 let mut document = TantivyDocument::new();
-                let fields = self.fields;
                 for (field, text) in [
                     (fields.id, &source.id),
                     (fields.account, &source.account_id),
@@ -622,7 +681,7 @@ impl SearchEngine {
                 document.add_bool(fields.read, source.is_read);
                 document.add_bool(fields.starred, source.is_starred);
                 document.add_bool(fields.has_attachment, source.has_attachment);
-                self.writer.add_document(document).map_err(search_error)?;
+                writer.add_document(document).map_err(search_error)?;
             }
         }
         self.flush()?;
@@ -823,6 +882,60 @@ impl SearchEngine {
             rebuilding: false,
             indexing_error: None,
         })
+    }
+}
+
+fn acquire_process_lock(path: &Path) -> Result<DirectoryLock> {
+    fs::create_dir_all(path)?;
+    let lock_dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(lock_dir)?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("search");
+    let lock = Lock {
+        filepath: PathBuf::from(format!(".{file_name}.lock")),
+        is_blocking: false,
+    };
+    let directory = MmapDirectory::open(lock_dir).map_err(|error| {
+        CoreError::Storage(i18n::format!(
+            "搜索索引操作失败：{error}",
+            "Search index operation failed: {error}"
+        ))
+    })?;
+    directory.acquire_lock(&lock).map_err(|_| {
+        CoreError::Storage(
+            i18n::pick(
+                "搜索索引正在由另一个 Pipit Mail 进程使用",
+                "The search index is in use by another Pipit Mail process",
+            )
+            .into(),
+        )
+    })
+}
+
+fn run_failed_worker(receiver: mpsc::Receiver<Command>, message: String) {
+    while let Ok(command) = receiver.recv() {
+        let error = || CoreError::Storage(message.clone());
+        match command {
+            Command::Query(_, reply) => {
+                let _ = reply.send(Err(error()));
+            }
+            Command::MatchingIds(_, reply) => {
+                let _ = reply.send(Err(error()));
+            }
+            Command::Ready(reply) | Command::Rebuild(reply) | Command::Flush(reply) => {
+                let _ = reply.send(Err(error()));
+            }
+            Command::Shutdown(reply) => {
+                let _ = reply.send(Ok(()));
+                break;
+            }
+        }
     }
 }
 
@@ -1158,5 +1271,31 @@ mod tests {
             1
         );
         restored.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn lazy_jieba_and_idle_writer_release() {
+        let (_directory, paths, database, blobs, _, _) = fixture();
+        let mut engine = SearchEngine::open(&paths.search_index).unwrap();
+        assert!(engine.writer.is_none());
+        assert!(engine.jieba.get().is_none());
+
+        database
+            .with_connection(|connection| {
+                connection.execute("DELETE FROM search_jobs", [])?;
+                Ok(())
+            })
+            .unwrap();
+        engine.index_pending(&database, &blobs).unwrap();
+        assert!(engine.writer.is_none());
+        assert!(engine.jieba.get().is_none());
+
+        enqueue_all(&database).unwrap();
+        engine.index_pending(&database, &blobs).unwrap();
+        assert!(engine.writer.is_some());
+        assert!(engine.jieba.get().is_some());
+
+        engine.release_idle_writer(Duration::ZERO);
+        assert!(engine.writer.is_none());
     }
 }

@@ -122,6 +122,9 @@ interface Commands {
   queue_send: { args: { draft: Draft; sessionId: string }; result: void };
   begin_quit_operation: { args: { requestId: number }; result: void };
   complete_quit_preparation: { args: { requestId: number; error?: string; cancelled?: boolean }; result: void };
+  reveal_main_window: { args: undefined; result: void };
+  set_tray_suspend_blocked: { args: { blocked: boolean }; result: void };
+  take_message_activation: { args: undefined; result: string | null };
   list_outbox: { args: undefined; result: Outgoing[] };
   retry_outbox: { args: { id: string }; result: void };
   edit_outbox: { args: { id: string }; result: DraftEditor };

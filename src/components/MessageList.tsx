@@ -1,14 +1,14 @@
 import type { MessageKey } from "../lib/i18n/types";
 import { useI18n } from "../lib/i18n";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Archive, ArrowLeft, Inbox, Layers2, LoaderCircle, Paperclip, Search, Star, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
 import { cancelPendingCrossfade, crossfadeSurface } from "../lib/surface-motion";
-import type { ContactHistory, CorrespondenceScope, GroupedMessage, InboxCounts, MailFilter, MailListScope, MailView, MessageGroup, MessageSummary, ReadingMessage, SearchRequest, SelectionScope, SenderSubject } from "../lib/types";
+import type { Account, ContactHistory, CorrespondenceScope, Folder, GroupedMessage, InboxCounts, MailFilter, MailListScope, MailView, MessageGroup, MessageSummary, ReadingMessage, SearchRequest, SelectionScope, SenderSubject, UiStyle } from "../lib/types";
 import { folderLabel, viewLabel, useWorkspace } from "../store";
-import { changeMail, MailActions, MailRowContext } from "./MailActions";
+import { changeMail, MailActions } from "./MailActions";
 import { MessageAttachments } from "./Attachments";
 import { Reader, type ReplyMode } from "./Reader";
 import { ReaderGroup } from "./ReaderGroup";
@@ -17,10 +17,14 @@ import { senderAvatar } from "../lib/avatar";
 
 const PAGE_SIZE = 100;
 const ROW_HEIGHT = 88;
+const PREFETCH_MARGIN = 25;
+const SCROLL_IDLE_MS = 180;
 const filters: { id: MailFilter; label: MessageKey }[] = [
   { id: "all", label: "mail.all" }, { id: "unread", label: "mail.unread" }, { id: "starred", label: "mail.starred" },
 ];
 const directionLabels = { received: "mail.received", sent: "mail.sent" } as const;
+
+const renderMessageAttachments = (id: string) => <MessageAttachments key={id} messageId={id} />;
 
 function useContactHistory(contactId: string | undefined, revision: number, contactRevision: number) {
   const [retry, setRetry] = useState(0);
@@ -92,7 +96,12 @@ function useMessages(
   revision: number | string,
   openedUnreadIds: Set<string>,
   beforeRefresh?: (rows: GroupedMessage[]) => void,
-  { grouped = false, group, enabled = true }: { grouped?: boolean; group?: SenderSubject; enabled?: boolean } = {},
+  { grouped = false, group, enabled = true, isScrollingRef }: {
+    grouped?: boolean;
+    group?: SenderSubject;
+    enabled?: boolean;
+    isScrollingRef?: RefObject<boolean>;
+  } = {},
 ) {
   const key = JSON.stringify([view, folderId, filter, query, correspondence, grouped, group]);
   const [result, setResult] = useState({ key, page: emptyPage });
@@ -100,6 +109,7 @@ function useMessages(
   const [error, setError] = useState<string | null>(null);
   const refresh = useRef<() => void>(null);
   const more = useRef<() => void>(null);
+  const deferredRefresh = useRef(false);
   const page = enabled && result.key === key ? result.page : emptyPage;
 
   useEffect(() => {
@@ -110,6 +120,7 @@ function useMessages(
     let refreshQueued = false;
     let current = emptyPage;
     let loadedThrough = PAGE_SIZE;
+    deferredRefresh.current = false;
     const scope = { view, folderId, filter, query, correspondence };
 
     async function readPage(offset: number, limit: number, retainedReadIds: string[]): Promise<Page> {
@@ -196,21 +207,46 @@ function useMessages(
     }, query ? 200 : 0);
     return () => {
       disposed = true;
+      deferredRefresh.current = false;
       window.clearTimeout(timer);
       refresh.current = null;
       more.current = null;
     };
   }, [beforeRefresh, correspondence, enabled, filter, folderId, group, grouped, key, openedUnreadIds, query, view]);
 
-  useEffect(() => { refresh.current?.(); }, [revision]);
+  useEffect(() => {
+    if (isScrollingRef?.current) {
+      deferredRefresh.current = true;
+      return;
+    }
+    deferredRefresh.current = false;
+    refresh.current?.();
+  }, [revision, isScrollingRef]);
 
   useEffect(() => {
     if (!page.indexing || loading || error) return;
-    const timer = window.setTimeout(() => refresh.current?.(), 700);
+    const timer = window.setTimeout(() => {
+      if (isScrollingRef?.current) deferredRefresh.current = true;
+      else refresh.current?.();
+    }, 700);
     return () => window.clearTimeout(timer);
-  }, [page, loading, error]);
+  }, [page, loading, error, isScrollingRef]);
 
-  return { page, loading: native && enabled && (loading || result.key !== key), error: enabled && result.key === key ? error : null, key, more, refresh };
+  const flushDeferredRefresh = useCallback(() => {
+    if (!deferredRefresh.current) return;
+    deferredRefresh.current = false;
+    refresh.current?.();
+  }, []);
+
+  return {
+    page,
+    loading: native && enabled && (loading || result.key !== key),
+    error: enabled && result.key === key ? error : null,
+    key,
+    more,
+    refresh,
+    flushDeferredRefresh,
+  };
 }
 
 function messageGroupId({ sender_address, subject }: SenderSubject) {
@@ -221,22 +257,345 @@ function listRowId(row: GroupedMessage) {
   return row.group ? messageGroupId(row.group) : row.id;
 }
 
-function dateLabel(seconds: number, { formatRelativeDate, formatTime }: ReturnType<typeof useI18n>) {
-  const date = new Date(seconds * 1000);
-  const today = new Date();
+function dateLabel(date: Date, today: Date, { formatRelativeDate, formatTime }: ReturnType<typeof useI18n>) {
   return date.toDateString() === today.toDateString()
     ? formatTime(date)
     : formatRelativeDate(date, today, { month: "numeric", day: "numeric", year: date.getFullYear() !== today.getFullYear() ? "numeric" : undefined });
 }
 
-function Snippet({ html }: { html: string }) {
-  const textarea = document.createElement("textarea");
-  return html.split(/(<b>.*?<\/b>)/g).map((part, index) => {
-    const mark = part.startsWith("<b>");
-    textarea.innerHTML = mark ? part.slice(3, -4) : part;
-    return mark ? <mark key={index}>{textarea.value}</mark> : textarea.value;
+const HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+};
+
+function decodeHtmlEntities(text: string): string {
+  if (!text.includes("&")) return text;
+  return text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (match, entity: string) => {
+    if (entity[0] === "#") {
+      const code = entity[1] === "x" || entity[1] === "X"
+        ? Number.parseInt(entity.slice(2), 16)
+        : Number.parseInt(entity.slice(1), 10);
+      if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
+        try { return String.fromCodePoint(code); } catch { return match; }
+      }
+      return match;
+    }
+    return HTML_ENTITIES[entity.toLowerCase()] ?? match;
   });
 }
+
+const Snippet = memo(function Snippet({ html }: { html: string }) {
+  return html.split(/(<b>.*?<\/b>)/g).map((part, index) => {
+    const mark = part.startsWith("<b>");
+    const text = decodeHtmlEntities(mark ? part.slice(3, -4) : part);
+    return mark ? <mark key={index}>{text}</mark> : text;
+  });
+});
+
+interface MessageGroupRowItemProps {
+  row: GroupedMessage;
+  group: MessageGroup;
+  rowId: string;
+  start: number;
+  size: number;
+  active: boolean;
+  checked: boolean;
+  partial: boolean;
+  selectionBusy: boolean;
+  showAvatars: boolean;
+  uiStyle: UiStyle;
+  account: Account | undefined;
+  today: Date;
+  i18n: ReturnType<typeof useI18n>;
+  onOpen: (row: GroupedMessage) => void;
+  onToggleGroup: (rowId: string, group: MessageGroup, checked: boolean) => void;
+}
+
+const MessageGroupRowItem = memo(function MessageGroupRowItem({
+  row, group, rowId, start, size, active, checked, partial, selectionBusy, showAvatars, uiStyle, account, today, i18n, onOpen, onToggleGroup,
+}: MessageGroupRowItemProps) {
+  const { t, plural, formatNumber: formatCount } = i18n;
+  const countLabel = formatCount(group.count);
+  const countDescription = plural(group.count, "mail.messageCountOne", "mail.messageCount", { count: countLabel });
+  const countId = "message-group-count-" + row.id;
+  const date = new Date(row.date * 1000);
+  const avatar = showAvatars ? senderAvatar(row.sender_address, row.sender_name, uiStyle) : null;
+  return <div className="virtual-row" style={{ height: size, transform: "translateY(" + start + "px)" }}>
+    <article className={"message-row message-group" + (group.unread ? " unread" : "") + (active ? " active" : "") + (checked || partial ? " checked" : "")}>
+      <div className="message-select">
+        {group.unread > 0 && <span className="unread-dot" role="img" aria-label={t("mail.groupUnread", { count: formatCount(group.unread) })} />}
+        <input type="checkbox" aria-label={t("mail.selectGroup", { subject: row.subject || t("common.noSubject"), countDescription })}
+          checked={checked} disabled={selectionBusy} ref={(input) => { if (input) input.indeterminate = partial; }}
+          onChange={() => onToggleGroup(rowId, group, checked)} />
+      </div>
+      <button type="button" className="message-open" aria-current={active ? "true" : undefined} aria-describedby={countId} onClick={() => onOpen(row)}>
+        {avatar && <span className="sender-avatar message-avatar" aria-hidden="true" style={{ background: avatar.background, color: avatar.color }}>{avatar.initial}</span>}
+        <span className="message-row-content">
+          <span className="message-row-top">
+            <span className="message-sender-group">
+              <span className="message-sender truncate" title={row.sender_address}>{row.sender_name || row.sender_address || t("mail.unknownSender")}</span>
+              <span className="message-group-count" aria-hidden="true">{countLabel}</span>
+            </span>
+            <span id={countId} hidden>{countDescription}</span>
+            {row.has_attachments && <Paperclip size={13} role="img" aria-label={t("mail.hasAttachments")} />}
+            <time dateTime={date.toISOString()}>{dateLabel(date, today, i18n)}</time>
+          </span>
+          <span className="message-subject truncate">{row.subject || t("common.noSubject")}</span>
+          <span className="message-preview">
+            <span className="message-preview-text truncate">{row.preview}</span>
+            {account && <span className="account-badge" title={account.email}><span className="account-dot" style={{ background: account.color }} /><span className="truncate">{account.display_name}</span></span>}
+          </span>
+        </span>
+      </button>
+      <span className="group-row-icon" aria-hidden="true" title={countDescription}><Layers2 size={14} /></span>
+    </article>
+  </div>;
+});
+
+interface MessageRowItemProps {
+  row: GroupedMessage;
+  start: number;
+  size: number;
+  active: boolean;
+  checked: boolean;
+  selectionBusy: boolean;
+  showAvatars: boolean;
+  uiStyle: UiStyle;
+  account: Account | undefined;
+  snippet: string | undefined;
+  correspondence: boolean;
+  locationLabel: string | null;
+  today: Date;
+  i18n: ReturnType<typeof useI18n>;
+  onOpen: (row: GroupedMessage) => void;
+  onToggleSelection: (row: MessageSummary) => void;
+  onContextMenu: (row: MessageSummary, start: number) => void;
+}
+
+const MessageRowItem = memo(function MessageRowItem({
+  row, start, size, active, checked, selectionBusy, showAvatars, uiStyle, account, snippet, correspondence, locationLabel, today, i18n, onOpen, onToggleSelection, onContextMenu,
+}: MessageRowItemProps) {
+  const { t } = i18n;
+  const date = new Date(row.date * 1000);
+  const avatar = showAvatars ? senderAvatar(row.sender_address, row.sender_name, uiStyle) : null;
+  return <div className="virtual-row" style={{ height: size, transform: "translateY(" + start + "px)" }}>
+    <article
+      className={"message-row" + (active ? " active" : "") + (checked ? " checked" : "") + (row.is_read ? "" : " unread")}
+      onContextMenu={(event) => { event.preventDefault(); onContextMenu(row, start); }}
+    >
+      <div className="message-select">
+        {!row.is_read && <span className="unread-dot" role="img" aria-label={t("mail.unread")} />}
+        <input type="checkbox" aria-label={t("mail.selectMessage", { subject: row.subject || t("common.noSubject") })} checked={checked} disabled={selectionBusy} onChange={() => onToggleSelection(row)} />
+      </div>
+      <button type="button" className="message-open" aria-current={active ? "true" : undefined} onClick={() => onOpen(row)}>
+        {avatar && <span className="sender-avatar message-avatar" aria-hidden="true" style={{ background: avatar.background, color: avatar.color }}>{avatar.initial}</span>}
+        <span className="message-row-content"><span className="message-row-top">
+          <span className="message-sender truncate">{row.sender_name || row.sender_address || t("mail.unknownSender")}</span>
+          {row.has_attachments && <Paperclip size={13} role="img" aria-label={t("mail.hasAttachments")} />}
+          <time dateTime={date.toISOString()}>{dateLabel(date, today, i18n)}</time>
+        </span>
+        <span className="message-subject truncate">{row.subject || t("common.noSubject")}</span>
+        <span className="message-preview">
+          {correspondence && <span className="correspondence-location truncate" title={[account?.email, locationLabel].filter(Boolean).join(" · ")}>
+            {account && <span className="account-dot" style={{ background: account.color }} aria-hidden="true" />}
+            {[account?.display_name || account?.email, locationLabel].filter(Boolean).join(" · ")}
+          </span>}
+          <span className="message-preview-text truncate">{snippet ? <Snippet html={snippet} /> : row.preview}</span>
+          {!correspondence && account && <span className="account-badge" title={account.email}><span className="account-dot" style={{ background: account.color }} /><span className="truncate">{account.display_name}</span></span>}
+        </span></span>
+      </button>
+      <button type="button" className={"star-button" + (row.is_starred ? " starred" : "")} aria-label={row.is_starred ? t("mail.unstar") : t("mail.star")} aria-pressed={row.is_starred} onClick={() => void changeMail([row.id], { type: "star", value: !row.is_starred })}><Star size={14} fill={row.is_starred ? "currentColor" : "none"} /></button>
+    </article>
+  </div>;
+});
+
+interface MessageListScrollerProps {
+  listKey: string;
+  rows: GroupedMessage[];
+  snippets: Record<string, string>;
+  hasMore: boolean;
+  loading: boolean;
+  error: string | null;
+  activeGroupId: string | null;
+  selectedMessageId: string | null;
+  selectedIds: ReadonlySet<string>;
+  selectedGroupSizes: ReadonlyMap<string, number>;
+  selectionBusy: boolean;
+  showAvatars: boolean;
+  uiStyle: UiStyle;
+  correspondence: boolean;
+  accountById: ReadonlyMap<string, Account>;
+  folderById: ReadonlyMap<string, Folder>;
+  scrollerRef: RefObject<HTMLDivElement | null>;
+  scrollingRef: MutableRefObject<boolean>;
+  scrollAnchorRef: MutableRefObject<{ ids: string[]; offset: number } | null>;
+  onOpenRow: (row: GroupedMessage) => void;
+  onToggleSelection: (row: MessageSummary) => void;
+  onToggleGroup: (rowId: string, group: MessageGroup, checked: boolean) => void;
+  onLoadMore: () => void;
+  onScrollIdle: () => void;
+}
+
+const MessageListScroller = memo(function MessageListScroller({
+  listKey, rows, snippets, hasMore, loading, error, activeGroupId, selectedMessageId, selectedIds, selectedGroupSizes,
+  selectionBusy, showAvatars, uiStyle, correspondence, accountById, folderById,
+  scrollerRef, scrollingRef, scrollAnchorRef, onOpenRow, onToggleSelection, onToggleGroup, onLoadMore, onScrollIdle,
+}: MessageListScrollerProps) {
+  const i18n = useI18n();
+  const { t, language } = i18n;
+  const [contextMenu, setContextMenu] = useState<{ row: MessageSummary; start: number } | null>(null);
+  const scrollIdleTimer = useRef<number | undefined>(undefined);
+  const itemKey = useCallback((index: number) => listRowId(rows[index]), [rows]);
+  const virtual = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollerRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 8,
+    getItemKey: itemKey,
+  });
+  const items = virtual.getVirtualItems();
+  const atEnd = (items.at(-1)?.index ?? -1) >= rows.length - PREFETCH_MARGIN && rows.length > 0;
+
+  const now = new Date();
+  const todayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const today = useMemo(() => new Date(todayStartMs), [todayStartMs]);
+
+  const handleContextMenu = useCallback((row: MessageSummary, start: number) => {
+    setContextMenu({ row, start });
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    scrollingRef.current = true;
+    window.clearTimeout(scrollIdleTimer.current);
+    scrollIdleTimer.current = window.setTimeout(() => {
+      scrollingRef.current = false;
+      onScrollIdle();
+    }, SCROLL_IDLE_MS);
+  }, [scrollingRef, onScrollIdle]);
+
+  useEffect(() => () => {
+    window.clearTimeout(scrollIdleTimer.current);
+    scrollingRef.current = false;
+  }, [scrollingRef]);
+
+  useLayoutEffect(() => {
+    scrollAnchorRef.current = null;
+    window.clearTimeout(scrollIdleTimer.current);
+    scrollingRef.current = false;
+    setContextMenu(null);
+    if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
+  }, [listKey, scrollAnchorRef, scrollerRef, scrollingRef]);
+
+  useLayoutEffect(() => {
+    const anchor = scrollAnchorRef.current;
+    scrollAnchorRef.current = null;
+    if (!anchor || !scrollerRef.current) return;
+    for (const id of anchor.ids) {
+      const index = rows.findIndex((row) => listRowId(row) === id);
+      if (index === -1) continue;
+      scrollerRef.current.scrollTop = index * ROW_HEIGHT + anchor.offset;
+      break;
+    }
+  }, [rows, scrollAnchorRef, scrollerRef]);
+
+  useEffect(() => {
+    if (atEnd && hasMore && !loading && !error) onLoadMore();
+  }, [atEnd, hasMore, loading, error, onLoadMore]);
+
+  useEffect(() => {
+    const handle = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[role="dialog"]') ||
+          (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, button:not(.message-open), [contenteditable]"))) return;
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      if (!rows.length) return;
+      const current = rows.findIndex((row) => activeGroupId ? listRowId(row) === activeGroupId : row.id === selectedMessageId);
+      const next = Math.max(0, Math.min(rows.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
+      event.preventDefault();
+      onOpenRow(rows[next]);
+      scrollerRef.current?.focus({ preventScroll: true });
+      virtual.scrollToIndex(next, { align: "auto" });
+    };
+    window.addEventListener("keydown", handle);
+    return () => window.removeEventListener("keydown", handle);
+  }, [activeGroupId, onOpenRow, rows, scrollerRef, selectedMessageId, virtual]);
+
+  const contextMenuRow = contextMenu
+    ? (rows.find((entry) => !entry.group && entry.id === contextMenu.row.id) ?? contextMenu.row)
+    : null;
+
+  return <div ref={scrollerRef} className="message-scroll" hidden={rows.length === 0} tabIndex={0} aria-label={t("mail.list")} onScroll={handleScroll}>
+    <div className="relative w-full" style={{ height: virtual.getTotalSize() }}>
+      {items.map((item) => {
+        const row = rows[item.index];
+        if (row.group) {
+          const id = listRowId(row);
+          const group = row.group;
+          const active = id === activeGroupId || selectedMessageId === row.id;
+          const selectedCount = selectedGroupSizes.get(id) ?? 0;
+          const checked = selectedCount >= group.count;
+          const partial = selectedCount > 0 && !checked;
+          return <MessageGroupRowItem
+            key={id}
+            row={row}
+            group={group}
+            rowId={id}
+            start={item.start}
+            size={item.size}
+            active={active}
+            checked={checked}
+            partial={partial}
+            selectionBusy={selectionBusy}
+            showAvatars={showAvatars}
+            uiStyle={uiStyle}
+            account={accountById.get(row.account_id)}
+            today={today}
+            i18n={i18n}
+            onOpen={onOpenRow}
+            onToggleGroup={onToggleGroup}
+          />;
+        }
+        const location = correspondence && row.folder_id ? folderById.get(row.folder_id) : undefined;
+        const locationLabel = location ? folderLabel(location, language) : null;
+        return <MessageRowItem
+          key={row.id}
+          row={row}
+          start={item.start}
+          size={item.size}
+          active={selectedMessageId === row.id}
+          checked={selectedIds.has(row.id)}
+          selectionBusy={selectionBusy}
+          showAvatars={showAvatars}
+          uiStyle={uiStyle}
+          account={accountById.get(row.account_id)}
+          snippet={snippets[row.id]}
+          correspondence={correspondence}
+          locationLabel={locationLabel}
+          today={today}
+          i18n={i18n}
+          onOpen={onOpenRow}
+          onToggleSelection={onToggleSelection}
+          onContextMenu={handleContextMenu}
+        />;
+      })}
+      {contextMenu && contextMenuRow && <div className="absolute right-1 z-10" style={{ top: contextMenu.start + 4 }}>
+        <MailActions
+          ids={[contextMenuRow.id]}
+          isRead={contextMenuRow.is_read}
+          isStarred={contextMenuRow.is_starred}
+          accountId={contextMenuRow.account_id}
+          effectiveFolderId={contextMenuRow.folder_id}
+          open
+          onOpenChange={(open) => { if (!open) setContextMenu(null); }}
+        />
+      </div>}
+    </div>
+    {loading && rows.length > 0 && <p className="p-3 text-center text-xs text-muted-foreground">{t("common.loading")}</p>}
+  </div>;
+});
 
 export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle, onReply }: {
   view: MailScope["view"];
@@ -244,7 +603,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
   searchInput: RefObject<HTMLInputElement | null>;
   extra?: React.ReactNode;
   divider: React.ReactNode;
-  uiStyle: import("../lib/types").UiStyle;
+  uiStyle: UiStyle;
   onReply: (mode: ReplyMode, message: ReadingMessage) => void;
 }) {
   const i18n = useI18n();
@@ -255,7 +614,9 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
   const query = search.trim();
   const correspondence = view === "correspondence" ? contactScope ?? undefined : undefined;
   const grouped = useAppStore((state) => state.preferences.group_matching_messages) && !query && view !== "correspondence";
-  const folder = folders.folders.find((item) => item.id === folderId);
+  const accountById = useMemo(() => new Map(accounts.map((entry) => [entry.id, entry])), [accounts]);
+  const folderById = useMemo(() => new Map(folders.folders.map((entry) => [entry.id, entry])), [folders.folders]);
+  const folder = folderId ? folderById.get(folderId) : undefined;
   const isInbox = view === "inbox" || (view === "folder" && folder?.role === "inbox");
   const scope = { view, folderId, filter, query, correspondence };
   const scopeKey = JSON.stringify([view, folderId, filter, query, correspondence]);
@@ -271,7 +632,8 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
   const inboxCounts = useInboxCounts(isInbox, view === "folder" ? folderId : null, revision);
   const counts = query ? null : inboxCounts;
   const scroller = useRef<HTMLDivElement>(null);
-  const scrollAnchor = useRef<{ ids: string[]; offset: number }>(null);
+  const scrolling = useRef(false);
+  const scrollAnchor = useRef<{ ids: string[]; offset: number } | null>(null);
   const captureScroll = useCallback((rows: GroupedMessage[]) => {
     const top = scroller.current?.scrollTop ?? 0;
     const index = Math.floor(top / ROW_HEIGHT);
@@ -279,7 +641,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
       ? { ids: rows.slice(index, index + 10).map(listRowId), offset: top % ROW_HEIGHT }
       : null;
   }, []);
-  const { page, loading, error, key, more, refresh } = useMessages(scope, messageRevision, openedUnreadIds, captureScroll, { grouped });
+  const { page, loading, error, key, more, refresh, flushDeferredRefresh } = useMessages(scope, messageRevision, openedUnreadIds, captureScroll, { grouped, isScrollingRef: scrolling });
   const activeGroup = readerGroup?.listKey === key && readerGroup.message.id === selectedMessageId ? readerGroup : null;
   const group = activeGroup?.group;
   const activeGroupId = group ? messageGroupId(group) : null;
@@ -308,56 +670,17 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
     }
     openRow(row, row.group ? { listKey: key, group: row.group, message: row } : null);
   }, [activeGroupId, key, openRow]);
-  const openMember = (row: MessageSummary) => {
+  const openMember = useCallback((row: MessageSummary) => {
     if (!activeGroup) return;
     openRow(row, { ...activeGroup, message: row });
-  };
-  const itemKey = useCallback((index: number) => listRowId(page.rows[index]), [page.rows]);
-  const virtual = useVirtualizer({
-    count: page.rows.length, getScrollElement: () => scroller.current,
-    estimateSize: () => ROW_HEIGHT, overscan: 8, getItemKey: itemKey,
-  });
-  const items = virtual.getVirtualItems();
-  const atEnd = (items.at(-1)?.index ?? -1) >= page.rows.length - 10 && page.rows.length > 0;
+  }, [activeGroup, openRow]);
 
   useLayoutEffect(() => {
-    scrollAnchor.current = null;
-    if (scroller.current) scroller.current.scrollTop = 0;
     setReaderGroup(null);
     clearSelection();
     setSelecting(false);
     return () => { pendingSelection.current = null; };
   }, [key, clearSelection]);
-  useLayoutEffect(() => {
-    const anchor = scrollAnchor.current;
-    scrollAnchor.current = null;
-    if (!anchor || !scroller.current) return;
-    for (const id of anchor.ids) {
-      const index = page.rows.findIndex((row) => listRowId(row) === id);
-      if (index === -1) continue;
-      scroller.current.scrollTop = index * ROW_HEIGHT + anchor.offset;
-      break;
-    }
-  }, [page.rows]);
-  useEffect(() => {
-    if (atEnd && page.next !== null && !loading && !error) more.current?.();
-  }, [atEnd, page, loading, error, more]);
-  useEffect(() => {
-    const handle = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[role="dialog"]') ||
-          (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, button:not(.message-open), [contenteditable]"))) return;
-      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      if (!page.rows.length) return;
-      const current = page.rows.findIndex((row) => activeGroupId ? listRowId(row) === activeGroupId : row.id === selectedMessageId);
-      const next = Math.max(0, Math.min(page.rows.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
-      event.preventDefault();
-      openListRow(page.rows[next]);
-      scroller.current?.focus({ preventScroll: true });
-      virtual.scrollToIndex(next, { align: "auto" });
-    };
-    window.addEventListener("keydown", handle);
-    return () => window.removeEventListener("keydown", handle);
-  }, [activeGroupId, openListRow, page.rows, selectedMessageId, virtual]);
 
   const { selectedIds, selectedGroupSizes } = useMemo(() => {
     const selectedIds = new Set<string>();
@@ -412,6 +735,30 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
       }
     }
   }
+  const selectMatchingMessagesRef = useRef(selectMatchingMessages);
+  selectMatchingMessagesRef.current = selectMatchingMessages;
+
+  const handleToggleGroup = useCallback((id: string, targetGroup: MessageGroup, checked: boolean) => {
+    if (checked) {
+      const current = useWorkspace.getState().selection;
+      setSelection(current.filter((message) => !message.group_key || messageGroupId(message.group_key) !== id));
+    } else {
+      void selectMatchingMessagesRef.current(targetGroup);
+    }
+  }, [setSelection]);
+
+  const handleLoadMore = useCallback(() => {
+    more.current?.();
+  }, [more]);
+
+  const groupNavigation = useMemo(() => (
+    activeGroupId && groupCount > 1 ? <ReaderGroup key={activeGroupId}
+      count={groupCount} rows={memberRows} accounts={accounts} activeId={selectedMessageId} selectedIds={selectedIds}
+      selectionDisabled={selectionBusy}
+      loading={members.loading} error={members.error}
+      loadMore={members.page.next !== null && groupCount > memberRows.length ? () => members.more.current?.() : undefined}
+      retry={() => members.refresh.current?.()} select={openMember} toggleSelection={(row) => toggleSelection({ ...row, group_key: group })} /> : undefined
+  ), [accounts, activeGroupId, group, groupCount, memberRows, members.error, members.loading, members.more, members.page.next, members.refresh, openMember, selectedIds, selectedMessageId, selectionBusy, toggleSelection]);
 
   async function markSelectedRead() {
     if (selectionBusy || !actionIds.length) return;
@@ -494,105 +841,38 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
         : correspondence ? t(filter === "unread" ? "mail.noUnreadReceived" : correspondence.direction === "received" ? "mail.noReceived" : "mail.noSent") : accounts.length ? t("mail.empty") : t("mail.connectAccount")}</p>
       {!correspondence && !loading && accounts.length === 0 && <Button size="sm" variant="outline" onClick={() => setAccountForm("new")}>{t("sidebar.addAccount")}</Button>}
     </div>}
-    <div ref={scroller} className="message-scroll" hidden={page.rows.length === 0} tabIndex={0} aria-label={t("mail.list")}>
-      <div className="relative w-full" style={{ height: virtual.getTotalSize() }}>
-        {items.map((item) => {
-          const row = page.rows[item.index];
-          const style = { height: item.size, transform: "translateY(" + item.start + "px)" };
-          if (row.group) {
-            const id = listRowId(row);
-            const active = id === activeGroupId || selectedMessageId === row.id;
-            const group = row.group;
-            const account = accounts.find((entry) => entry.id === row.account_id);
-            const countLabel = formatCount(group.count);
-            const countDescription = plural(group.count, "mail.messageCountOne", "mail.messageCount", { count: countLabel });
-            const countId = "message-group-count-" + row.id;
-            const selectedCount = selectedGroupSizes.get(id) ?? 0;
-            const checked = selectedCount >= group.count;
-            const partial = selectedCount > 0 && !checked;
-            return <div key={id} className="virtual-row" style={style}>
-              <article className={"message-row message-group" + (group.unread ? " unread" : "") + (active ? " active" : "") + (checked || partial ? " checked" : "")}>
-                <div className="message-select">
-                  {group.unread > 0 && <span className="unread-dot" role="img" aria-label={t("mail.groupUnread", { count: formatCount(group.unread) })} />}
-                  <input type="checkbox" aria-label={t("mail.selectGroup", { subject: row.subject || t("common.noSubject"), countDescription })}
-                    checked={checked} disabled={selectionBusy} ref={(input) => { if (input) input.indeterminate = partial; }}
-                    onChange={() => {
-                      if (checked) setSelection(selection.filter((message) => !message.group_key || messageGroupId(message.group_key) !== id));
-                      else void selectMatchingMessages(group);
-                    }} />
-                </div>
-                <button type="button" className="message-open" aria-current={active ? "true" : undefined} aria-describedby={countId} onClick={() => openListRow(row)}>
-                  {showAvatars && (() => { const avatar = senderAvatar(row.sender_address, row.sender_name, uiStyle); return <span className="sender-avatar message-avatar" aria-hidden="true" style={{ background: avatar.background, color: avatar.color }}>{avatar.initial}</span>; })()}
-                  <span className="message-row-content">
-                    <span className="message-row-top">
-                      <span className="message-sender-group">
-                        <span className="message-sender truncate" title={row.sender_address}>{row.sender_name || row.sender_address || t("mail.unknownSender")}</span>
-                        <span className="message-group-count" aria-hidden="true">{countLabel}</span>
-                      </span>
-                      <span id={countId} hidden>{countDescription}</span>
-                      {row.has_attachments && <Paperclip size={13} role="img" aria-label={t("mail.hasAttachments")} />}
-                      <time dateTime={new Date(row.date * 1000).toISOString()}>{dateLabel(row.date, i18n)}</time>
-                    </span>
-                    <span className="message-subject truncate">{row.subject || t("common.noSubject")}</span>
-                    <span className="message-preview">
-                      <span className="message-preview-text truncate">{row.preview}</span>
-                      {account && <span className="account-badge" title={account.email}><span className="account-dot" style={{ background: account.color }} /><span className="truncate">{account.display_name}</span></span>}
-                    </span>
-                  </span>
-                </button>
-                <span className="group-row-icon" aria-hidden="true" title={countDescription}><Layers2 size={14} /></span>
-              </article>
-            </div>;
-          }
-          const account = accounts.find((entry) => entry.id === row.account_id);
-          const active = selectedMessageId === row.id;
-          const checked = selectedIds.has(row.id);
-          const snippet = page.snippets[row.id];
-          const location = correspondence && folders.folders.find((entry) => entry.id === row.folder_id);
-          const locationLabel = location ? folderLabel(location, language) : null;
-          return <div key={row.id} className="virtual-row" style={style}>
-            <MailRowContext ids={[row.id]} isRead={row.is_read} isStarred={row.is_starred} accountId={row.account_id} effectiveFolderId={row.folder_id}>
-              <article className={"message-row" + (active ? " active" : "") + (checked ? " checked" : "") + (row.is_read ? "" : " unread")}>
-                <div className="message-select">
-                  {!row.is_read && <span className="unread-dot" role="img" aria-label={t("mail.unread")} />}
-                  <input type="checkbox" aria-label={t("mail.selectMessage", { subject: row.subject || t("common.noSubject") })} checked={checked} disabled={selectionBusy} onChange={() => toggleSelection(row)} />
-                </div>
-                <button type="button" className="message-open" aria-current={active ? "true" : undefined} onClick={() => openListRow(row)}>
-                  {showAvatars && (() => { const avatar = senderAvatar(row.sender_address, row.sender_name, uiStyle); return <span className="sender-avatar message-avatar" aria-hidden="true" style={{ background: avatar.background, color: avatar.color }}>{avatar.initial}</span>; })()}
-                  <span className="message-row-content"><span className="message-row-top">
-                    <span className="message-sender truncate">{row.sender_name || row.sender_address || t("mail.unknownSender")}</span>
-                    {row.has_attachments && <Paperclip size={13} role="img" aria-label={t("mail.hasAttachments")} />}
-                    <time dateTime={new Date(row.date * 1000).toISOString()}>{dateLabel(row.date, i18n)}</time>
-                  </span>
-                  <span className="message-subject truncate">{row.subject || t("common.noSubject")}</span>
-                  <span className="message-preview">
-                    {correspondence && <span className="correspondence-location truncate" title={[account?.email, locationLabel].filter(Boolean).join(" · ")}>
-                      {account && <span className="account-dot" style={{ background: account.color }} aria-hidden="true" />}
-                      {[account?.display_name || account?.email, locationLabel].filter(Boolean).join(" · ")}
-                    </span>}
-                    <span className="message-preview-text truncate">{snippet ? <Snippet html={snippet} /> : row.preview}</span>
-                    {!correspondence && account && <span className="account-badge" title={account.email}><span className="account-dot" style={{ background: account.color }} /><span className="truncate">{account.display_name}</span></span>}
-                  </span></span>
-                </button>
-                <button type="button" className={"star-button" + (row.is_starred ? " starred" : "")} aria-label={row.is_starred ? t("mail.unstar") : t("mail.star")} aria-pressed={row.is_starred} onClick={() => void changeMail([row.id], { type: "star", value: !row.is_starred })}><Star size={14} fill={row.is_starred ? "currentColor" : "none"} /></button>
-              </article>
-            </MailRowContext>
-          </div>;
-        })}
-      </div>
-      {loading && page.rows.length > 0 && <p className="p-3 text-center text-xs text-muted-foreground">{t("common.loading")}</p>}
-    </div>
+    <MessageListScroller
+      listKey={key}
+      rows={page.rows}
+      snippets={page.snippets}
+      hasMore={page.next !== null}
+      loading={loading}
+      error={error}
+      activeGroupId={activeGroupId}
+      selectedMessageId={selectedMessageId}
+      selectedIds={selectedIds}
+      selectedGroupSizes={selectedGroupSizes}
+      selectionBusy={selectionBusy}
+      showAvatars={showAvatars}
+      uiStyle={uiStyle}
+      correspondence={Boolean(correspondence)}
+      accountById={accountById}
+      folderById={folderById}
+      scrollerRef={scroller}
+      scrollingRef={scrolling}
+      scrollAnchorRef={scrollAnchor}
+      onOpenRow={openListRow}
+      onToggleSelection={toggleSelection}
+      onToggleGroup={handleToggleGroup}
+      onLoadMore={handleLoadMore}
+      onScrollIdle={flushDeferredRefresh}
+    />
   </section>
   {divider}
   <Reader id={selectedMessageId} uiStyle={uiStyle} onReply={onReply} effectiveFolderId={readingFolderId}
-    renderAttachments={(id) => <MessageAttachments key={id} messageId={id} />}
+    renderAttachments={renderMessageAttachments}
     groupPreview={activeGroup?.message ?? (previewRow?.id === selectedMessageId ? previewRow : undefined)}
-    groupNavigation={activeGroupId && groupCount > 1 ? <ReaderGroup key={activeGroupId}
-      count={groupCount} rows={memberRows} accounts={accounts} activeId={selectedMessageId} selectedIds={selectedIds}
-      selectionDisabled={selectionBusy}
-      loading={members.loading} error={members.error}
-      loadMore={members.page.next !== null && groupCount > memberRows.length ? () => members.more.current?.() : undefined}
-      retry={() => members.refresh.current?.()} select={openMember} toggleSelection={(row) => toggleSelection({ ...row, group_key: group })} /> : undefined}
+    groupNavigation={groupNavigation}
   />
   </>;
 }

@@ -3,14 +3,27 @@ import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import { useAppStore } from "./lib/app-state";
 import { command, native } from "./lib/ipc";
+import type { Bootstrap } from "./lib/types";
 import "./styles.css";
+
+declare global {
+  interface Window {
+    __PIPIT_INITIAL_BOOTSTRAP__?: Bootstrap;
+  }
+}
 
 async function start() {
   if (native) {
-    try {
-      useAppStore.getState().setBootstrap(await command("get_bootstrap"));
-    } catch (error) {
-      useAppStore.getState().setError((error as Error).message);
+    const injected = window.__PIPIT_INITIAL_BOOTSTRAP__;
+    if (injected) {
+      delete window.__PIPIT_INITIAL_BOOTSTRAP__;
+      useAppStore.getState().setBootstrap(injected);
+    } else {
+      try {
+        useAppStore.getState().setBootstrap(await command("get_bootstrap"));
+      } catch (error) {
+        useAppStore.getState().setError((error as Error).message);
+      }
     }
   }
   ReactDOM.createRoot(document.getElementById("root")!).render(

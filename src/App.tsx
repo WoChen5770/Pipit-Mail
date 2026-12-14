@@ -1,25 +1,30 @@
 import { useI18n } from "./lib/i18n";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { AttachmentCenter, MessageAttachments } from "./components/Attachments";
-import { Composer, Outbox, type ComposeRequest } from "./components/Composer";
-import { Contacts } from "./components/Contacts";
-import { AccountDialog } from "./components/Accounts";
-import { Drafts } from "./components/Drafts";
-import { EmailSummaryWorkspace } from "./components/EmailSummaryWorkspace";
+import type { ComposeRequest } from "./components/Composer";
 import { changeMail, MailDeletionConfirmation } from "./components/MailActions";
 import { ArrowLeft } from "lucide-react";
-import { Reader } from "./components/Reader";
-import { Todos } from "./components/Todos";
+import { Reader, type ReplyMode } from "./components/Reader";
 import { Button } from "./components/ui/button";
 import { MailboxPanes } from "./components/MessageList";
-import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
 import { WindowsTitleBar } from "./components/WindowsTitleBar";
 import { useAppLifecycle, useAppStore } from "./lib/app-state";
 import { draftItemKey, draftItemTarget, type DraftItem } from "./lib/drafts";
 import { command, native, onCoreEvent } from "./lib/ipc";
-import type { DraftEditor } from "./lib/types";
+import type { DraftEditor, ReadingMessage } from "./lib/types";
 import { useWorkspace } from "./store";
+
+const Settings = lazy(() => import("./components/Settings").then((m) => ({ default: m.Settings })));
+const AccountDialog = lazy(() => import("./components/Accounts").then((m) => ({ default: m.AccountDialog })));
+const Composer = lazy(() => import("./components/Composer").then((m) => ({ default: m.Composer })));
+const Outbox = lazy(() => import("./components/Composer").then((m) => ({ default: m.Outbox })));
+const Contacts = lazy(() => import("./components/Contacts").then((m) => ({ default: m.Contacts })));
+const Drafts = lazy(() => import("./components/Drafts").then((m) => ({ default: m.Drafts })));
+const Todos = lazy(() => import("./components/Todos").then((m) => ({ default: m.Todos })));
+const EmailSummaryWorkspace = lazy(() => import("./components/EmailSummaryWorkspace").then((m) => ({ default: m.EmailSummaryWorkspace })));
+
+const renderMessageAttachments = (id: string) => <MessageAttachments key={id} messageId={id} />;
 
 type Pane = "sidebar_width" | "list_width";
 const MIN_SIDEBAR = 176;
@@ -75,27 +80,29 @@ function useMailEvents() {
     let timer: number | undefined;
     let version = 0;
     let todoCountVersion = 0;
-    const refresh = () => {
+    const runRefresh = (requested: number) => {
+      void command("get_folders").then((folders) => {
+        if (disposed || requested !== version) return;
+        const store = useWorkspace.getState();
+        store.setFolders(folders);
+        if (store.view === "outbox" && folders.outbox_count === 0) store.setView("inbox");
+        if (store.view === "folder" && !folders.folders.some((folder) => folder.id === store.folderId)) store.setView("inbox");
+        const { account_id, folder_id } = store.draftScope ?? {};
+        if (account_id && folder_id && !folders.folders.some((folder) => folder.id === folder_id && folder.selectable && folder.role === "drafts")) {
+          store.setDraftView(account_id);
+        }
+        store.invalidate();
+      }).catch((error: Error) => {
+        if (disposed || requested !== version) return;
+        useWorkspace.getState().invalidate();
+        useAppStore.getState().setError(error.message);
+      });
+    };
+    const refresh = (delay = 100) => {
       const requested = ++version;
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        void command("get_folders").then((folders) => {
-          if (disposed || requested !== version) return;
-          const store = useWorkspace.getState();
-          store.setFolders(folders);
-          if (store.view === "outbox" && folders.outbox_count === 0) store.setView("inbox");
-          if (store.view === "folder" && !folders.folders.some((folder) => folder.id === store.folderId)) store.setView("inbox");
-          const { account_id, folder_id } = store.draftScope ?? {};
-          if (account_id && folder_id && !folders.folders.some((folder) => folder.id === folder_id && folder.selectable && folder.role === "drafts")) {
-            store.setDraftView(account_id);
-          }
-          store.invalidate();
-        }).catch((error: Error) => {
-          if (disposed || requested !== version) return;
-          useWorkspace.getState().invalidate();
-          useAppStore.getState().setError(error.message);
-        });
-      }, 100);
+      if (delay <= 0) runRefresh(requested);
+      else timer = window.setTimeout(() => runRefresh(requested), delay);
     };
     const refreshTodoCount = () => {
       const requested = ++todoCountVersion;
@@ -110,25 +117,42 @@ function useMailEvents() {
         if (!disposed) useAppStore.getState().setError(error.message);
       });
     };
+    const activateMessage = (fallbackId?: string) => {
+      void command("take_message_activation").then((id) => {
+        const target = id ?? fallbackId;
+        if (target && !disposed) useWorkspace.getState().openMessage(target);
+      }).catch(() => {
+        if (fallbackId && !disposed) useWorkspace.getState().openMessage(fallbackId);
+      });
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        activateTodo();
+        activateMessage();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    refresh(0);
+    refreshTodoCount();
+    activateTodo();
+    activateMessage();
     void onCoreEvent((event) => {
       const store = useWorkspace.getState();
       if (event.type === "mail_changed" || event.type === "accounts_changed") refresh();
       if (event.type === "contacts_changed" || event.type === "accounts_changed") store.invalidateContacts();
       if (event.type === "sync_status") store.setSyncStatus(event);
-      if (event.type === "open_message") store.openMessage(event.message_id);
+      if (event.type === "open_message") activateMessage(event.message_id);
       if (event.type === "open_todo") activateTodo();
       if (event.type === "todos_changed") refreshTodoCount();
     }).then((unlisten) => {
       if (disposed) { unlisten(); return; }
       release = unlisten;
-      refresh();
-      refreshTodoCount();
-      activateTodo();
     }).catch((error: Error) => { if (!disposed) useAppStore.getState().setError(error.message); });
     return () => {
       disposed = true;
       release?.();
       window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
   return pendingTodoCount;
@@ -138,7 +162,7 @@ export function App() {
   const { t } = useI18n();
   useAppLifecycle();
   const pendingTodoCount = useMailEvents();
-  const { error, setError, settingsOpen, preferences, updatePreferences, accounts, setAccountForm } = useAppStore();
+  const { error, setError, settingsOpen, preferences, updatePreferences, accounts, accountForm, setAccountForm } = useAppStore();
   const { view, draftScope, selectedMessageId, selection, clearSelection, setView, todoSource, returnToTodo, summarySource, returnToSummary } = useWorkspace();
   const summaryVisible = view === "ai-summary";
   // Keep the summary task alive when another workspace is visible.
@@ -146,6 +170,15 @@ export function App() {
   useEffect(() => {
     if (summaryVisible) setSummaryVisited(true);
   }, [summaryVisible]);
+  const [summaryBusy, setSummaryBusy] = useState(false);
+  const [settingsVisited, setSettingsVisited] = useState(settingsOpen);
+  useEffect(() => {
+    if (settingsOpen) setSettingsVisited(true);
+  }, [settingsOpen]);
+  const [accountDialogVisited, setAccountDialogVisited] = useState(accountForm !== null);
+  useEffect(() => {
+    if (accountForm !== null) setAccountDialogVisited(true);
+  }, [accountForm]);
   const [composeRequest, setComposeRequest] = useState<ComposeRequest | null>(null);
   const composeVersion = useRef(0);
   const pendingDraftOpens = useRef(new Set<string>());
@@ -162,6 +195,18 @@ export function App() {
   useEffect(() => {
     if (draftScope?.account_id && !accounts.some(({ id }) => id === draftScope.account_id)) setView("drafts");
   }, [accounts, draftScope, setView]);
+  useEffect(() => {
+    if (!native) return;
+    const timer = window.setTimeout(() => {
+      void command("reveal_main_window").catch(() => {});
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const traySuspendBlocked = Boolean(composeRequest || settingsOpen || accountForm !== null || openingDrafts.size > 0 || summaryBusy);
+  useEffect(() => {
+    if (!native) return;
+    void command("set_tray_suspend_blocked", { blocked: traySuspendBlocked }).catch(() => {});
+  }, [traySuspendBlocked]);
   const uiStyle = preferences.ui_style;
   const layoutGaps = uiStyle === "floating_island" ? 40 : 2;
   const utilityView = view === "outbox" || view === "attachments" || view === "contacts" || view === "todos" || view === "ai-summary";
@@ -174,15 +219,18 @@ export function App() {
     const savedWidth = Math.round(width);
     if (settings[pane] !== savedWidth) void updatePreferences({ [pane]: savedWidth }).catch(() => {});
   };
-  const showComposer = (request: ComposeRequest) => {
+  const showComposer = useCallback((request: ComposeRequest) => {
     composeVersion.current += 1;
     setComposeRequest(request);
-  };
-  const compose = (request: ComposeRequest = { kind: "new" }) => {
-    if (accounts.length) showComposer(request);
+  }, []);
+  const compose = useCallback((request: ComposeRequest = { kind: "new" }) => {
+    if (useAppStore.getState().accounts.length) showComposer(request);
     else setAccountForm("new");
-  };
-  const editing = (editor: DraftEditor) => showComposer(editor);
+  }, [setAccountForm, showComposer]);
+  const handleReply = useCallback((kind: ReplyMode, message: ReadingMessage) => {
+    compose({ kind, message });
+  }, [compose]);
+  const editing = useCallback((editor: DraftEditor) => showComposer(editor), [showComposer]);
   const openDraft = async (item: DraftItem, isCurrent: () => boolean) => {
     const key = draftItemKey(item);
     const pending = pendingDraftOpens.current;
@@ -233,42 +281,44 @@ export function App() {
     };
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
-  }, [selection, selectedMessageId, clearSelection, accounts, setAccountForm, view, todoSource, summarySource]);
+  }, [selection, selectedMessageId, clearSelection, compose, view, todoSource, summarySource]);
   const workspace = <div className="workspace" data-macos-titlebar={native && navigator.platform.startsWith("Mac") ? "" : undefined}>
     <Sidebar width={sidebarWidth} pendingTodoCount={pendingTodoCount} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />
     <div className="workspace-content" data-crossfade-surface="workspace">
       {(summaryVisible || summaryVisited) && <div className="ai-summary-workspace" hidden={!summaryVisible}>
-        <EmailSummaryWorkspace visible={summaryVisible} sourceOpen={Boolean(summarySource)} />
+        <Suspense fallback={null}>
+          <EmailSummaryWorkspace visible={summaryVisible} sourceOpen={Boolean(summarySource)} onBusyChange={setSummaryBusy} />
+        </Suspense>
         {summaryVisible && summarySource && <div className="todo-source-reader ai-summary-source-reader" key={summarySource.messageId}>
           <div className="todo-back-bar" data-tauri-drag-region>
             <Button autoFocus variant="ghost" size="sm" onClick={returnToSummary}><ArrowLeft />{t("workspace.returnToSummary")}</Button>
           </div>
           <Reader id={summarySource.messageId} effectiveFolderId={summarySource.folderId} uiStyle={uiStyle} initialContent="body"
-            onReply={(kind, message) => compose({ kind, message })}
-            renderAttachments={(id) => <MessageAttachments key={id} messageId={id} />} />
+            onReply={handleReply}
+            renderAttachments={renderMessageAttachments} />
         </div>}
       </div>}
       {summaryVisible ? null : view === "todos" ? <>
-        <Todos searchInput={searchInput} />
+        <Suspense fallback={null}><Todos searchInput={searchInput} /></Suspense>
         {todoSource && <div className="todo-source-reader" key={todoSource.todoId}>
           <div className="todo-back-bar" data-tauri-drag-region>
             <Button autoFocus variant="ghost" size="sm" onClick={returnToTodo}><ArrowLeft />{t("workspace.returnToTodo")}</Button>
           </div>
           <Reader id={todoSource.message_id} effectiveFolderId={todoSource.folder_id} uiStyle={uiStyle}
-            onReply={(kind, message) => compose({ kind, message })}
-            renderAttachments={(id) => <MessageAttachments key={id} messageId={id} />} />
+            onReply={handleReply}
+            renderAttachments={renderMessageAttachments} />
         </div>}
-      </> : view === "outbox" ? <Outbox onEdit={editing} /> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
-        <Contacts searchInput={searchInput} onCompose={(recipient) => compose({ kind: "new", recipient })} /> : view === "drafts" ?
-        draftScope && <Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} width={listWidth}
-          divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} /> :
-        <MailboxPanes view={view} width={listWidth} searchInput={searchInput} uiStyle={uiStyle} onReply={(kind, message) => compose({ kind, message })}
+      </> : view === "outbox" ? <Suspense fallback={null}><Outbox onEdit={editing} /></Suspense> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
+        <Suspense fallback={null}><Contacts searchInput={searchInput} onCompose={(recipient) => compose({ kind: "new", recipient })} /></Suspense> : view === "drafts" ?
+        draftScope && <Suspense fallback={null}><Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} width={listWidth}
+          divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} /></Suspense> :
+        <MailboxPanes view={view} width={listWidth} searchInput={searchInput} uiStyle={uiStyle} onReply={handleReply}
           divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} />}
     </div>
-    <Settings />
-    <AccountDialog />
-    {composeRequest && <Composer request={composeRequest} onClose={() => setComposeRequest(null)} />}
+    {(settingsOpen || settingsVisited) && <Suspense fallback={null}><Settings /></Suspense>}
+    {(accountForm !== null || accountDialogVisited) && <Suspense fallback={null}><AccountDialog /></Suspense>}
+    {composeRequest && <Suspense fallback={null}><Composer request={composeRequest} onClose={() => setComposeRequest(null)} /></Suspense>}
     <MailDeletionConfirmation />
     {error && !settingsOpen && <div role="alert" className="app-error"><span>{error}</span><button className="text-muted-foreground" aria-label={t("workspace.dismissNotice")} onClick={() => setError(null)}>×</button></div>}
   </div>;

@@ -1,6 +1,6 @@
 import scrollbarStyles from "../scrollbars.css?raw";
 import { t as translate, useI18n } from "../lib/i18n";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Archive, Forward, Languages, LoaderCircle, Mail, MailOpen, Reply, ReplyAll, Shield, Sparkles, Star, Sun, Trash2 } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
@@ -73,7 +73,7 @@ export function documentHtml(html: string, stylesheet: string, uiStyle: import("
     </article></body></html>`;
 }
 
-export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, groupNavigation, effectiveFolderId, initialContent }: {
+export const Reader = memo(function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, groupNavigation, effectiveFolderId, initialContent }: {
   id: string | null;
   uiStyle: import("../lib/types").UiStyle;
   onReply: (mode: ReplyMode, message: ReadingMessage) => void;
@@ -399,4 +399,4 @@ export function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, 
       </>}
     </div>
   </main>;
-}
+});
