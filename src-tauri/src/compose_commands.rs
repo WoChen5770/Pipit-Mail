@@ -2,7 +2,7 @@ use crate::{mail_commands::safe_filename, AppState};
 use pipit_core::i18n;
 use pipit_core::{
     compose::{
-        ComposeAsset, ComposeFile, Draft, DraftEditSession, DraftEditor, Outgoing,
+        ComposeAsset, ComposeFile, Draft, DraftEditSession, DraftEditor, Outgoing, QueuedSend,
         MAX_COMPOSE_ATTACHMENT_BYTES,
     },
     error::IpcError,
@@ -208,21 +208,51 @@ pub async fn queue_send(
     state: State<'_, AppState>,
     draft: Draft,
     session_id: String,
-) -> Result<(), IpcError> {
+) -> Result<QueuedSend, IpcError> {
+    let hold_seconds = state
+        .preferences
+        .lock()
+        .map_err(|_| {
+            CoreError::Internal(
+                i18n::pick("设置锁不可用", "Settings are temporarily unavailable").into(),
+            )
+        })?
+        .undo_send_seconds;
+    let hold_seconds = u8::try_from(hold_seconds).unwrap_or(15);
     let mail = state.mail.clone();
-    Ok(
-        tauri::async_runtime::spawn_blocking(move || mail.queue_session_send(&draft, &session_id))
-            .await
-            .map_err(|_| {
-                CoreError::Internal(
-                    i18n::pick(
-                        "无法将邮件加入发件箱，请重试",
-                        "Could not queue the message. Try again.",
-                    )
-                    .into(),
-                )
-            })??,
-    )
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        mail.queue_send_with_hold(&draft, Some(&session_id), hold_seconds)
+    })
+    .await
+    .map_err(|_| {
+        CoreError::Internal(
+            i18n::pick(
+                "无法将邮件加入发件箱，请重试",
+                "Could not queue the message. Try again.",
+            )
+            .into(),
+        )
+    })??)
+}
+
+#[tauri::command]
+pub fn undo_held_send(state: State<'_, AppState>, id: String) -> Result<DraftEditor, IpcError> {
+    Ok(state.mail.draft_editor(state.mail.undo_held_send(&id)?)?)
+}
+
+#[tauri::command]
+pub fn send_held_now(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
+    Ok(state.mail.send_held_now(&id)?)
+}
+
+#[tauri::command]
+pub fn send_all_held_now(state: State<'_, AppState>) -> Result<usize, IpcError> {
+    Ok(state.mail.send_all_held_now()?)
+}
+
+#[tauri::command]
+pub fn revert_all_held_to_drafts(state: State<'_, AppState>) -> Result<usize, IpcError> {
+    Ok(state.mail.revert_all_held_to_drafts()?)
 }
 
 #[tauri::command]

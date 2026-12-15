@@ -1,6 +1,7 @@
 import type { Draft, Preferences } from "./types";
 
 export const draftAutosaveIntervals = [30, 60, 120, 300] as const;
+export const undoSendDelays = [0, 5, 10, 15] as const;
 
 export function draftAutosaveDelay(preferences: Pick<Preferences, "draft_autosave_enabled" | "draft_autosave_interval_seconds">) {
   const seconds = preferences.draft_autosave_interval_seconds;

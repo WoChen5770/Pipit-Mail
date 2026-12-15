@@ -4,10 +4,16 @@ import { t } from "./i18n";
 
 type FlushComposer = (signal: AbortSignal, beginOperation: () => Promise<void>) => Promise<boolean>;
 let flushComposer: FlushComposer | undefined;
+let flushHeldSends: FlushComposer | undefined;
 
 export function registerComposeQuitPreparation(flush: FlushComposer) {
   flushComposer = flush;
   return () => { if (flushComposer === flush) flushComposer = undefined; };
+}
+
+export function registerHeldSendQuitPreparation(flush: FlushComposer) {
+  flushHeldSends = flush;
+  return () => { if (flushHeldSends === flush) flushHeldSends = undefined; };
 }
 
 function message(error: unknown) {
@@ -45,10 +51,20 @@ export function listenForComposeQuit(onError: (error: string) => void) {
     preparing = controller;
     let error: string | undefined;
     let cancelled = false;
-    const beginOperation = () => command("begin_quit_operation", { requestId });
+    let started = false;
+    const beginOperation = async () => {
+      if (started) return;
+      started = true;
+      await command("begin_quit_operation", { requestId });
+    };
     try {
       if (flushComposer) cancelled = !await flushComposer(controller.signal, beginOperation);
-      else await beginOperation();
+      if (!cancelled && !controller.signal.aborted && flushHeldSends) {
+        cancelled = !await flushHeldSends(controller.signal, beginOperation);
+      }
+      if (!cancelled && !controller.signal.aborted) {
+        await beginOperation();
+      }
     }
     catch (failure) { error = message(failure); }
     if (controller.signal.aborted) return;

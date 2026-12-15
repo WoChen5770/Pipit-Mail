@@ -780,6 +780,7 @@ struct Work {
     draft: Draft,
     eml_path: String,
     accepted: bool,
+    batch_id: Option<String>,
 }
 
 impl MailSync {
@@ -827,13 +828,17 @@ impl MailSync {
 
 pub(crate) async fn deliver_in_background(sync: &MailSync, account: &Account) {
     loop {
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let next = sync.database.with_connection(|db| {
             let transaction = db.transaction()?;
             let work = transaction
                 .query_row(
-                    "SELECT id,draft_json,eml_path,smtp_accepted FROM outbox
-                WHERE account_id=?1 AND state IN ('queued','retry') AND next_attempt_at<=unixepoch()
+                    "SELECT id,draft_json,eml_path,smtp_accepted,batch_id FROM outbox
+                WHERE account_id=?1
+                  AND (
+                    (state IN ('queued','retry') AND next_attempt_at<=unixepoch())
+                    OR (state='holding' AND hold_until IS NOT NULL AND hold_until<=unixepoch())
+                  )
                 ORDER BY created_at,id LIMIT 1",
                     [&account.id],
                     |row| {
@@ -842,13 +847,22 @@ pub(crate) async fn deliver_in_background(sync: &MailSync, account: &Account) {
                             draft: decode_json(row, 1)?,
                             eml_path: row.get(2)?,
                             accepted: row.get(3)?,
+                            batch_id: row.get(4)?,
                         })
                     },
                 )
                 .optional()?;
             if let Some(work) = &work {
+                if let Some(batch_id) = &work.batch_id {
+                    transaction.execute(
+                        "UPDATE outbox
+                         SET state='queued',hold_until=NULL,batch_draft_json=NULL,next_attempt_at=0
+                         WHERE batch_id=?1 AND state='holding'",
+                        [batch_id],
+                    )?;
+                }
                 transaction.execute(
-                    "UPDATE outbox SET state='preparing' WHERE id=?1",
+                    "UPDATE outbox SET state='preparing',hold_until=NULL,batch_draft_json=NULL WHERE id=?1",
                     [&work.id],
                 )?;
             }

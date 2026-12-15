@@ -186,6 +186,10 @@ pub struct Preferences {
     pub draft_autosave_enabled: bool,
     #[serde(default, deserialize_with = "deserialize_draft_interval")]
     pub draft_autosave_interval_seconds: Option<u32>,
+    #[serde(default = "default_undo_send_seconds", deserialize_with = "deserialize_undo_send_seconds")]
+    pub undo_send_seconds: u32,
+    #[serde(default = "default_true")]
+    pub pre_send_checks_enabled: bool,
     pub load_remote_images: bool,
     pub close_to_tray: bool,
     pub close_to_tray_hint_shown: bool,
@@ -206,6 +210,15 @@ impl Preferences {
                 i18n::pick(
                     "请选择有效的草稿定时间隔",
                     "Choose a valid draft autosave interval",
+                )
+                .into(),
+            ));
+        }
+        if !matches!(self.undo_send_seconds, 0 | 5 | 10 | 15) {
+            return Err(CoreError::InvalidInput(
+                i18n::pick(
+                    "请选择有效的撤销发送等待时间",
+                    "Choose a valid undo send delay",
                 )
                 .into(),
             ));
@@ -250,6 +263,8 @@ impl Default for Preferences {
             fallback_poll_interval_seconds: 45,
             draft_autosave_enabled: false,
             draft_autosave_interval_seconds: None,
+            undo_send_seconds: default_undo_send_seconds(),
+            pre_send_checks_enabled: true,
             load_remote_images: false,
             close_to_tray: true,
             close_to_tray_hint_shown: false,
@@ -260,6 +275,25 @@ impl Default for Preferences {
             list_width: 360,
         }
     }
+}
+
+fn default_undo_send_seconds() -> u32 {
+    5
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn deserialize_undo_send_seconds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<u32, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|seconds| u32::try_from(seconds).ok())
+        .filter(|seconds| matches!(seconds, 0 | 5 | 10 | 15))
+        .unwrap_or_else(default_undo_send_seconds))
 }
 
 fn deserialize_draft_interval<'de, D: serde::Deserializer<'de>>(
@@ -422,5 +456,28 @@ mod tests {
             assert!(preferences.hidden_unified_views.is_empty());
             assert_eq!(preferences.reader_default_content, ReaderContent::Body);
         }
+    }
+
+    #[test]
+    fn undo_send_and_pre_send_preferences_default_persist_and_validate() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = DataPaths::initialize(temp.path()).unwrap();
+        let mut preferences = paths.preferences().unwrap();
+        assert_eq!(preferences.undo_send_seconds, 5);
+        assert!(preferences.pre_send_checks_enabled);
+
+        for seconds in [0, 5, 10, 15] {
+            preferences.undo_send_seconds = seconds;
+            preferences.pre_send_checks_enabled = seconds != 0;
+            paths.save_preferences(&preferences).unwrap();
+            assert_eq!(paths.preferences().unwrap(), preferences);
+        }
+
+        preferences.undo_send_seconds = 30;
+        assert!(paths.save_preferences(&preferences).is_err());
+
+        let corrupted: Preferences = toml::from_str("undo_send_seconds = 99").unwrap();
+        assert_eq!(corrupted.undo_send_seconds, 5);
+        assert!(corrupted.pre_send_checks_enabled);
     }
 }

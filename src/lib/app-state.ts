@@ -18,6 +18,8 @@ const defaultPreferences: Preferences = {
   fallback_poll_interval_seconds: 45,
   draft_autosave_enabled: false,
   draft_autosave_interval_seconds: null,
+  undo_send_seconds: 5,
+  pre_send_checks_enabled: true,
   load_remote_images: false,
   close_to_tray: true,
   close_to_tray_hint_shown: false,

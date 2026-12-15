@@ -4,7 +4,7 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, typ
 import { Archive, Forward, Languages, LoaderCircle, Mail, MailOpen, Reply, ReplyAll, Shield, Sparkles, Star, Sun, Trash2 } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
-import type { MessageSummary, ReaderContent, ReadingMessage } from "../lib/types";
+import type { MailAddress, MessageSummary, ReaderContent, ReadingMessage } from "../lib/types";
 import { MailActions, changeMail } from "./MailActions";
 import { Button } from "./ui/button";
 import { senderAvatar } from "../lib/avatar";
@@ -14,6 +14,7 @@ import type { EmailAiTicket } from "../lib/email-ai-context";
 import { EmailAiSummaryCard, EmailAiTranslationStatus } from "./EmailAiResults";
 import { MailBodyText } from "../lib/translated-mail";
 import { SenderContactAction } from "./SenderContact";
+import { ReaderRecipients } from "./ReaderRecipients";
 
 export type ReplyMode = "reply" | "reply_all" | "forward";
 
@@ -53,7 +54,7 @@ export function documentHtml(html: string, stylesheet: string, uiStyle: import("
       img { max-inline-size: 100%; block-size: auto !important; vertical-align: middle; }
       img:not([src]):is([alt=""], :not([alt])) { display: none !important; }
       table { max-inline-size: 100%; }
-      td, th { overflow-wrap: anywhere; }
+      td, th { overflow-wrap: break-word; }
       pre { white-space: pre-wrap; }
       blockquote { margin: 1em 0; padding-inline-start: 14px; border-inline-start: 2.5px solid ${border}; color: ${muted}; }
       a { color: ${link}; text-underline-offset: .16em; }
@@ -73,10 +74,11 @@ export function documentHtml(html: string, stylesheet: string, uiStyle: import("
     </article></body></html>`;
 }
 
-export const Reader = memo(function Reader({ id, uiStyle, onReply, renderAttachments, groupPreview, groupNavigation, effectiveFolderId, initialContent }: {
+export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, renderAttachments, groupPreview, groupNavigation, effectiveFolderId, initialContent }: {
   id: string | null;
   uiStyle: import("../lib/types").UiStyle;
   onReply: (mode: ReplyMode, message: ReadingMessage) => void;
+  onCompose?: (recipient: MailAddress) => void;
   renderAttachments?: (id: string) => ReactNode;
   groupPreview?: MessageSummary;
   groupNavigation?: ReactNode;
@@ -251,8 +253,8 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, renderAttachm
     </div>
   </main>;
 
-  const recipient = active?.headers.to.map((entry) => entry.name || entry.address).join(language === "en" ? ", " : "、");
-  const cc = active?.headers.cc.map((entry) => entry.address).join(language === "en" ? ", " : "、");
+  const to = active?.headers.to ?? [];
+  const cc = active?.headers.cc ?? [];
   const matchedAliases = active?.headers.matched_aliases?.map((alias) => alias.email).join(language === "en" ? ", " : "、");
   const sender = headers?.sender_name || headers?.sender_address || t("mail.unknownSender");
   const timestamp = headers ? new Date(headers.date * 1000) : null;
@@ -332,8 +334,7 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, renderAttachm
                 <SenderContactAction key={headers.id} messageId={headers.id} />
               </span>}
             </div>
-            {recipient && <div className="reader-address truncate" title={recipient}>{t("reader.to")}{recipient}</div>}
-            {cc && <div className="reader-address truncate" title={cc}>{t("reader.cc")}{cc}</div>}
+            {(to.length > 0 || cc.length > 0) && <ReaderRecipients key={id} to={to} cc={cc} onCompose={onCompose} />}
             {matchedAliases && <div className="reader-address break-all">{t("reader.alias")}{matchedAliases}</div>}
           </div>
           <time className="reader-time" dateTime={timestamp.toISOString()}>{formatDateTime(timestamp)}</time>

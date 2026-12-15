@@ -2,6 +2,7 @@ use super::{
     edit_sessions::{ensure_session, release_session},
     encode, ensure_draft_not_queued, insert_compose_asset, outgoing_message_id, remove_draft,
     rewrite_compose_asset_urls, validate_draft, validate_sender, ComposeAsset, Draft,
+    HeldAssetRecord, HeldBatchSnapshot, QueuedSend,
 };
 use crate::i18n;
 use crate::{
@@ -25,14 +26,19 @@ struct IndividualCopy {
 
 impl MailSync {
     pub fn queue_send(&self, draft: &Draft) -> Result<()> {
-        self.queue_send_with_session(draft, None)
+        self.queue_send_with_hold(draft, None, 0).map(|_| ())
     }
 
     pub fn queue_session_send(&self, draft: &Draft, token: &str) -> Result<()> {
-        self.queue_send_with_session(draft, Some(token))
+        self.queue_send_with_hold(draft, Some(token), 0).map(|_| ())
     }
 
-    fn queue_send_with_session(&self, draft: &Draft, token: Option<&str>) -> Result<()> {
+    pub fn queue_send_with_hold(
+        &self,
+        draft: &Draft,
+        token: Option<&str>,
+        hold_seconds: u8,
+    ) -> Result<QueuedSend> {
         validate_draft(draft)?;
         if draft.recipient_input.is_pending() {
             return Err(CoreError::InvalidInput(
@@ -61,14 +67,23 @@ impl MailSync {
             validate_sender(db, &account, draft)?;
             Ok(false)
         })?;
+        let hold_until =
+            (hold_seconds > 0).then(|| Utc::now().timestamp() + i64::from(hold_seconds));
         if already_submitted {
-            return Ok(());
+            return Ok(QueuedSend {
+                id: draft.id.clone(),
+                account_id: draft.account_id.clone(),
+                subject: draft.subject.clone(),
+                recipient_count: draft.to.len() + draft.cc.len() + draft.bcc.len(),
+                send_separately: draft.send_separately,
+                hold_until: None,
+            });
         }
 
         let assets = self.compose_assets(&draft.id)?;
         let month = Utc::now().format("%Y-%m").to_string();
-        if draft.send_separately {
-            self.queue_individual_copies(&account, draft, &assets, &month, token)?;
+        let recipient_count = if draft.send_separately {
+            self.queue_individual_copies(&account, draft, &assets, &month, token, hold_until)?
         } else {
             let eml = self.stage_outgoing(&account, draft, &assets, &month)?;
             self.database.with_connection(|db| {
@@ -78,7 +93,7 @@ impl MailSync {
                     ensure_session(&transaction, &draft.id, token)?;
                 }
                 validate_sender(&transaction, &account, draft)?;
-                insert_outgoing(&transaction, draft, &eml)?;
+                insert_outgoing(&transaction, draft, &eml, hold_until, None, None)?;
                 release_session(&transaction, &draft.id)?;
                 transaction.execute(
                     "DELETE FROM compose_assets WHERE compose_id=?1
@@ -93,9 +108,17 @@ impl MailSync {
                 transaction.commit()?;
                 Ok(())
             })?;
-        }
+            draft.to.len() + draft.cc.len() + draft.bcc.len()
+        };
         self.changed(&account.id);
-        Ok(())
+        Ok(QueuedSend {
+            id: draft.id.clone(),
+            account_id: draft.account_id.clone(),
+            subject: draft.subject.clone(),
+            recipient_count,
+            send_separately: draft.send_separately,
+            hold_until,
+        })
     }
 
     fn queue_individual_copies(
@@ -105,7 +128,8 @@ impl MailSync {
         available_assets: &[ComposeAsset],
         month: &str,
         token: Option<&str>,
-    ) -> Result<()> {
+        hold_until: Option<i64>,
+    ) -> Result<usize> {
         if draft.to.is_empty() {
             return Err(CoreError::InvalidInput(
                 i18n::pick("请至少填写一位收件人", "Enter at least one recipient").into(),
@@ -134,6 +158,19 @@ impl MailSync {
             })
             .collect::<Result<Vec<_>>>()?;
 
+        let snapshot_json = if hold_until.is_some() {
+            let snapshot = HeldBatchSnapshot {
+                draft: draft.clone(),
+                assets: assets
+                    .iter()
+                    .map(|asset| HeldAssetRecord::from(*asset))
+                    .collect(),
+            };
+            Some(encode(&snapshot)?)
+        } else {
+            None
+        };
+
         let mut copies = Vec::with_capacity(recipients.len());
         for recipient in recipients {
             let id = Uuid::new_v4().to_string();
@@ -153,6 +190,7 @@ impl MailSync {
                 eml,
             });
         }
+        let count = copies.len();
 
         self.database.with_connection(|db| {
             let transaction = db.transaction()?;
@@ -168,12 +206,25 @@ impl MailSync {
                 "INSERT INTO separate_draft_submissions(draft_id,account_id) VALUES (?1,?2)",
                 params![draft.id, draft.account_id],
             )?;
-            for copy in &copies {
+            let batch_id = hold_until.map(|_| draft.id.as_str());
+            for (index, copy) in copies.iter().enumerate() {
                 let message = individual_draft(draft, &copy.id, &copy.recipient, &copy.assets);
                 for asset in &copy.assets {
                     insert_compose_asset(&transaction, &copy.id, &draft.account_id, asset)?;
                 }
-                insert_outgoing(&transaction, &message, &copy.eml)?;
+                let batch_snapshot = if index == 0 {
+                    snapshot_json.as_deref()
+                } else {
+                    None
+                };
+                insert_outgoing(
+                    &transaction,
+                    &message,
+                    &copy.eml,
+                    hold_until,
+                    batch_id,
+                    batch_snapshot,
+                )?;
             }
             remove_draft(&transaction, &draft.id)?;
             transaction.execute(
@@ -182,7 +233,8 @@ impl MailSync {
             )?;
             transaction.commit()?;
             Ok(())
-        })
+        })?;
+        Ok(count)
     }
 
     fn stage_outgoing(
@@ -237,10 +289,32 @@ fn submitted_individually(db: &Connection, id: &str) -> Result<bool> {
     )?)
 }
 
-fn insert_outgoing(db: &Connection, draft: &Draft, eml: &StoredBlob) -> Result<()> {
+fn insert_outgoing(
+    db: &Connection,
+    draft: &Draft,
+    eml: &StoredBlob,
+    hold_until: Option<i64>,
+    batch_id: Option<&str>,
+    batch_draft_json: Option<&str>,
+) -> Result<()> {
+    let state = if hold_until.is_some() {
+        "holding"
+    } else {
+        "queued"
+    };
     db.execute(
-        "INSERT INTO outbox(id,account_id,draft_json,eml_path) VALUES (?1,?2,?3,?4)",
-        params![draft.id, draft.account_id, encode(draft)?, eml.id],
+        "INSERT INTO outbox(id,account_id,draft_json,eml_path,state,hold_until,batch_id,batch_draft_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![
+            draft.id,
+            draft.account_id,
+            encode(draft)?,
+            eml.id,
+            state,
+            hold_until,
+            batch_id,
+            batch_draft_json
+        ],
     )?;
     Ok(())
 }

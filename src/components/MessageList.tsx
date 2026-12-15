@@ -7,7 +7,7 @@ import { Archive, ArrowLeft, Inbox, Layers2, LoaderCircle, Paperclip, Search, St
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
 import { cancelPendingCrossfade, crossfadeSurface } from "../lib/surface-motion";
-import type { Account, ContactHistory, CorrespondenceScope, Folder, GroupedMessage, InboxCounts, MailFilter, MailListScope, MailView, MessageGroup, MessageSummary, ReadingMessage, SearchRequest, SelectionScope, SenderSubject, UiStyle } from "../lib/types";
+import type { Account, ContactHistory, CorrespondenceScope, Folder, GroupedMessage, InboxCounts, MailAddress, MailFilter, MailListScope, MailView, MessageGroup, MessageSummary, ReadingMessage, SearchRequest, SelectionScope, SenderSubject, UiStyle } from "../lib/types";
 import { folderLabel, viewLabel, useWorkspace } from "../store";
 import { changeMail, MailActions } from "./MailActions";
 import { MessageAttachments } from "./Attachments";
@@ -603,7 +603,7 @@ const MessageListScroller = memo(function MessageListScroller({
   </div>;
 });
 
-export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle, onReply }: {
+export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle, onReply, onCompose }: {
   view: MailScope["view"];
   width: number;
   searchInput: RefObject<HTMLInputElement | null>;
@@ -611,6 +611,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
   divider: React.ReactNode;
   uiStyle: UiStyle;
   onReply: (mode: ReplyMode, message: ReadingMessage) => void;
+  onCompose?: (recipient: MailAddress) => void;
 }) {
   const i18n = useI18n();
   const { t, language, plural, formatNumber: formatCount } = i18n;
@@ -896,7 +897,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
     />
   </section>
   {divider}
-  <Reader id={selectedMessageId} uiStyle={uiStyle} onReply={onReply} effectiveFolderId={readingFolderId}
+  <Reader id={selectedMessageId} uiStyle={uiStyle} onReply={onReply} onCompose={onCompose} effectiveFolderId={readingFolderId}
     renderAttachments={renderMessageAttachments}
     groupPreview={activeGroup?.message ?? (previewRow?.id === selectedMessageId ? previewRow : undefined)}
     groupNavigation={groupNavigation}

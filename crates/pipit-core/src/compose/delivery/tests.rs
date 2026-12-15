@@ -188,6 +188,7 @@ async fn aliased_drafts_retries_and_accepted_mail_keep_the_sender_and_signature_
         draft: saved,
         eml_path,
         accepted: false,
+        batch_id: None,
     };
     let raw = sync.blobs.read_eml(&work.eml_path).unwrap();
     let (error, uncertain) = smtp_fixture(sync, &account, &work, &raw, "451 Try again later\r\n")
@@ -876,4 +877,114 @@ fn restoring_a_session_retires_its_uncertain_write_and_keeps_revision_history() 
         assert_ne!(next.message_id, write.message_id);
         Ok(())
     }).unwrap();
+}
+
+#[test]
+fn undo_send_holds_single_message_and_restores_draft_with_attachments() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    let sync = &fixture.sync;
+    let mut draft = multi_recipient_draft(&owner);
+    draft.send_separately = false;
+    draft.to.truncate(1);
+    let file = sync
+        .import_compose_asset(&draft.id, &owner, "report.pdf", "application/pdf", false, b"pdf")
+        .unwrap();
+    draft.asset_ids.push(file.id.clone());
+    sync.save_draft(&draft, false).unwrap();
+
+    let queued = sync.queue_send_with_hold(&draft, None, 10).unwrap();
+    assert_eq!(queued.id, draft.id);
+    assert!(queued.hold_until.is_some());
+    assert!(sync.drafts(Some(&owner)).unwrap().is_empty());
+    let outbox = sync.outbox().unwrap();
+    assert_eq!(outbox.len(), 1);
+    assert_eq!(outbox[0].state, "holding");
+    assert!(outbox[0].hold_until.is_some());
+
+    let restored = sync.undo_held_send(&queued.id).unwrap();
+    assert_eq!(restored.id, draft.id);
+    assert_eq!(restored.asset_ids, vec![file.id.clone()]);
+    assert!(sync.outbox().unwrap().is_empty());
+    assert_eq!(sync.drafts(Some(&owner)).unwrap().len(), 1);
+    assert_eq!(sync.compose_assets(&draft.id).unwrap().len(), 1);
+
+    let queued_again = sync.queue_send_with_hold(&restored, None, 15).unwrap();
+    sync.send_held_now(&queued_again.id).unwrap();
+    let outbox = sync.outbox().unwrap();
+    assert_eq!(outbox.len(), 1);
+    assert_eq!(outbox[0].state, "queued");
+    assert!(outbox[0].hold_until.is_none());
+    assert!(sync.undo_held_send(&queued_again.id).is_err());
+}
+
+#[test]
+fn undo_send_separately_batch_restores_original_draft_and_attachments_atomically() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    let sync = &fixture.sync;
+    let mut draft = multi_recipient_draft(&owner);
+    let image = sync
+        .import_compose_asset(&draft.id, &owner, "image.png", "image/png", true, b"png")
+        .unwrap();
+    let doc = sync
+        .import_compose_asset(&draft.id, &owner, "notes.txt", "text/plain", false, b"txt")
+        .unwrap();
+    draft.asset_ids = vec![image.id.clone(), doc.id.clone()];
+    draft.html.push_str(&format!(
+        r#"<img src="http://pipit-cid.localhost/compose/{}">"#,
+        image.id
+    ));
+    sync.save_draft(&draft, false).unwrap();
+
+    let queued = sync.queue_send_with_hold(&draft, None, 10).unwrap();
+    assert_eq!(queued.id, draft.id);
+    assert_eq!(queued.recipient_count, 2);
+    assert!(queued.send_separately);
+    assert!(queued.hold_until.is_some());
+    let outbox = sync.outbox().unwrap();
+    assert_eq!(outbox.len(), 2);
+    assert!(outbox
+        .iter()
+        .all(|item| item.state == "holding" && item.batch_id.as_deref() == Some(draft.id.as_str())));
+
+    let restored = sync.undo_held_send(&draft.id).unwrap();
+    assert_eq!(restored.id, draft.id);
+    assert!(restored.send_separately);
+    assert_eq!(restored.asset_ids, vec![image.id.clone(), doc.id.clone()]);
+    assert!(sync.outbox().unwrap().is_empty());
+    assert_eq!(sync.drafts(Some(&owner)).unwrap().len(), 1);
+    assert_eq!(sync.compose_assets(&draft.id).unwrap().len(), 2);
+    assert_eq!(sync.compose_inline(&image.id).unwrap().1, b"png");
+}
+
+#[test]
+fn recover_outbox_and_quit_helpers_handle_holding_messages() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    let sync = &fixture.sync;
+
+    let mut single = multi_recipient_draft(&owner);
+    single.send_separately = false;
+    single.to.truncate(1);
+    sync.save_draft(&single, false).unwrap();
+    sync.queue_send_with_hold(&single, None, 10).unwrap();
+
+    let batch = multi_recipient_draft(&owner);
+    sync.save_draft(&batch, false).unwrap();
+    sync.queue_send_with_hold(&batch, None, 10).unwrap();
+    assert_eq!(sync.outbox().unwrap().len(), 3);
+
+    crate::compose::recover_outbox(&fixture.database).unwrap();
+    assert!(sync.outbox().unwrap().is_empty());
+    assert_eq!(sync.drafts(Some(&owner)).unwrap().len(), 2);
+
+    sync.queue_send_with_hold(&single, None, 10).unwrap();
+    sync.queue_send_with_hold(&batch, None, 10).unwrap();
+    assert_eq!(sync.revert_all_held_to_drafts().unwrap(), 2);
+    assert!(sync.outbox().unwrap().is_empty());
+
+    sync.queue_send_with_hold(&single, None, 10).unwrap();
+    assert_eq!(sync.send_all_held_now().unwrap(), 1);
+    assert_eq!(sync.outbox().unwrap()[0].state, "queued");
 }

@@ -127,6 +127,60 @@ pub struct Outgoing {
     pub state: String,
     pub last_error: Option<String>,
     pub smtp_accepted: bool,
+    pub hold_until: Option<i64>,
+    pub batch_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueuedSend {
+    pub id: String,
+    pub account_id: String,
+    pub subject: String,
+    pub recipient_count: usize,
+    pub send_separately: bool,
+    pub hold_until: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct HeldAssetRecord {
+    pub id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size: u64,
+    pub inline: bool,
+    pub hash: String,
+}
+
+impl From<&ComposeAsset> for HeldAssetRecord {
+    fn from(asset: &ComposeAsset) -> Self {
+        Self {
+            id: asset.id.clone(),
+            filename: asset.filename.clone(),
+            mime_type: asset.mime_type.clone(),
+            size: asset.size,
+            inline: asset.inline,
+            hash: asset.hash.clone(),
+        }
+    }
+}
+
+impl From<HeldAssetRecord> for ComposeAsset {
+    fn from(record: HeldAssetRecord) -> Self {
+        Self {
+            id: record.id,
+            filename: record.filename,
+            mime_type: record.mime_type,
+            size: record.size,
+            inline: record.inline,
+            hash: record.hash,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct HeldBatchSnapshot {
+    pub draft: Draft,
+    pub assets: Vec<HeldAssetRecord>,
 }
 
 impl MailSync {
@@ -346,11 +400,21 @@ impl MailSync {
 
     pub fn outbox(&self) -> Result<Vec<Outgoing>> {
         self.database.with_connection(|db| {
-            let mut statement = db.prepare("SELECT id,account_id,draft_json,state,last_error,smtp_accepted FROM outbox ORDER BY created_at DESC")?;
-            let rows = statement.query_map([], |row| Ok(Outgoing {
-                id: row.get(0)?, account_id: row.get(1)?, draft: decode_json(row,2)?, state: row.get(3)?,
-                last_error: row.get(4)?, smtp_accepted: row.get(5)?,
-            }))?;
+            let mut statement = db.prepare(
+                "SELECT id,account_id,draft_json,state,last_error,smtp_accepted,hold_until,batch_id FROM outbox ORDER BY created_at DESC",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(Outgoing {
+                    id: row.get(0)?,
+                    account_id: row.get(1)?,
+                    draft: decode_json(row, 2)?,
+                    state: row.get(3)?,
+                    last_error: row.get(4)?,
+                    smtp_accepted: row.get(5)?,
+                    hold_until: row.get(6)?,
+                    batch_id: row.get(7)?,
+                })
+            })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -359,7 +423,7 @@ impl MailSync {
         let account = self.database.with_connection(|db| {
             let account = db
                 .query_row(
-                    "UPDATE outbox SET state='queued',next_attempt_at=0,last_error=NULL
+                    "UPDATE outbox SET state='queued',hold_until=NULL,batch_draft_json=NULL,next_attempt_at=0,last_error=NULL
                 WHERE id=?1 AND state NOT IN ('sending','preparing') RETURNING account_id",
                     [id],
                     |row| row.get::<_, String>(0),
@@ -383,6 +447,18 @@ impl MailSync {
         let _assets = self.lock_compose_assets()?;
         let draft = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
+            let held_batch: Option<String> = transaction
+                .query_row(
+                    "SELECT batch_id FROM outbox WHERE id=?1 AND state='holding' AND batch_id IS NOT NULL",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(batch_id) = held_batch {
+                let draft = restore_held_batch_in_tx(&transaction, &batch_id, true)?;
+                transaction.commit()?;
+                return Ok(draft);
+            }
             let draft = transaction
                 .query_row(
                     "DELETE FROM outbox WHERE id=?1 AND smtp_accepted=0
@@ -407,6 +483,117 @@ impl MailSync {
         })?;
         self.changed(&draft.account_id);
         Ok(draft)
+    }
+
+    pub fn undo_held_send(&self, id: &str) -> Result<Draft> {
+        validate_id(id)?;
+        let _assets = self.lock_compose_assets()?;
+        let draft = self.database.with_connection(|db| {
+            let transaction = db.transaction()?;
+            let has_batch: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM outbox WHERE batch_id=?1)",
+                [id],
+                |row| row.get(0),
+            )?;
+            let draft = if has_batch {
+                restore_held_batch_in_tx(&transaction, id, true)?
+            } else {
+                let draft = transaction
+                    .query_row(
+                        "DELETE FROM outbox WHERE id=?1 AND state='holding' AND smtp_accepted=0 RETURNING draft_json",
+                        [id],
+                        |row| decode_json::<Draft>(row, 0),
+                    )
+                    .optional()?
+                    .ok_or_else(undo_expired_error)?;
+                persist_draft(&transaction, &draft, false)?;
+                edit_sessions::begin_session_in(&transaction, &draft, "outbox")?;
+                draft
+            };
+            transaction.commit()?;
+            Ok(draft)
+        })?;
+        self.changed(&draft.account_id);
+        Ok(draft)
+    }
+
+    pub fn send_held_now(&self, id: &str) -> Result<()> {
+        validate_id(id)?;
+        let accounts = self.database.with_connection(|db| {
+            let mut statement = db.prepare(
+                "UPDATE outbox
+                 SET state='queued',hold_until=NULL,batch_draft_json=NULL,next_attempt_at=0
+                 WHERE (id=?1 OR batch_id=?1) AND state='holding'
+                 RETURNING account_id",
+            )?;
+            let rows = statement.query_map([id], |row| row.get::<_, String>(0))?;
+            let mut accounts = Vec::new();
+            for account in rows {
+                let account = account?;
+                if !accounts.contains(&account) {
+                    accounts.push(account);
+                }
+            }
+            if accounts.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    i18n::pick(
+                        "邮件已开始发送或已不存在",
+                        "The message is already sending or no longer exists",
+                    )
+                    .into(),
+                ));
+            }
+            Ok(accounts)
+        })?;
+        for account in accounts {
+            self.changed(&account);
+        }
+        Ok(())
+    }
+
+    pub fn send_all_held_now(&self) -> Result<usize> {
+        let (count, accounts) = self.database.with_connection(|db| {
+            let mut statement = db.prepare(
+                "UPDATE outbox
+                 SET state='queued',hold_until=NULL,batch_draft_json=NULL,next_attempt_at=0
+                 WHERE state='holding'
+                 RETURNING account_id",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            let mut count = 0usize;
+            let mut accounts = Vec::new();
+            for account in rows {
+                let account = account?;
+                count += 1;
+                if !accounts.contains(&account) {
+                    accounts.push(account);
+                }
+            }
+            Ok((count, accounts))
+        })?;
+        for account in accounts {
+            self.changed(&account);
+        }
+        Ok(count)
+    }
+
+    pub fn revert_all_held_to_drafts(&self) -> Result<usize> {
+        let _assets = self.lock_compose_assets()?;
+        let accounts = self.database.with_connection(|db| {
+            let transaction = db.transaction()?;
+            let accounts = revert_holding_in_tx(&transaction, None)?;
+            transaction.commit()?;
+            Ok(accounts)
+        })?;
+        let count = accounts.len();
+        let mut notified = Vec::new();
+        for account in accounts {
+            if !notified.contains(&account) {
+                self.changed(&account);
+                notified.push(account);
+            }
+        }
+        Ok(count)
     }
 
     fn asset_bytes(&self, asset: &ComposeAsset) -> Result<Vec<u8>> {
@@ -950,13 +1137,133 @@ fn asset_row(row: &Row<'_>) -> rusqlite::Result<ComposeAsset> {
     })
 }
 
+fn undo_expired_error() -> CoreError {
+    CoreError::InvalidInput(
+        i18n::pick(
+            "邮件已开始发送，无法撤销",
+            "The message has already started sending and can no longer be undone",
+        )
+        .into(),
+    )
+}
+
+fn restore_held_batch_in_tx(
+    tx: &Connection,
+    batch_id: &str,
+    begin_session: bool,
+) -> Result<Draft> {
+    let mut statement = tx.prepare(
+        "SELECT id,state,smtp_accepted,batch_draft_json FROM outbox WHERE batch_id=?1 ORDER BY rowid",
+    )?;
+    let rows = statement
+        .query_map([batch_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    if rows.is_empty()
+        || rows
+            .iter()
+            .any(|(_, state, accepted, _)| state != "holding" || *accepted)
+    {
+        return Err(undo_expired_error());
+    }
+    let snapshot_json = rows
+        .iter()
+        .find_map(|(_, _, _, snapshot)| snapshot.as_deref())
+        .ok_or_else(undo_expired_error)?;
+    let snapshot: HeldBatchSnapshot = serde_json::from_str(snapshot_json).map_err(|_| {
+        CoreError::Internal(
+            i18n::pick("无法还原待发草稿", "Could not restore the held draft").into(),
+        )
+    })?;
+    // Re-insert original draft compose_assets BEFORE deleting copy assets so blob refcounts never drop to zero.
+    for record in snapshot.assets {
+        let asset: ComposeAsset = record.into();
+        tx.execute(
+            "INSERT OR IGNORE INTO compose_assets(id,compose_id,account_id,sha256,filename,mime_type,size,inline)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                asset.id,
+                snapshot.draft.id,
+                snapshot.draft.account_id,
+                asset.hash,
+                asset.filename,
+                asset.mime_type,
+                asset.size,
+                asset.inline
+            ],
+        )?;
+    }
+    for (copy_id, _, _, _) in &rows {
+        tx.execute("DELETE FROM compose_assets WHERE compose_id=?1", [copy_id])?;
+    }
+    tx.execute("DELETE FROM outbox WHERE batch_id=?1", [batch_id])?;
+    tx.execute(
+        "DELETE FROM separate_draft_submissions WHERE draft_id=?1",
+        [batch_id],
+    )?;
+    persist_draft(tx, &snapshot.draft, false)?;
+    if begin_session {
+        edit_sessions::begin_session_in(tx, &snapshot.draft, "outbox")?;
+    }
+    Ok(snapshot.draft)
+}
+
+fn revert_holding_in_tx(tx: &Connection, account_id: Option<&str>) -> Result<Vec<String>> {
+    let mut affected = Vec::new();
+    let mut batch_stmt = tx.prepare(
+        "SELECT DISTINCT batch_id FROM outbox
+         WHERE batch_id IS NOT NULL AND state='holding' AND smtp_accepted=0
+           AND (?1 IS NULL OR account_id=?1)",
+    )?;
+    let batch_ids = batch_stmt
+        .query_map([account_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(batch_stmt);
+    for batch_id in batch_ids {
+        if let Ok(draft) = restore_held_batch_in_tx(tx, &batch_id, false) {
+            affected.push(draft.account_id);
+        }
+    }
+    let mut single_stmt = tx.prepare(
+        "SELECT id FROM outbox
+         WHERE state='holding' AND smtp_accepted=0 AND (?1 IS NULL OR account_id=?1)",
+    )?;
+    let single_ids = single_stmt
+        .query_map([account_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(single_stmt);
+    for id in single_ids {
+        if let Some(draft) = tx
+            .query_row(
+                "DELETE FROM outbox WHERE id=?1 AND state='holding' AND smtp_accepted=0 RETURNING draft_json",
+                [&id],
+                |row| decode_json::<Draft>(row, 0),
+            )
+            .optional()?
+        {
+            persist_draft(tx, &draft, false)?;
+            affected.push(draft.account_id);
+        }
+    }
+    Ok(affected)
+}
+
 pub fn recover_outbox(database: &Database) -> Result<()> {
     recover_outbox_for(database, None)
 }
 
 pub(crate) fn recover_outbox_for(database: &Database, account_id: Option<&str>) -> Result<()> {
     database.with_connection(|db| {
-        db.execute(
+        let tx = db.transaction()?;
+        revert_holding_in_tx(&tx, account_id)?;
+        tx.execute(
             "UPDATE outbox SET state='uncertain',last_error=?2
             WHERE state='sending' AND smtp_accepted=0 AND (?1 IS NULL OR account_id=?1)",
             params![account_id, i18n::pick(
@@ -964,16 +1271,17 @@ pub(crate) fn recover_outbox_for(database: &Database, account_id: Option<&str>) 
                 "The app closed while sending. Check whether the message was delivered before trying again.",
             )],
         )?;
-        db.execute("UPDATE outbox SET state='queued' WHERE (state='preparing' OR (state='sending' AND smtp_accepted=1)) AND (?1 IS NULL OR account_id=?1)", [account_id])?;
-        db.execute(
+        tx.execute("UPDATE outbox SET state='queued' WHERE (state='preparing' OR (state='sending' AND smtp_accepted=1)) AND (?1 IS NULL OR account_id=?1)", [account_id])?;
+        tx.execute(
             "UPDATE outbox SET state='queued',next_attempt_at=0,last_error=NULL
             WHERE smtp_accepted=1 AND state IN ('retry','failed') AND (?1 IS NULL OR account_id=?1)
             AND account_id IN (SELECT id FROM accounts WHERE provider='qq')",
             [account_id],
         )?;
-        db.execute("DELETE FROM compose_assets WHERE created_at<unixepoch()-86400
+        tx.execute("DELETE FROM compose_assets WHERE created_at<unixepoch()-86400
             AND NOT EXISTS(SELECT 1 FROM draft_edit_sessions WHERE draft_id=compose_id)
             AND NOT EXISTS(SELECT 1 FROM drafts WHERE id=compose_id) AND NOT EXISTS(SELECT 1 FROM outbox WHERE id=compose_id)", [])?;
+        tx.commit()?;
         Ok(())
     })
 }

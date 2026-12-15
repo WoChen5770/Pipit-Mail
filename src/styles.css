@@ -1018,6 +1018,104 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 .reader-sender-address { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
 .reader-sender-email { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reader-address { font-size: 12px; color: var(--muted-foreground); line-height: 1.55; }
+.reader-recipients { display: grid; gap: 1px; min-width: 0; }
+.reader-recipient-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+.reader-recipient-label { flex: 0 0 auto; white-space: nowrap; padding-right: 2px; }
+.reader-recipient-list { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; }
+.reader-recipient-row[data-expanded="false"] .reader-recipient-list { flex: 0 1 auto; flex-wrap: nowrap; }
+.reader-recipient-row[data-expanded="true"] .reader-recipient-list { flex: 1 1 auto; }
+.reader-recipient-sep { flex: 0 0 auto; white-space: pre; -webkit-user-select: none; user-select: none; }
+.reader-recipient {
+  flex: 0 0 auto;
+  min-width: 0;
+  margin: 0;
+  margin-block: -1px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  white-space: nowrap;
+  text-align: left;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.reader-recipient:hover { background: var(--nav-hover-bg); color: var(--foreground); }
+.reader-recipient:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; color: var(--foreground); }
+.reader-recipient-clip { flex: 0 1 auto !important; overflow: hidden; text-overflow: ellipsis; }
+.reader-recipient-row[data-expanded="true"] .reader-recipient { flex: 0 1 auto; white-space: normal; overflow-wrap: anywhere; }
+.reader-recipient-more, .reader-recipient-collapse {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 1px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font: inherit;
+  line-height: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reader-recipient-more { color: var(--primary); font-weight: 650; letter-spacing: 0.02em; }
+.reader-recipient-collapse { margin-left: 4px; color: var(--muted-foreground); text-decoration: underline; text-underline-offset: 2px; }
+.reader-recipient-more:hover, .reader-recipient-collapse:hover { background: var(--accent); color: var(--primary); }
+.reader-recipient-more:focus-visible, .reader-recipient-collapse:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.reader-recipient-measure {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.reader-recipient-measure .reader-recipient-list { flex: 0 0 auto; flex-wrap: nowrap; }
+.reader-recipient-measure .reader-recipient { flex: 0 0 auto; white-space: nowrap; }
+.reader-recipient-prompt {
+  position: fixed;
+  z-index: 66;
+  width: min(276px, calc(100vw - 16px));
+  padding: 12px 12px 10px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+.reader-recipient-prompt-title { margin: 0; font-size: 12.5px; font-weight: 620; line-height: 1.4; }
+.reader-recipient-prompt-target {
+  display: grid;
+  gap: 2px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--subtle-surface);
+}
+.reader-recipient-prompt-name { color: var(--foreground); font-size: 12.5px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.reader-recipient-prompt-address { color: var(--muted-foreground); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.reader-recipient-prompt-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
 .reader-time { margin-left: auto; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .reader-group {
@@ -1526,6 +1624,11 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 input[type="checkbox"] { accent-color: var(--primary); }
 
 .app-error { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 16px; max-width: min(90vw, 540px); padding: 10px 16px; color: var(--foreground); background: var(--background); border: 1px solid var(--destructive); border-radius: 9px; z-index: 60; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.16); }
+.undo-send-toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; max-width: min(92vw, 560px); padding: 9px 14px; color: var(--foreground); background: var(--background); border: 1px solid var(--border); border-radius: 10px; z-index: 58; box-shadow: 0 8px 26px rgba(0, 0, 0, 0.16); font-size: 13px; }
+.undo-send-toast[data-offset="true"] { bottom: 72px; }
+.undo-send-toast-text { min-width: 0; flex: 1; font-variant-numeric: tabular-nums; }
+.undo-send-toast-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.pre-send-list { margin: 0 0 16px; padding-inline-start: 1.25rem; display: grid; gap: 6px; font-size: 13px; line-height: 1.55; color: var(--foreground); list-style: disc; }
 .compose-address-row {
   display: flex;
   align-items: flex-start;
@@ -1703,7 +1806,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .contact-action-delete:not([aria-disabled="true"]):hover { color: var(--destructive); }
 .contacts-pane :is(.contacts-categories button, .contact-column-sort, .contact-count, .contact-action, .contact-address, .contact-time):focus-visible,
 .correspondence-back:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.contact-tooltip {
+.contact-tooltip, .reader-recipient-tooltip {
   z-index: 65; max-width: min(380px, 90vw); padding: 6px 9px; border: 1px solid var(--border);
   border-radius: var(--field-radius); background: color-mix(in srgb, var(--background) 92%, transparent); color: var(--foreground);
   -webkit-backdrop-filter: blur(8px);

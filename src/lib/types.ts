@@ -16,6 +16,8 @@ export interface Preferences {
   fallback_poll_interval_seconds: number;
   draft_autosave_enabled: boolean;
   draft_autosave_interval_seconds: number | null;
+  undo_send_seconds: number;
+  pre_send_checks_enabled: boolean;
   load_remote_images: boolean;
   close_to_tray: boolean;
   close_to_tray_hint_shown: boolean;
@@ -227,7 +229,8 @@ export interface Draft {
 export interface ComposeAsset { id: string; filename: string; mime_type: string; size: number; inline: boolean }
 export interface DraftEditSession { session_id: string; draft_id: string; original: Draft | null }
 export interface DraftEditor { draft: Draft; session: DraftEditSession }
-export interface Outgoing { id: string; account_id: string; draft: Draft; state: string; last_error: string | null; smtp_accepted: boolean }
+export interface Outgoing { id: string; account_id: string; draft: Draft; state: string; last_error: string | null; smtp_accepted: boolean; hold_until: number | null; batch_id: string | null }
+export interface QueuedSend { id: string; account_id: string; subject: string; recipient_count: number; send_separately: boolean; hold_until: number | null }
 export type AttachmentCategory = "all" | "documents" | "images" | "archives" | "other";
 export type AttachmentSort = "newest" | "oldest" | "name" | "size";
 export interface AttachmentQuery { query?: string; account_id?: string; message_id?: string; category?: AttachmentCategory; sort?: AttachmentSort; offset?: number; limit: number }

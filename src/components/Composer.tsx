@@ -3,14 +3,15 @@ import type { MessageKey } from "../lib/i18n/types";
 import { lazy, Suspense, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { flushSync } from "react-dom";
-import { ImagePlus, Paperclip, RefreshCw, Send, Signature as SignatureIcon, X } from "lucide-react";
+import { ImagePlus, Paperclip, RefreshCw, Send, Signature as SignatureIcon, Undo2, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
+import { checkPreSend, type PreSendIssue } from "../lib/compose-guard";
 import { registerComposeQuitPreparation } from "../lib/compose-quit";
 import { draftAutosaveDelay, sameDraftContent } from "../lib/compose-policy";
 import { command, native } from "../lib/ipc";
 import { automaticSignature, replyRecipients, replySender, restoreSignature, senderAvailable, senderIdentity, signatureOnAccountChange } from "../lib/compose-identity";
 import { composeEditorHtml, hasSignatureContent, placeSignature, signatureAttribute, splitComposeHtml } from "../lib/compose-signature";
-import type { Account, AccountAlias, AccountSignature, ComposeAsset, ComposeKind, Draft, DraftEditSession, DraftEditor, MailAddress, Outgoing, ReadingMessage } from "../lib/types";
+import type { Account, AccountAlias, AccountSignature, ComposeAsset, ComposeKind, Draft, DraftEditSession, DraftEditor, MailAddress, Outgoing, QueuedSend, ReadingMessage } from "../lib/types";
 import { useWorkspace } from "../store";
 import type { EditorHandle } from "./Editor";
 import { Button } from "./ui/button";
@@ -112,7 +113,7 @@ function initialize(id: string, request: ComposeRequest, accounts: Account[], al
     ...automaticSignature(signatures, global, accountId), sender, kind: request.kind, updated_at: 0, send_separately: false };
 }
 
-interface ComposerProps { request: ComposeRequest; onClose: () => void }
+interface ComposerProps { request: ComposeRequest; onClose: () => void; onQueued?: (queued: QueuedSend) => void }
 
 export function Composer(props: ComposerProps) {
   const { request } = props;
@@ -122,7 +123,7 @@ export function Composer(props: ComposerProps) {
   return <ComposeWindow key={key} {...props} />;
 }
 
-function ComposeWindow({ request, onClose }: ComposerProps) {
+function ComposeWindow({ request, onClose, onQueued }: ComposerProps) {
   const { t } = useI18n();
   const accounts = useAppStore((state) => state.accounts);
   const aliases = useAppStore((state) => state.aliases);
@@ -190,7 +191,7 @@ function ComposeWindow({ request, onClose }: ComposerProps) {
     }}
     title={kind === "forward" ? t("compose.forwardTitle") : kind === "new" ? t("compose.title") : t("compose.replyTitle")} variant="compose">
     {settings ? <ComposeForm request={request} accounts={accounts} aliases={aliases} {...settings}
-      session={session} handle={form} onClose={onClose} />
+      session={session} handle={form} onClose={onClose} onQueued={onQueued} />
       : loadError ? <div className="mt-4 space-y-3">
         <p role="alert" className="text-sm text-destructive">{loadError}</p>
         <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>{t("common.retry")}</Button>
@@ -198,9 +199,9 @@ function ComposeWindow({ request, onClose }: ComposerProps) {
   </Dialog>;
 }
 
-function ComposeForm({ request, accounts, aliases, signatures, global, initialDraft, session, handle, onClose }: {
+function ComposeForm({ request, accounts, aliases, signatures, global, initialDraft, session, handle, onClose, onQueued }: {
   request: ComposeRequest; accounts: Account[]; aliases: AccountAlias[]; signatures: AccountSignature[]; global: string; onClose: () => void;
-  initialDraft: Draft; session: ComposeSession; handle: Ref<ComposeFormHandle>;
+  onQueued?: (queued: QueuedSend) => void; initialDraft: Draft; session: ComposeSession; handle: Ref<ComposeFormHandle>;
 }) {
   const { t, formatNumber } = useI18n();
   const [draft, setDraft] = useState(initialDraft);
@@ -213,7 +214,9 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
   const [confirmClose, setConfirmClose] = useState(false);
   const [closeError, setCloseError] = useState("");
   const [attachmentToRemove, setAttachmentToRemove] = useState<{ id: string; filename: string } | null>(null);
-  const autosaveDelay = draftAutosaveDelay(useAppStore((state) => state.preferences));
+  const [preSendIssues, setPreSendIssues] = useState<PreSendIssue[] | null>(null);
+  const preferences = useAppStore((state) => state.preferences);
+  const autosaveDelay = draftAutosaveDelay(preferences);
   const input = draft.recipient_input ?? emptyRecipientInput;
   const [showCc, setShowCc] = useState(() => Boolean(draft.cc.length || input.cc));
   const [showBcc, setShowBcc] = useState(() => Boolean(draft.bcc.length || input.bcc));
@@ -398,14 +401,48 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
       return closed;
     },
   }));
-  const send = () => runAction(true, async () => {
+  const recipientError = (snapshot: Draft) => {
+    if (Object.values(snapshot.recipient_input ?? emptyRecipientInput).some((value) => value.trim())) return t("compose.invalidRecipient");
+    if (!snapshot.to.length && !snapshot.cc.length && !snapshot.bcc.length) return t("compose.addRecipientFirst");
+    return "";
+  };
+  const performSend = () => runAction(true, async () => {
     const snapshot = current.current;
-    if ((!snapshot.to.length && !snapshot.cc.length && !snapshot.bcc.length) ||
-        Object.values(snapshot.recipient_input ?? emptyRecipientInput).some((value) => value.trim())) {
-      throw new Error(t("compose.addRecipientFirst"));
-    }
-    await command("queue_send", { draft: snapshot, sessionId: token() });
+    const recipientIssue = recipientError(snapshot);
+    if (recipientIssue) throw new Error(recipientIssue);
+    const queued = await command("queue_send", { draft: snapshot, sessionId: token() });
+    onQueued?.(queued);
   });
+  const send = () => {
+    if (actionBlocked()) return;
+    setError("");
+    if (composing.current || editor.current?.flush() === false) {
+      setError(t("compose.finishInput"));
+      return;
+    }
+    const snapshot = current.current;
+    const recipientIssue = recipientError(snapshot);
+    if (recipientIssue) {
+      setError(recipientIssue);
+      return;
+    }
+    const assetById = assets ? new Map(assets.map((item) => [item.id, item])) : null;
+    const nonInlineAttachmentCount = snapshot.asset_ids.filter((id) => {
+      const asset = assetById?.get(id);
+      return asset ? !asset.inline : true;
+    }).length;
+    const issues = checkPreSend({
+      subject: snapshot.subject,
+      html: snapshot.html,
+      nonInlineAttachmentCount,
+      enabled: preferences.pre_send_checks_enabled,
+    });
+    if (issues.length) {
+      setPreSendIssues(issues);
+      return;
+    }
+    void performSend().catch(() => {});
+  };
 
   const { attachments, attachmentBytes } = useMemo(() => {
     const assetById = assets ? new Map(assets.map((item) => [item.id, item])) : null;
@@ -588,6 +625,32 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
         </div>
       </footer>
     </div>
+    {preSendIssues && <Dialog open title={t("compose.preSendTitle")}
+      description={t("compose.preSendDescription")}
+      onOpenChange={(open) => { if (!open) setPreSendIssues(null); }}>
+      <ul className="pre-send-list">
+        {preSendIssues.map((issue) => (
+          <li key={issue.kind}>
+            {issue.kind === "missing_attachment"
+              ? t("compose.preSendMissingAttachment")
+              : t("compose.preSendMissingSubject")}
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap justify-end gap-2">
+        {preSendIssues.some((issue) => issue.kind === "missing_attachment") && (
+          <Button type="button" variant="outline" size="sm" disabled={busy || assets === null || overLimit} onClick={() => {
+            setPreSendIssues(null);
+            pick(false);
+          }}><Paperclip />{t("compose.preSendAddAttachment")}</Button>
+        )}
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setPreSendIssues(null)}>{t("compose.keepEditing")}</Button>
+        <Button type="button" size="sm" disabled={busy} onClick={() => {
+          setPreSendIssues(null);
+          void performSend().catch(() => {});
+        }}>{t("compose.preSendSendAnyway")}</Button>
+      </div>
+    </Dialog>}
     {attachmentToRemove && <Dialog open title={t("compose.removeAttachment")}
       description={t("compose.removeAttachmentConfirm", { name: attachmentToRemove.filename })}
       onOpenChange={(open) => { if (!open) setAttachmentToRemove(null); }}>
@@ -612,13 +675,14 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
 }
 
 const mailStates: ReadonlyMap<string, MessageKey> = new Map(Object.entries({
-  queued: "compose.outboxQueued", preparing: "compose.outboxPreparing", sending: "compose.outboxSending",
+  holding: "compose.outboxHolding", queued: "compose.outboxQueued", preparing: "compose.outboxPreparing", sending: "compose.outboxSending",
   retry: "compose.outboxRetry", failed: "compose.outboxFailed", uncertain: "compose.outboxUncertain",
 } satisfies Record<string, MessageKey>));
 
 export function Outbox({ onEdit }: { onEdit: (editor: DraftEditor) => void }) {
   const { t, formatNumber } = useI18n();
   const [items, setItems] = useState<Outgoing[]>([]);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const revision = useWorkspace((state) => state.revision);
   const { accounts, setError } = useAppStore(useShallow((state) => ({ accounts: state.accounts, setError: state.setError })));
   useEffect(() => {
@@ -627,23 +691,50 @@ export function Outbox({ onEdit }: { onEdit: (editor: DraftEditor) => void }) {
     void command("list_outbox").then((rows) => { if (live) setItems(rows); }).catch((error: Error) => { if (live) setError(error.message); });
     return () => { live = false; };
   }, [revision, setError]);
+  const hasHolding = items.some((item) => item.state === "holding");
+  useEffect(() => {
+    if (!hasHolding) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const interval = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(interval);
+  }, [hasHolding]);
   return <main className="utility-pane">
     <header className="pane-header" data-tauri-drag-region><h1>{t("navigation.outbox")}</h1></header>
     {!items.length && <div className="empty-state"><Send size={26} /><p>{t("compose.outboxEmpty")}</p></div>}
     <div className="utility-scroll space-y-2">
       {items.map((item) => {
+        const holding = item.state === "holding";
         const active = item.state === "sending" || item.state === "preparing";
         const account = accounts.find((account) => account.id === item.account_id);
         const recipients = [...item.draft.to, ...item.draft.cc, ...item.draft.bcc];
         const firstRecipient = recipients[0]?.address;
         const statusKey = mailStates.get(item.state);
+        const remaining = holding && item.hold_until !== null ? Math.max(0, item.hold_until - nowSec) : 0;
+        const statusLabel = item.smtp_accepted
+          ? t("compose.outboxAccepted")
+          : holding && remaining > 0
+            ? t("compose.outboxHoldingCountdown", { seconds: formatNumber(remaining) })
+            : statusKey ? t(statusKey) : item.state;
+        const targetId = item.batch_id ?? item.id;
         return <article className="utility-card" key={item.id}>
           <div className="min-w-0 flex-1 space-y-1"><h2 className="truncate text-sm font-semibold">{item.draft.subject || t("common.noSubject")}</h2>
             {firstRecipient && <p className="break-all text-xs">{recipients.length > 1 ? t("compose.outboxRecipients", { firstRecipient, count: formatNumber(recipients.length) }) : t("compose.quoteTo", { recipients: firstRecipient })}</p>}
-            <p className="break-all text-xs text-muted-foreground">{item.draft.sender?.email ?? account?.email} · {item.smtp_accepted ? t("compose.outboxAccepted") : statusKey ? t(statusKey) : item.state}</p>
+            <p className="break-all text-xs text-muted-foreground">{item.draft.sender?.email ?? account?.email} · {statusLabel}</p>
             {item.last_error && <p className="text-xs text-destructive">{item.last_error}</p>}
           </div>
-          {!active && <>
+          {holding ? <>
+            <Button variant="outline" size="sm" onClick={() => {
+              void command("undo_held_send", { id: targetId }).then((editor) => {
+                useWorkspace.getState().invalidate();
+                onEdit(editor);
+              }).catch((error: Error) => setError(error.message));
+            }}><Undo2 />{t("compose.undoSend")}</Button>
+            <Button variant="ghost" size="sm" onClick={() => {
+              void command("send_held_now", { id: targetId }).then(() => {
+                useWorkspace.getState().invalidate();
+              }).catch((error: Error) => setError(error.message));
+            }}><Send />{t("compose.sendNow")}</Button>
+          </> : !active && <>
             <Button variant="outline" size="sm" onClick={() => void command("retry_outbox", { id: item.id }).catch((error: Error) => setError(error.message))}><RefreshCw />{t("common.retry")}</Button>
             {!item.smtp_accepted && <Button variant="ghost" size="sm" onClick={() => {
               void command("edit_outbox", { id: item.id }).then(onEdit).catch((error: Error) => setError(error.message));

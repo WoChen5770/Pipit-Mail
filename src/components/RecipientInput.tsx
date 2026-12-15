@@ -93,12 +93,15 @@ export function RecipientAddresses({ label, values, text, change, changeText, in
       if (event.currentTarget.contains(event.relatedTarget)) return;
       setFocused(false);
       setOpen(false);
-      setError("");
+      addManual();
     }}>
       <div className="compose-address-box">
         {values.map((entry, index) => <span className="address-chip" key={addressKey(entry.address)} title={entry.address}>
           <span className="min-w-0 truncate">{entry.name || entry.address}</span>
-          <button type="button" aria-label={t("compose.removeNamed", { name: entry.address })} disabled={disabled} onClick={() => change(values.filter((_, at) => at !== index))}><X size={12} /></button>
+          <button type="button" aria-label={t("compose.removeNamed", { name: entry.address })} disabled={disabled} onClick={() => {
+            change(values.filter((_, at) => at !== index));
+            input.current?.focus();
+          }}><X size={12} /></button>
         </span>)}
         <input ref={input} id={id} className="compose-address-input" value={preedit ?? text} disabled={disabled} autoFocus={autoFocus}
           placeholder={values.length ? undefined : t("compose.recipientPlaceholder")}

@@ -4,16 +4,18 @@ import { useShallow } from "zustand/react/shallow";
 import { AttachmentCenter, MessageAttachments } from "./components/Attachments";
 import type { ComposeRequest } from "./components/Composer";
 import { changeMail, MailDeletionConfirmation } from "./components/MailActions";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Send, Undo2 } from "lucide-react";
 import { Reader, type ReplyMode } from "./components/Reader";
 import { Button } from "./components/ui/button";
+import { Dialog } from "./components/ui/dialog";
 import { MailboxPanes } from "./components/MessageList";
 import { Sidebar } from "./components/Sidebar";
 import { WindowsTitleBar } from "./components/WindowsTitleBar";
 import { useAppLifecycle, useAppStore } from "./lib/app-state";
+import { registerHeldSendQuitPreparation } from "./lib/compose-quit";
 import { draftItemKey, draftItemTarget, type DraftItem } from "./lib/drafts";
 import { command, native, onCoreEvent } from "./lib/ipc";
-import type { DraftEditor, ReadingMessage } from "./lib/types";
+import type { DraftEditor, MailAddress, QueuedSend, ReadingMessage } from "./lib/types";
 import { useWorkspace } from "./store";
 
 const Settings = lazy(() => import("./components/Settings").then((m) => ({ default: m.Settings })));
@@ -174,7 +176,7 @@ function useMailEvents() {
 }
 
 export function App() {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   useAppLifecycle();
   const pendingTodoCount = useMailEvents();
   const { error, setError, settingsOpen, preferences, updatePreferences, accounts, accountForm, setAccountForm } = useAppStore(useShallow((state) => ({
@@ -212,6 +214,13 @@ export function App() {
     if (accountForm !== null) setAccountDialogVisited(true);
   }, [accountForm]);
   const [composeRequest, setComposeRequest] = useState<ComposeRequest | null>(null);
+  const [heldSends, setHeldSends] = useState<QueuedSend[]>([]);
+  const heldSendsRef = useRef<QueuedSend[]>(heldSends);
+  heldSendsRef.current = heldSends;
+  const [heldNowSec, setHeldNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [heldActionBusy, setHeldActionBusy] = useState(false);
+  const [quitHeldPrompt, setQuitHeldPrompt] = useState<{ count: number; resolve: (proceed: boolean) => void } | null>(null);
+  const quitHeldBeginRef = useRef<(() => Promise<void>) | null>(null);
   const composeVersion = useRef(0);
   const pendingDraftOpens = useRef(new Set<string>());
   const [openingDrafts, setOpeningDrafts] = useState<ReadonlySet<string>>(() => new Set());
@@ -219,6 +228,47 @@ export function App() {
   const [sidebar, setSidebar] = useState<number | null>(null);
   const [list, setList] = useState<number | null>(null);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    if (!heldSends.length) return;
+    const tick = () => {
+      const now = Math.floor(Date.now() / 1000);
+      setHeldNowSec(now);
+      let pruned = false;
+      setHeldSends((current) => {
+        const next = current.filter((item) => item.hold_until !== null && item.hold_until > now - 1);
+        if (next.length !== current.length) pruned = true;
+        return next.length === current.length ? current : next;
+      });
+      if (pruned) useWorkspace.getState().invalidate();
+    };
+    const interval = window.setInterval(tick, 1000);
+    return () => window.clearInterval(interval);
+  }, [heldSends.length]);
+  useEffect(() => {
+    return registerHeldSendQuitPreparation(async (signal, beginOperation) => {
+      const now = Math.floor(Date.now() / 1000);
+      const active = heldSendsRef.current.filter((item) => item.hold_until !== null && item.hold_until > now);
+      if (!active.length) return true;
+      quitHeldBeginRef.current = beginOperation;
+      return await new Promise<boolean>((resolve) => {
+        const onAbort = () => {
+          quitHeldBeginRef.current = null;
+          setQuitHeldPrompt(null);
+          resolve(false);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        setQuitHeldPrompt({
+          count: active.length,
+          resolve: (proceed) => {
+            signal.removeEventListener("abort", onAbort);
+            quitHeldBeginRef.current = null;
+            setQuitHeldPrompt(null);
+            resolve(proceed);
+          },
+        });
+      });
+    });
+  }, []);
   useEffect(() => {
     let frame: number | null = null;
     const resize = () => {
@@ -244,7 +294,7 @@ export function App() {
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
-  const traySuspendBlocked = Boolean(composeRequest || settingsOpen || accountForm !== null || openingDrafts.size > 0 || summaryBusy);
+  const traySuspendBlocked = Boolean(composeRequest || settingsOpen || accountForm !== null || openingDrafts.size > 0 || summaryBusy || heldSends.length > 0 || quitHeldPrompt !== null);
   useEffect(() => {
     if (!native) return;
     void command("set_tray_suspend_blocked", { blocked: traySuspendBlocked }).catch(() => {});
@@ -272,7 +322,61 @@ export function App() {
   const handleReply = useCallback((kind: ReplyMode, message: ReadingMessage) => {
     compose({ kind, message });
   }, [compose]);
+  const handleCompose = useCallback((recipient: MailAddress) => {
+    compose({ kind: "new", recipient });
+  }, [compose]);
   const editing = useCallback((editor: DraftEditor) => showComposer(editor), [showComposer]);
+  const handleQueued = useCallback((queued: QueuedSend) => {
+    if (queued.hold_until === null) return;
+    setHeldNowSec(Math.floor(Date.now() / 1000));
+    setHeldSends((current) => [queued, ...current.filter((item) => item.id !== queued.id)]);
+  }, []);
+  const undoHeldSend = useCallback(async (id: string) => {
+    setHeldActionBusy(true);
+    try {
+      const editor = await command("undo_held_send", { id });
+      setHeldSends((current) => current.filter((item) => item.id !== id));
+      useWorkspace.getState().invalidate();
+      editing(editor);
+    } catch (failure) {
+      setHeldSends((current) => current.filter((item) => item.id !== id));
+      useWorkspace.getState().invalidate();
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setHeldActionBusy(false);
+    }
+  }, [editing, setError]);
+  const sendHeldNow = useCallback(async (id: string) => {
+    setHeldActionBusy(true);
+    try {
+      await command("send_held_now", { id });
+      setHeldSends((current) => current.filter((item) => item.id !== id));
+      useWorkspace.getState().invalidate();
+    } catch (failure) {
+      setHeldSends((current) => current.filter((item) => item.id !== id));
+      useWorkspace.getState().invalidate();
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setHeldActionBusy(false);
+    }
+  }, [setError]);
+  const handleQuitHeldAction = useCallback(async (action: "send" | "revert") => {
+    if (!quitHeldPrompt) return;
+    setHeldActionBusy(true);
+    try {
+      await quitHeldBeginRef.current?.();
+      if (action === "send") await command("send_all_held_now");
+      else await command("revert_all_held_to_drafts");
+      setHeldSends([]);
+      useWorkspace.getState().invalidate();
+      quitHeldPrompt.resolve(true);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+      quitHeldPrompt.resolve(false);
+    } finally {
+      setHeldActionBusy(false);
+    }
+  }, [quitHeldPrompt, setError]);
   const openDraft = async (item: DraftItem, isCurrent: () => boolean) => {
     const key = draftItemKey(item);
     const pending = pendingDraftOpens.current;
@@ -338,7 +442,7 @@ export function App() {
             <Button autoFocus variant="ghost" size="sm" onClick={returnToSummary}><ArrowLeft />{t("workspace.returnToSummary")}</Button>
           </div>
           <Reader id={summarySource.messageId} effectiveFolderId={summarySource.folderId} uiStyle={uiStyle} initialContent="body"
-            onReply={handleReply}
+            onReply={handleReply} onCompose={handleCompose}
             renderAttachments={renderMessageAttachments} />
         </div>}
       </div>}
@@ -349,20 +453,45 @@ export function App() {
             <Button autoFocus variant="ghost" size="sm" onClick={returnToTodo}><ArrowLeft />{t("workspace.returnToTodo")}</Button>
           </div>
           <Reader id={todoSource.message_id} effectiveFolderId={todoSource.folder_id} uiStyle={uiStyle}
-            onReply={handleReply}
+            onReply={handleReply} onCompose={handleCompose}
             renderAttachments={renderMessageAttachments} />
         </div>}
       </> : view === "outbox" ? <Suspense fallback={null}><Outbox onEdit={editing} /></Suspense> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
-        <Suspense fallback={null}><Contacts searchInput={searchInput} onCompose={(recipient) => compose({ kind: "new", recipient })} /></Suspense> : view === "drafts" ?
+        <Suspense fallback={null}><Contacts searchInput={searchInput} onCompose={handleCompose} /></Suspense> : view === "drafts" ?
         draftScope && <Suspense fallback={null}><Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} width={listWidth}
           divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} /></Suspense> :
-        <MailboxPanes view={view} width={listWidth} searchInput={searchInput} uiStyle={uiStyle} onReply={handleReply}
+        <MailboxPanes view={view} width={listWidth} searchInput={searchInput} uiStyle={uiStyle} onReply={handleReply} onCompose={handleCompose}
           divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} />}
     </div>
     {(settingsOpen || settingsVisited) && <Suspense fallback={null}><Settings /></Suspense>}
     {(accountForm !== null || accountDialogVisited) && <Suspense fallback={null}><AccountDialog /></Suspense>}
-    {composeRequest && <Suspense fallback={null}><Composer request={composeRequest} onClose={() => setComposeRequest(null)} /></Suspense>}
+    {composeRequest && <Suspense fallback={null}><Composer request={composeRequest} onClose={() => setComposeRequest(null)} onQueued={handleQueued} /></Suspense>}
+    {quitHeldPrompt && <Dialog open title={t("compose.quitHeldTitle")}
+      description={t("compose.quitHeldDescription", { count: formatNumber(quitHeldPrompt.count) })}
+      onOpenChange={(open) => { if (!open && !heldActionBusy) quitHeldPrompt.resolve(false); }}>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button type="button" variant="ghost" size="sm" disabled={heldActionBusy} onClick={() => quitHeldPrompt.resolve(false)}>{t("common.cancel")}</Button>
+        <Button type="button" variant="outline" size="sm" disabled={heldActionBusy} onClick={() => void handleQuitHeldAction("revert")}>{t("compose.quitRevertToDrafts")}</Button>
+        <Button type="button" size="sm" disabled={heldActionBusy} onClick={() => void handleQuitHeldAction("send")}>{t("compose.quitSendNow")}</Button>
+      </div>
+    </Dialog>}
     <MailDeletionConfirmation />
+    {heldSends.length > 0 && (() => {
+      const latest = heldSends[0];
+      const remaining = latest.hold_until !== null ? Math.max(0, latest.hold_until - heldNowSec) : 0;
+      const text = heldSends.length > 1
+        ? t("compose.undoToastMultiple", { count: formatNumber(heldSends.length), seconds: formatNumber(remaining) })
+        : latest.send_separately && latest.recipient_count > 1
+          ? t("compose.undoToastSeparate", { count: formatNumber(latest.recipient_count), seconds: formatNumber(remaining) })
+          : t("compose.undoToastSingle", { seconds: formatNumber(remaining) });
+      return <div role="status" aria-live="polite" className="undo-send-toast" data-offset={Boolean(error && !settingsOpen) || undefined}>
+        <span className="undo-send-toast-text">{text}</span>
+        <div className="undo-send-toast-actions">
+          <Button type="button" variant="outline" size="sm" disabled={heldActionBusy} onClick={() => void undoHeldSend(latest.id)}><Undo2 />{t("compose.undoSend")}</Button>
+          <Button type="button" variant="ghost" size="sm" disabled={heldActionBusy} onClick={() => void sendHeldNow(latest.id)}><Send />{t("compose.sendNow")}</Button>
+        </div>
+      </div>;
+    })()}
     {error && !settingsOpen && <div role="alert" className="app-error"><span>{error}</span><button className="text-muted-foreground" aria-label={t("workspace.dismissNotice")} onClick={() => setError(null)}>×</button></div>}
   </div>;
   return native && "__PIPIT_WINDOWS_TITLE_BAR__" in window

@@ -9,7 +9,7 @@ import { Select } from "./ui/select";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
 import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from "../lib/surface-motion";
-import { draftAutosaveIntervals } from "../lib/compose-policy";
+import { draftAutosaveIntervals, undoSendDelays } from "../lib/compose-policy";
 import type { Preferences, UiStyle } from "../lib/types";
 import { configurableUnifiedViews, type UnifiedView } from "../lib/unified-views";
 import { viewLabel } from "../store";
@@ -159,6 +159,15 @@ export function Settings() {
                 onValueChange={(value) => update({ draft_autosave_interval_seconds: value === "unset" ? null : Number(value) })}
                 options={[{ value: "unset", label: t("settings.intervalUnset") }, ...draftAutosaveIntervals.map((seconds) => ({ value: String(seconds), label: seconds < 60 ? formatInterval(seconds, "second") : formatInterval(seconds / 60, "minute") }))]} />
             </div>
+          </div>
+          <div className="settings-card">
+            <div className="settings-field-row">
+              <span><strong>{t("settings.undoSendDelay")}</strong><small>{t("settings.undoSendDelayDescription")}</small></span>
+              <Select className="settings-select" ariaLabel={t("settings.undoSendDelay")} value={String(preferences.undo_send_seconds)}
+                onValueChange={(value) => update({ undo_send_seconds: Number(value) })}
+                options={undoSendDelays.map((seconds) => ({ value: String(seconds), label: seconds === 0 ? t("settings.undoSendOff") : formatInterval(seconds, "second") }))} />
+            </div>
+            <Toggle label={t("settings.preSendChecks")} description={t("settings.preSendChecksDescription")} checked={preferences.pre_send_checks_enabled} onChange={(checked) => update({ pre_send_checks_enabled: checked })} />
           </div>
         </section>}
         {tab === "sync" && <section className="settings-section"><div className="settings-section-heading"><div><h2>{t("settings.sync")}</h2><p>{t("settings.syncDescription")}</p></div></div><div className="settings-card settings-form-grid"><div className="field-label"><span>{t("settings.folderSync")}</span><Select ariaLabel={t("settings.folderSync")} value={String(preferences.full_sync_interval_minutes)} onValueChange={(value) => update({ full_sync_interval_minutes: Number(value) })} options={intervalChoices(folderSyncMinutes, preferences.full_sync_interval_minutes).map((minutes) => ({ value: String(minutes), label: formatInterval(minutes, "minute") }))} /></div><div className="field-label"><span>{t("settings.inboxPoll")}</span><Select ariaLabel={t("settings.inboxPoll")} value={String(preferences.fallback_poll_interval_seconds)} onValueChange={(value) => update({ fallback_poll_interval_seconds: Number(value) })} options={intervalChoices(inboxPollSeconds, preferences.fallback_poll_interval_seconds).map((seconds) => ({ value: String(seconds), label: seconds % 60 === 0 ? formatInterval(seconds / 60, "minute") : formatInterval(seconds, "second") }))} /></div><p className="settings-help">{t("settings.idleHint")}</p></div><div className="settings-card"><Toggle label={t("settings.closeToTray")} checked={preferences.close_to_tray} onChange={(checked) => update({ close_to_tray: checked })} /><Toggle label={t("settings.muteMail")} checked={preferences.notifications_muted} onChange={(checked) => update({ notifications_muted: checked })} />{native && navigator.platform.startsWith("Mac") && <div className="settings-test"><Button type="button" variant="outline" size="sm" disabled={testingNotification} onClick={() => void testNotification()}>{testingNotification ? t("settings.testingNotification") : t("settings.testNotification")}</Button>{notificationNotice && <p role="status">{"key" in notificationNotice ? t(notificationNotice.key) : notificationNotice.error}</p>}</div>}</div></section>}
