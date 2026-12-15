@@ -16,9 +16,29 @@ use serde::{Deserialize, Serialize};
 use tauri::{http, AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+async fn query_db<T: Send + 'static>(
+    state: &AppState,
+    query: impl FnOnce(&pipit_core::database::Database) -> pipit_core::Result<T> + Send + 'static,
+) -> Result<T, IpcError> {
+    let database = state.database.clone();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || query(&database))
+            .await
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "无法读取本地邮件数据，请重试",
+                        "Could not read local mailbox data. Try again.",
+                    )
+                    .into(),
+                )
+            })??,
+    )
+}
+
 #[tauri::command]
-pub fn get_folders(state: State<'_, AppState>) -> Result<FolderList, IpcError> {
-    Ok(mailbox::folders(&state.database)?)
+pub async fn get_folders(state: State<'_, AppState>) -> Result<FolderList, IpcError> {
+    query_db(&state, mailbox::folders).await
 }
 
 #[tauri::command]
@@ -32,15 +52,15 @@ pub async fn change_folder(
 
 #[tauri::command]
 pub async fn get_sidebar_totals(state: State<'_, AppState>) -> Result<SidebarTotals, IpcError> {
-    Ok(mailbox::sidebar_totals(&state.database)?)
+    query_db(&state, mailbox::sidebar_totals).await
 }
 
 #[tauri::command]
-pub fn list_messages(
+pub async fn list_messages(
     state: State<'_, AppState>,
     request: MailListRequest,
 ) -> Result<Vec<MessageSummary>, IpcError> {
-    Ok(mailbox::messages(&state.database, &request)?)
+    query_db(&state, move |db| mailbox::messages(db, &request)).await
 }
 
 #[tauri::command]
@@ -48,7 +68,7 @@ pub async fn list_message_groups(
     state: State<'_, AppState>,
     request: MailListRequest,
 ) -> Result<Vec<GroupedMessage>, IpcError> {
-    Ok(mailbox::message_groups(&state.database, &request)?)
+    query_db(&state, move |db| mailbox::message_groups(db, &request)).await
 }
 
 #[derive(Deserialize)]
@@ -66,7 +86,7 @@ pub async fn list_selectable_messages(
 ) -> Result<Vec<SelectableMessage>, IpcError> {
     Ok(match scope {
         SelectionScope::Mailbox(request) => {
-            mailbox::selectable_messages(&state.database, &request)?
+            query_db(&state, move |db| mailbox::selectable_messages(db, &request)).await?
         }
         SelectionScope::Correspondence(scope) => {
             query_correspondence(&state, move |db| {
@@ -83,21 +103,24 @@ pub async fn list_selectable_messages(
                 })
                 .await?
             } else {
-                mailbox::selectable_search_messages(&state.database, &ids)?
+                query_db(&state, move |db| {
+                    mailbox::selectable_search_messages(db, &ids)
+                })
+                .await?
             }
         }
     })
 }
 
 #[tauri::command]
-pub fn get_inbox_counts(
+pub async fn get_inbox_counts(
     state: State<'_, AppState>,
     folder_id: Option<String>,
 ) -> Result<InboxCounts, IpcError> {
-    Ok(mailbox::inbox_counts(
-        &state.database,
-        folder_id.as_deref(),
-    )?)
+    query_db(&state, move |db| {
+        mailbox::inbox_counts(db, folder_id.as_deref())
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -127,7 +150,7 @@ pub async fn search_rows(
         })
         .await?
     } else {
-        mailbox::summaries(&state.database, &ids)?
+        query_db(&state, move |db| mailbox::summaries(db, &ids)).await?
     };
     let snippets = page
         .hits

@@ -861,18 +861,29 @@ pub fn inbox_counts(database: &Database, folder_id: Option<&str>) -> Result<Inbo
 }
 
 pub fn summaries(database: &Database, ids: &[String]) -> Result<Vec<MessageSummary>> {
-    database.with_connection(|db| {
-        let mut statement = db.prepare(&format!(
-            "SELECT {SUMMARY} FROM messages m WHERE m.id=?1 AND {VISIBLE} AND {NOT_MIRRORED_DRAFT}"
+    let limited: Vec<&String> = ids.iter().take(250).collect();
+    if limited.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids_json = serde_json::json!(&limited).to_string();
+    let by_id = database.with_connection(|db| {
+        let mut statement = db.prepare_cached(&format!(
+            "SELECT {SUMMARY} FROM messages m
+             WHERE m.id IN (SELECT value FROM json_each(?1))
+             AND {VISIBLE} AND {NOT_MIRRORED_DRAFT}"
         ))?;
-        let mut messages = Vec::with_capacity(ids.len());
-        for id in ids.iter().take(250) {
-            if let Some(message) = statement.query_row([id], summary_row).optional()? {
-                messages.push(message);
-            }
+        let rows = statement.query_map([ids_json], summary_row)?;
+        let mut map = HashMap::with_capacity(limited.len());
+        for row in rows {
+            let summary = row?;
+            map.insert(summary.id.clone(), summary);
         }
-        Ok(messages)
-    })
+        Ok(map)
+    })?;
+    Ok(limited
+        .into_iter()
+        .filter_map(|id| by_id.get(id).cloned())
+        .collect())
 }
 
 pub fn headers(database: &Database, id: &str) -> Result<MessageHeaders> {

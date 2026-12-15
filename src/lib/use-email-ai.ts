@@ -37,8 +37,12 @@ export function useEmailAiReader(messageId: string | null) {
     activeId.current = null;
     context.current.synchronize(null, { translate: null, summarize: null });
   }, []);
+  const summarizeEnabled = Boolean(routes.summarize);
   useEffect(() => {
-    if (!messageId) return;
+    if (!messageId || !summarizeEnabled) {
+      setStored(null);
+      return;
+    }
     let live = true;
     let generation = 0;
     let release: (() => void) | undefined;
@@ -51,7 +55,6 @@ export function useEmailAiReader(messageId: string | null) {
       });
     };
     refreshDigest.current = load;
-    void load();
     void onCoreEvent((event) => {
       if (event.type === "email_ai_digest_cache_cleared") {
         setStored({ id: messageId, digest: null });
@@ -59,13 +62,20 @@ export function useEmailAiReader(messageId: string | null) {
       } else if (event.type === "todos_changed" || (event.type === "email_ai_digest_changed" && event.message_id === messageId)) {
         void load();
       }
-    }).then((stop) => { if (live) { release = stop; void load(); } else stop(); }).catch(() => {});
+    }).then((stop) => {
+      if (live) {
+        release = stop;
+        void load();
+      } else stop();
+    }).catch(() => {
+      if (live) void load();
+    });
     return () => {
       live = false;
       refreshDigest.current = null;
       release?.();
     };
-  }, [messageId]);
+  }, [messageId, summarizeEnabled]);
 
   const run = async (action: EmailAiAction) => {
     const expected = routes[action];

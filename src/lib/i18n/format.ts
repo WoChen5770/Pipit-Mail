@@ -9,14 +9,19 @@ function dayNumber(value: Date) {
 
 function dateFormatter(locale: string, defaults: Intl.DateTimeFormatOptions) {
   const defaultFormatter = new Intl.DateTimeFormat(locale, defaults);
+  const byRef = new WeakMap<Intl.DateTimeFormatOptions, Intl.DateTimeFormat>();
   const formatters = new Map<string, Intl.DateTimeFormat>();
   return (value: DateValue, options?: Intl.DateTimeFormatOptions) => {
     if (!options) return defaultFormatter.format(value);
-    const key = JSON.stringify(options);
-    let formatter = formatters.get(key);
+    let formatter = byRef.get(options);
     if (!formatter) {
-      formatter = new Intl.DateTimeFormat(locale, options);
-      formatters.set(key, formatter);
+      const key = JSON.stringify(options);
+      formatter = formatters.get(key);
+      if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, options);
+        formatters.set(key, formatter);
+      }
+      byRef.set(options, formatter);
     }
     return formatter.format(value);
   };

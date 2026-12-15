@@ -1,6 +1,7 @@
 import type { MessageKey } from "../lib/i18n/types";
 import { useI18n } from "../lib/i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Archive, ArrowLeft, Inbox, Layers2, LoaderCircle, Paperclip, Search, Star, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
@@ -257,10 +258,15 @@ function listRowId(row: GroupedMessage) {
   return row.group ? messageGroupId(row.group) : row.id;
 }
 
+const DATE_OPTS_THIS_YEAR: Intl.DateTimeFormatOptions = { month: "numeric", day: "numeric" };
+const DATE_OPTS_OTHER_YEAR: Intl.DateTimeFormatOptions = { month: "numeric", day: "numeric", year: "numeric" };
+
 function dateLabel(date: Date, today: Date, { formatRelativeDate, formatTime }: ReturnType<typeof useI18n>) {
-  return date.toDateString() === today.toDateString()
-    ? formatTime(date)
-    : formatRelativeDate(date, today, { month: "numeric", day: "numeric", year: date.getFullYear() !== today.getFullYear() ? "numeric" : undefined });
+  const sameYear = date.getFullYear() === today.getFullYear();
+  if (sameYear && date.getMonth() === today.getMonth() && date.getDate() === today.getDate()) {
+    return formatTime(date);
+  }
+  return formatRelativeDate(date, today, sameYear ? DATE_OPTS_THIS_YEAR : DATE_OPTS_OTHER_YEAR);
 }
 
 const HTML_ENTITIES: Record<string, string> = {
@@ -608,8 +614,29 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
 }) {
   const i18n = useI18n();
   const { t, language, plural, formatNumber: formatCount } = i18n;
-  const { folders, folderId, filter, setFilter, search, setSearch, revision, contactRevision, selectedMessageId, selectMessage, selection, setSelection, toggleSelection, clearSelection, correspondence: contactScope, setCorrespondenceDirection, setView } = useWorkspace();
-  const { accounts, setAccountForm } = useAppStore();
+  const { folders, folderId, filter, setFilter, search, setSearch, revision, contactRevision, selectedMessageId, selectMessage, selection, setSelection, toggleSelection, clearSelection, correspondence: contactScope, setCorrespondenceDirection, setView } = useWorkspace(useShallow((state) => ({
+    folders: state.folders,
+    folderId: state.folderId,
+    filter: state.filter,
+    setFilter: state.setFilter,
+    search: state.search,
+    setSearch: state.setSearch,
+    revision: state.revision,
+    contactRevision: state.contactRevision,
+    selectedMessageId: state.selectedMessageId,
+    selectMessage: state.selectMessage,
+    selection: state.selection,
+    setSelection: state.setSelection,
+    toggleSelection: state.toggleSelection,
+    clearSelection: state.clearSelection,
+    correspondence: state.correspondence,
+    setCorrespondenceDirection: state.setCorrespondenceDirection,
+    setView: state.setView,
+  })));
+  const { accounts, setAccountForm } = useAppStore(useShallow((state) => ({
+    accounts: state.accounts,
+    setAccountForm: state.setAccountForm,
+  })));
   const showAvatars = useAppStore((state) => state.preferences.show_list_avatars);
   const query = search.trim();
   const correspondence = view === "correspondence" ? contactScope ?? undefined : undefined;

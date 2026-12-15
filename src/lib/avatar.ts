@@ -43,14 +43,32 @@ const palettes: Record<UiStyle, [string, string][]> = {
   ],
 };
 
+const textEncoder = new TextEncoder();
+const AVATAR_CACHE_LIMIT = 512;
+const avatarCache = new Map<string, { initial: string; background: string; color: string }>();
+
+function firstCodePointUpper(value: string): string {
+  const cp = value.codePointAt(0);
+  return cp === undefined ? "?" : String.fromCodePoint(cp).toLocaleUpperCase();
+}
+
 export function senderAvatar(address: string, name: string, style: UiStyle) {
-  const identity = (address.trim() || name.trim()).toLocaleLowerCase();
+  const trimmedAddress = address.trim();
+  const trimmedName = name.trim();
+  const cacheKey = `${style}\0${trimmedAddress}\0${trimmedName}`;
+  const cached = avatarCache.get(cacheKey);
+  if (cached) return cached;
+
+  const identity = (trimmedAddress || trimmedName).toLocaleLowerCase();
   let hash = 0x811c9dc5;
-  for (const byte of new TextEncoder().encode(identity)) {
+  for (const byte of textEncoder.encode(identity)) {
     hash ^= byte;
     hash = Math.imul(hash, 0x01000193);
   }
   const [background, color] = palettes[style][(hash >>> 0) & 7];
-  const source = name.trim() || address.split("@")[0]?.trim() || "?";
-  return { initial: Array.from(source)[0]?.toLocaleUpperCase() ?? "?", background, color };
+  const source = trimmedName || trimmedAddress.split("@")[0]?.trim() || "?";
+  const result = { initial: firstCodePointUpper(source), background, color };
+  if (avatarCache.size >= AVATAR_CACHE_LIMIT) avatarCache.clear();
+  avatarCache.set(cacheKey, result);
+  return result;
 }

@@ -156,9 +156,10 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, renderAttachm
 
   const active = message?.headers.id === id ? message : null;
   const activeAccountId = active?.headers.account_id;
-  const aliasAddresses = useAppStore((state) => JSON.stringify(
-    state.aliases.filter((alias) => alias.account_id === activeAccountId).map(({ id, email }) => [id, email]),
-  ));
+  const aliases = useAppStore((state) => state.aliases);
+  const aliasAddresses = useMemo(() => JSON.stringify(
+    aliases.filter((alias) => alias.account_id === activeAccountId).map(({ id, email }) => [id, email]),
+  ), [aliases, activeAccountId]);
   useEffect(() => {
     if (!id || !activeAccountId || !native) return;
     let live = true;

@@ -104,7 +104,19 @@ impl BlobStore {
         let lease = self.lease(format!("eml:{id}"))?;
         let path = self.eml_path(&id)?;
         let mut prepared_temp = None;
-        if !path.exists() {
+        let mut verified_existing = false;
+        if path.exists() {
+            let bytes = read_bounded(
+                zstd::stream::read::Decoder::new(File::open(&path)?)?,
+                MAX_EML_BYTES,
+            )?;
+            if bytes != raw {
+                return Err(CoreError::Storage(
+                    i18n::pick("邮件原文已存在且内容不同，不能覆盖归档", "The archived message already exists with different content and cannot be overwritten").into(),
+                ));
+            }
+            verified_existing = true;
+        } else {
             fs::create_dir_all(path.parent().ok_or_else(|| {
                 CoreError::InvalidInput(i18n::pick("归档路径无效", "Invalid archive path").into())
             })?)?;
@@ -126,7 +138,7 @@ impl BlobStore {
             prepared_temp = Some(temporary);
         }
         let db_result = self.database.with_connection(|connection| {
-            if path.exists() {
+            if !verified_existing && path.exists() {
                 if let Some(temp) = prepared_temp.take() {
                     let _ = fs::remove_file(temp);
                 }
@@ -224,7 +236,19 @@ impl BlobStore {
         let lease = self.lease(format!("attachment:{id}"))?;
         let path = self.attachment_path(&id)?;
         let mut prepared_temp = None;
-        if !path.exists() {
+        let mut verified_existing = false;
+        if path.exists() {
+            if fs::read(&path)? != bytes {
+                return Err(CoreError::Storage(
+                    i18n::pick(
+                        "附件缓存校验失败，请重新下载",
+                        "The cached attachment failed verification. Download it again.",
+                    )
+                    .into(),
+                ));
+            }
+            verified_existing = true;
+        } else {
             fs::create_dir_all(path.parent().ok_or_else(|| {
                 CoreError::InvalidInput(
                     i18n::pick("附件路径无效", "Invalid attachment path").into(),
@@ -247,7 +271,7 @@ impl BlobStore {
             prepared_temp = Some(temporary);
         }
         let db_result = self.database.with_connection(|connection| {
-            if path.exists() {
+            if !verified_existing && path.exists() {
                 if let Some(temp) = prepared_temp.take() {
                     let _ = fs::remove_file(temp);
                 }

@@ -1,5 +1,5 @@
 import { useI18n } from "../lib/i18n";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { command, native } from "../lib/ipc";
 import { addressKey, dedupeAddresses, parseManualRecipients } from "../lib/recipients";
@@ -36,7 +36,7 @@ export function RecipientAddresses({ label, values, text, change, changeText, in
   const [queryError, setQueryError] = useState(false);
   const contactRevision = useWorkspace((state) => state.contactRevision);
   const mailRevision = useWorkspace((state) => state.revision);
-  const exclude = JSON.stringify(values.map(({ address }) => addressKey(address)));
+  const exclude = useMemo(() => JSON.stringify(values.map(({ address }) => addressKey(address))), [values]);
   const term = text.trim();
   const [result, setResult] = useState<{ key: string; contacts: ContactSuggestions } | null>(null);
   const queryKey = JSON.stringify([term, exclude, includeMail, contactRevision, mailRevision]);

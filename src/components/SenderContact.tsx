@@ -40,7 +40,6 @@ export function SenderContactAction({ messageId }: { messageId: string }) {
   const [sender, setSender] = useState<MessageContact | null>(null);
   const [saving, setSaving] = useState<MessageContact | null>(null);
   const contactRevision = useWorkspace((state) => state.contactRevision);
-  const mailRevision = useWorkspace((state) => state.revision);
   const openContact = useWorkspace((state) => state.openContact);
   const accounts = useAppStore((state) => state.accounts);
   const setError = useAppStore((state) => state.setError);
@@ -50,7 +49,7 @@ export function SenderContactAction({ messageId }: { messageId: string }) {
     void command("get_message_contact", { messageId }).then((result) => { if (live) setSender(result); })
       .catch((reason: Error) => { if (live) { setSender(null); setError(reason.message); } });
     return () => { live = false; };
-  }, [messageId, contactRevision, mailRevision, accounts, setError]);
+  }, [messageId, contactRevision, accounts, setError]);
   if (!sender) return null;
   return <>
     {sender.contact ? <button type="button" className="reader-contact-action" aria-label={t("contacts.viewContact")} title={t("contacts.viewContact")} onClick={() => openContact(sender.contact!.id)}><UsersRound size={14} aria-hidden="true" /></button>

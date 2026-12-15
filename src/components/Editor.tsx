@@ -36,6 +36,7 @@ export function Editor({ value, onChange, placeholder, handle, compose = false, 
   const { t } = useI18n();
   const label = placeholder ?? t("reader.bodyFrame");
   const initialized = useRef(false);
+  const lastEmittedHtml = useRef<string | null>(null);
   const editor = useEditor({
     // Suspense can delay mounting long enough for TipTap to destroy a render-time editor.
     immediatelyRender: false,
@@ -50,12 +51,19 @@ export function Editor({ value, onChange, placeholder, handle, compose = false, 
     ],
     content: value,
     editorProps: { attributes: { class: "prose-editor", role: "textbox", "aria-multiline": "true", "aria-label": label } },
-    onCreate: ({ editor: current }) => { initialized.current = true; onChange(current.getHTML(), false, false); },
+    onCreate: ({ editor: current }) => {
+      initialized.current = true;
+      const html = current.getHTML();
+      lastEmittedHtml.current = html;
+      onChange(html, false, false);
+    },
     onUpdate: ({ editor: current, transaction }) => {
       if (!transaction.docChanged || transaction.before.eq(current.state.doc)) return;
       const before = transaction.before.children.find((node) => node.type.name === ComposeSignature.name);
       const after = current.state.doc.children.find((node) => node.type.name === ComposeSignature.name);
-      onChange(current.getHTML(), initialized.current && (before ? !after?.eq(before) : Boolean(after)), initialized.current);
+      const html = current.getHTML();
+      lastEmittedHtml.current = html;
+      onChange(html, initialized.current && (before ? !after?.eq(before) : Boolean(after)), initialized.current);
     },
   });
   useImperativeHandle(handle, () => ({
@@ -76,9 +84,15 @@ export function Editor({ value, onChange, placeholder, handle, compose = false, 
     if (editor && !editor.isDestroyed) editor.view.dom.setAttribute("aria-label", label);
   }, [editor, label]);
   useEffect(() => {
-    if (editor && !editor.isDestroyed && !editor.view.composing && editor.getHTML() !== value) {
+    if (!editor || editor.isDestroyed || editor.view.composing) return;
+    if (value === lastEmittedHtml.current) return;
+    if (editor.getHTML() !== value) {
       editor.commands.setContent(value, { emitUpdate: false });
-      onChange(editor.getHTML(), false, false);
+      const html = editor.getHTML();
+      lastEmittedHtml.current = html;
+      onChange(html, false, false);
+    } else {
+      lastEmittedHtml.current = value;
     }
   }, [editor, value]);
   return <div className={compose ? "editor-shell compose-editor" : "editor-shell"}>

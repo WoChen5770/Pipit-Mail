@@ -629,10 +629,14 @@ impl SearchEngine {
 
     fn index_pending(&mut self, database: &Database, blobs: &BlobStore) -> Result<()> {
         let snapshots = database.with_connection(|connection| {
-            let jobs = connection.prepare("SELECT message_id, revision FROM search_jobs LIMIT 200")?.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?.collect::<std::result::Result<Vec<_>, _>>()?;
+            let jobs = connection
+                .prepare_cached("SELECT message_id, revision FROM search_jobs LIMIT 200")?
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut doc_stmt = connection.prepare_cached("SELECT m.id,m.account_id,m.subject,m.sender_name,m.sender_address,m.to_json,m.cc_json,m.body_text,m.date,m.is_read,m.is_starred,m.has_attachments,m.eml_path,COALESCE((SELECT group_concat(filename,' ') FROM attachments WHERE message_id=m.id),''),COALESCE((SELECT group_concat(folder_id,' ') FROM (SELECT folder_id FROM message_folders WHERE message_id=m.id AND folder_id IS NOT m.move_from UNION SELECT m.move_to WHERE m.move_to IS NOT NULL)),'') FROM messages m WHERE m.id=?1 AND m.is_deleted=0")?;
             let mut snapshots = Vec::with_capacity(jobs.len());
             for (id, revision) in jobs {
-                let document = connection.query_row("SELECT m.id,m.account_id,m.subject,m.sender_name,m.sender_address,m.to_json,m.cc_json,m.body_text,m.date,m.is_read,m.is_starred,m.has_attachments,m.eml_path,COALESCE((SELECT group_concat(filename,' ') FROM attachments WHERE message_id=m.id),''),COALESCE((SELECT group_concat(folder_id,' ') FROM (SELECT folder_id FROM message_folders WHERE message_id=m.id AND folder_id IS NOT m.move_from UNION SELECT m.move_to WHERE m.move_to IS NOT NULL)),'') FROM messages m WHERE m.id=?1 AND m.is_deleted=0", [&id], |row| {
+                let document = doc_stmt.query_row([&id], |row| {
                     Ok((SearchDocument { id: row.get(0)?, account_id: row.get(1)?, subject: row.get(2)?, sender: format!("{} {}", row.get::<_, String>(3)?, row.get::<_, String>(4)?), recipients: format!("{} {}", recipients_text(&row.get::<_, String>(5)?), recipients_text(&row.get::<_, String>(6)?)), body: row.get(7)?, date: row.get(8)?, is_read: row.get(9)?, is_starred: row.get(10)?, has_attachment: row.get(11)?, attachments: row.get(13)?, folders: row.get::<_, String>(14)?.split_whitespace().map(str::to_owned).collect() }, row.get::<_, Option<String>>(12)?))
                 }).optional()?;
                 snapshots.push((id, revision, document));
@@ -687,11 +691,12 @@ impl SearchEngine {
         self.flush()?;
         database.with_connection(|connection| {
             let transaction = connection.transaction()?;
-            for (id, revision, _) in snapshots {
-                transaction.execute(
-                    "DELETE FROM search_jobs WHERE message_id=?1 AND revision=?2",
-                    params![id, revision],
-                )?;
+            {
+                let mut delete_stmt = transaction
+                    .prepare_cached("DELETE FROM search_jobs WHERE message_id=?1 AND revision=?2")?;
+                for (id, revision, _) in snapshots {
+                    delete_stmt.execute(params![id, revision])?;
+                }
             }
             transaction.commit()?;
             Ok(())

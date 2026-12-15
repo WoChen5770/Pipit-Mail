@@ -199,13 +199,7 @@ impl MailSync {
         let content = content?;
         let text = &content.text;
         if !text.is_empty() && headers.summary.preview.is_empty() {
-            let preview: String = text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(220)
-                .collect();
+            let preview = build_preview(text, 220);
             let _ = self.database.with_connection(|db| {
                 db.execute(
                     "UPDATE messages SET body_text=?2,preview=?3 WHERE id=?1 AND (body_text='' OR preview='')",
@@ -308,6 +302,31 @@ impl MailSync {
             })
         })
     }
+}
+
+pub(crate) fn build_preview(text: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(max_chars.min(text.len()));
+    let mut count = 0usize;
+    for word in text.split_whitespace() {
+        if count >= max_chars {
+            break;
+        }
+        if count > 0 {
+            out.push(' ');
+            count += 1;
+            if count >= max_chars {
+                break;
+            }
+        }
+        for ch in word.chars() {
+            if count >= max_chars {
+                break;
+            }
+            out.push(ch);
+            count += 1;
+        }
+    }
+    out
 }
 
 pub(crate) fn extract_body_html(message: &Message<'_>) -> String {

@@ -1,5 +1,6 @@
 import { useI18n } from "./lib/i18n";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { AttachmentCenter, MessageAttachments } from "./components/Attachments";
 import type { ComposeRequest } from "./components/Composer";
 import { changeMail, MailDeletionConfirmation } from "./components/MailActions";
@@ -31,7 +32,7 @@ const MIN_SIDEBAR = 176;
 const MIN_LIST = 260;
 const MIN_READER = 350;
 
-function ResizeHandle({ pane, width, min, max, onResize, onSave }: {
+const ResizeHandle = memo(function ResizeHandle({ pane, width, min, max, onResize, onSave }: {
   pane: Pane;
   width: number;
   min: number;
@@ -41,6 +42,14 @@ function ResizeHandle({ pane, width, min, max, onResize, onSave }: {
 }) {
   const { t } = useI18n();
   const drag = useRef<{ x: number; width: number; current: number } | null>(null);
+  const raf = useRef<number | null>(null);
+  const cancelFrame = () => {
+    if (raf.current !== null) {
+      window.cancelAnimationFrame(raf.current);
+      raf.current = null;
+    }
+  };
+  useEffect(() => cancelFrame, []);
   const clamp = (value: number) => Math.max(min, Math.min(max, value));
   return <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={pane === "sidebar_width" ? t("workspace.resizeSidebar") : t("workspace.resizeMailList")} aria-valuemin={min} aria-valuemax={max} aria-valuenow={width}
     className="pane-resizer"
@@ -54,22 +63,28 @@ function ResizeHandle({ pane, width, min, max, onResize, onSave }: {
       const current = drag.current;
       if (!current) return;
       current.current = clamp(current.width + event.clientX - current.x);
-      onResize(current.current);
+      if (raf.current === null) {
+        raf.current = window.requestAnimationFrame(() => {
+          raf.current = null;
+          if (drag.current) onResize(drag.current.current);
+        });
+      }
     }}
     onPointerUp={() => {
+      cancelFrame();
       if (drag.current) onSave(drag.current.current);
       drag.current = null;
       onResize(null);
     }}
-    onPointerCancel={() => { drag.current = null; onResize(null); }}
-    onLostPointerCapture={() => { drag.current = null; onResize(null); }}
+    onPointerCancel={() => { cancelFrame(); drag.current = null; onResize(null); }}
+    onLostPointerCapture={() => { cancelFrame(); drag.current = null; onResize(null); }}
     onKeyDown={(event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();
       onSave(clamp(width + (event.key === "ArrowLeft" ? -12 : 12)));
     }}
   />;
-}
+});
 
 function useMailEvents() {
   const [pendingTodoCount, setPendingTodoCount] = useState<number | null>(null);
@@ -162,8 +177,25 @@ export function App() {
   const { t } = useI18n();
   useAppLifecycle();
   const pendingTodoCount = useMailEvents();
-  const { error, setError, settingsOpen, preferences, updatePreferences, accounts, accountForm, setAccountForm } = useAppStore();
-  const { view, draftScope, selectedMessageId, selection, clearSelection, setView, todoSource, returnToTodo, summarySource, returnToSummary } = useWorkspace();
+  const { error, setError, settingsOpen, preferences, updatePreferences, accounts, accountForm, setAccountForm } = useAppStore(useShallow((state) => ({
+    error: state.error,
+    setError: state.setError,
+    settingsOpen: state.settingsOpen,
+    preferences: state.preferences,
+    updatePreferences: state.updatePreferences,
+    accounts: state.accounts,
+    accountForm: state.accountForm,
+    setAccountForm: state.setAccountForm,
+  })));
+  const { view, draftScope, setView, todoSource, returnToTodo, summarySource, returnToSummary } = useWorkspace(useShallow((state) => ({
+    view: state.view,
+    draftScope: state.draftScope,
+    setView: state.setView,
+    todoSource: state.todoSource,
+    returnToTodo: state.returnToTodo,
+    summarySource: state.summarySource,
+    returnToSummary: state.returnToSummary,
+  })));
   const summaryVisible = view === "ai-summary";
   // Keep the summary task alive when another workspace is visible.
   const [summaryVisited, setSummaryVisited] = useState(summaryVisible);
@@ -188,9 +220,19 @@ export function App() {
   const [list, setList] = useState<number | null>(null);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   useEffect(() => {
-    const resize = () => setWindowWidth(window.innerWidth);
+    let frame: number | null = null;
+    const resize = () => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        setWindowWidth(window.innerWidth);
+      });
+    };
     window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
+    return () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      window.removeEventListener("resize", resize);
+    };
   }, []);
   useEffect(() => {
     if (draftScope?.account_id && !accounts.some(({ id }) => id === draftScope.account_id)) setView("drafts");
@@ -265,23 +307,24 @@ export function App() {
         searchInput.current.select();
       }
       if (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable]")) return;
-      if (view === "todos" || view === "ai-summary") {
-        const sourceId = view === "todos" ? todoSource?.message_id : summarySource?.messageId;
+      const ws = useWorkspace.getState();
+      if (ws.view === "todos" || ws.view === "ai-summary") {
+        const sourceId = ws.view === "todos" ? ws.todoSource?.message_id : ws.summarySource?.messageId;
         if (event.key === "Delete" && sourceId && !event.repeat) {
           event.preventDefault();
           void changeMail([sourceId], { type: "delete" });
         }
         return;
       }
-      if (event.key === "Escape" && selection.length) clearSelection();
-      if (event.key === "Delete" && !event.repeat && view !== "drafts" && (selection.length || selectedMessageId)) {
+      if (event.key === "Escape" && ws.selection.length) ws.clearSelection();
+      if (event.key === "Delete" && !event.repeat && ws.view !== "drafts" && (ws.selection.length || ws.selectedMessageId)) {
         event.preventDefault();
-        void changeMail(selection.length ? selection.map(({ id }) => id) : [selectedMessageId!], { type: "delete" });
+        void changeMail(ws.selection.length ? ws.selection.map(({ id }) => id) : [ws.selectedMessageId!], { type: "delete" });
       }
     };
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
-  }, [selection, selectedMessageId, clearSelection, compose, view, todoSource, summarySource]);
+  }, [compose]);
   const workspace = <div className="workspace" data-macos-titlebar={native && navigator.platform.startsWith("Mac") ? "" : undefined}>
     <Sidebar width={sidebarWidth} pendingTodoCount={pendingTodoCount} onCompose={() => compose()} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={(width) => saveWidth("sidebar_width", width)} />

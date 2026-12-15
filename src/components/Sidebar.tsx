@@ -1,6 +1,7 @@
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/i18n/types";
-import { useEffect, useId, useMemo, useState } from "react";
+import { memo, useEffect, useId, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { CircleAlert, ChevronRight, FileText, Folder as FolderIcon, PenSquare, Plus, RefreshCw, Settings } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import type { DraftMailbox } from "../lib/drafts";
@@ -144,12 +145,27 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
   </section>;
 }
 
-export function Sidebar({ width, pendingTodoCount, onCompose }: {
+export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompose }: {
   width: number; pendingTodoCount: number | null; onCompose: () => void;
 }) {
   const { t, language, formatNumber, plural } = useI18n();
-  const { accounts, preferences, setAccountForm, setSettingsOpen, setError } = useAppStore();
-  const { view, setView, folders, syncStatus, revision, draftScope, draftMailboxes, setDraftMailboxes } = useWorkspace();
+  const { accounts, preferences, setAccountForm, setSettingsOpen, setError } = useAppStore(useShallow((state) => ({
+    accounts: state.accounts,
+    preferences: state.preferences,
+    setAccountForm: state.setAccountForm,
+    setSettingsOpen: state.setSettingsOpen,
+    setError: state.setError,
+  })));
+  const { view, setView, folders, syncStatus, revision, draftScope, draftMailboxes, setDraftMailboxes } = useWorkspace(useShallow((state) => ({
+    view: state.view,
+    setView: state.setView,
+    folders: state.folders,
+    syncStatus: state.syncStatus,
+    revision: state.revision,
+    draftScope: state.draftScope,
+    draftMailboxes: state.draftMailboxes,
+    setDraftMailboxes: state.setDraftMailboxes,
+  })));
   const syncStatusId = useId();
   const mode = preferences.sidebar_count_mode;
   const [folderEdit, setFolderEdit] = useState<{ account: Account; edit: FolderEdit } | null>(null);
@@ -254,4 +270,4 @@ export function Sidebar({ width, pendingTodoCount, onCompose }: {
     </footer>
     {folderEdit && <FolderEditor {...folderEdit} onClose={() => setFolderEdit(null)} />}
   </aside>;
-}
+});

@@ -1,5 +1,5 @@
 import { useI18n } from "../lib/i18n";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, Layers2, Paperclip, Star } from "lucide-react";
 import type { Account, MessageSummary } from "../lib/types";
@@ -9,6 +9,7 @@ import { Button } from "./ui/button";
 
 const ROW_HEIGHT = 42;
 const HTML_FORMAT_NOTICE = /^\s*please\s+view\s+this\s+mail\s+in\s+html\s+format\.?\s*$/i;
+const GROUP_TIME_OPTS: Intl.DateTimeFormatOptions = { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" };
 
 export function ReaderGroup({
   count, rows, accounts, activeId, selectedIds, selectionDisabled, loading, error, loadMore, retry, select, toggleSelection,
@@ -40,7 +41,11 @@ export function ReaderGroup({
   useEffect(() => {
     if (expanded) virtual.measure();
   }, [expanded, virtual]);
-  const multipleSenders = new Set(rows.map((row) => row.sender_address.trim().toLowerCase()).filter(Boolean)).size > 1;
+  const accountById = useMemo(() => new Map(accounts.map((entry) => [entry.id, entry])), [accounts]);
+  const multipleSenders = useMemo(
+    () => new Set(rows.map((row) => row.sender_address.trim().toLowerCase()).filter(Boolean)).size > 1,
+    [rows],
+  );
 
   return <section className="reader-group" aria-label={t("reader.group")}>
     <button type="button" className="reader-group-toggle" aria-controls={listId} aria-expanded={expanded}
@@ -55,11 +60,11 @@ export function ReaderGroup({
         {virtual.getVirtualItems().map((item) => {
           const row = rows[item.index];
           const preview = HTML_FORMAT_NOTICE.test(row.preview) ? "" : row.preview;
-          const account = accounts.find(({ id }) => id === row.account_id);
+          const account = accountById.get(row.account_id);
           const active = row.id === activeId;
           const checked = selectedIds.has(row.id);
           const date = new Date(row.date * 1000);
-          const time = formatDateTime(date, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+          const time = formatDateTime(date, GROUP_TIME_OPTS);
           return <div key={row.id} className="virtual-row" style={{ height: item.size, transform: "translateY(" + item.start + "px)" }}>
             <MailRowContext ids={[row.id]} isRead={row.is_read} isStarred={row.is_starred} accountId={row.account_id}>
               <div className={"reader-group-member" + (active ? " active" : "") + (checked ? " checked" : "")}>

@@ -6,7 +6,32 @@ use super::{
 };
 use chrono::Datelike;
 use regex::{Regex, RegexBuilder};
-use std::{ops::Range, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{LazyLock, Mutex},
+};
+
+static CUSTOM_REGEX_CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_custom_regex(pattern: &str) -> Option<Regex> {
+    let mut cache = CUSTOM_REGEX_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(entry) = cache.get(pattern) {
+        return entry.clone();
+    }
+    let compiled = RegexBuilder::new(pattern)
+        .size_limit(1024 * 1024)
+        .build()
+        .ok();
+    if cache.len() >= 128 {
+        cache.clear();
+    }
+    cache.insert(pattern.to_owned(), compiled.clone());
+    compiled
+}
 
 pub(in crate::email_ai) struct Match {
     pub range: Range<usize>,
@@ -243,10 +268,7 @@ pub(in crate::email_ai) fn detect(
                     }
                 }
                 PrivacyRuleKind::Regex => {
-                    if let Ok(regex) = RegexBuilder::new(&rule.pattern)
-                        .size_limit(1024 * 1024)
-                        .build()
-                    {
+                    if let Some(regex) = cached_custom_regex(&rule.pattern) {
                         for found in regex.find_iter(text).filter(|found| !found.is_empty()) {
                             add(found.range(), rule.category, false, 2);
                         }
@@ -256,13 +278,15 @@ pub(in crate::email_ai) fn detect(
         }
     }
     // A credential inside a URL must also hide its surrounding URL, including the query.
-    let links: Vec<_> = LINK.find_iter(text).map(|found| found.range()).collect();
-    for found in &mut candidates {
-        if found.credential {
-            for link in &links {
-                if link.start < found.range.end && found.range.start < link.end {
-                    found.range.start = found.range.start.min(link.start);
-                    found.range.end = found.range.end.max(link.end);
+    if candidates.iter().any(|found| found.credential) {
+        let links: Vec<_> = LINK.find_iter(text).map(|found| found.range()).collect();
+        for found in &mut candidates {
+            if found.credential {
+                for link in &links {
+                    if link.start < found.range.end && found.range.start < link.end {
+                        found.range.start = found.range.start.min(link.start);
+                        found.range.end = found.range.end.max(link.end);
+                    }
                 }
             }
         }
@@ -356,15 +380,12 @@ fn alphanumeric_boundary(text: &str, range: &Range<usize>) -> bool {
 }
 
 fn nearby(text: &str, start: usize, keywords: &[&str]) -> bool {
-    let prefix: String = text[..start]
-        .chars()
+    let window_start = text[..start]
+        .char_indices()
         .rev()
-        .take(32)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    let lower = prefix.to_ascii_lowercase();
+        .nth(31)
+        .map_or(0, |(index, _)| index);
+    let lower = text[window_start..start].to_ascii_lowercase();
     keywords.iter().any(|keyword| lower.contains(keyword))
 }
 

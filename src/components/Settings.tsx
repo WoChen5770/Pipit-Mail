@@ -1,6 +1,7 @@
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/i18n/types";
 import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { BellRing, Bot, Check, FileText, Filter, Languages, Mail, Palette, PenLine, User, X } from "lucide-react";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
@@ -42,7 +43,15 @@ function Toggle({ label, description, checked, onChange }: { label: string; desc
 
 export function Settings() {
   const { language, t, formatInterval } = useI18n();
-  const { settingsOpen, settingsMailPage, setSettingsOpen, preferences, updatePreferences, error, setError } = useAppStore();
+  const { settingsOpen, settingsMailPage, setSettingsOpen, preferences, updatePreferences, error, setError } = useAppStore(useShallow((state) => ({
+    settingsOpen: state.settingsOpen,
+    settingsMailPage: state.settingsMailPage,
+    setSettingsOpen: state.setSettingsOpen,
+    preferences: state.preferences,
+    updatePreferences: state.updatePreferences,
+    error: state.error,
+    setError: state.setError,
+  })));
   const [tab, setTab] = useState<Tab>("appearance");
   useEffect(() => {
     if (settingsMailPage) setTab(settingsMailPage);

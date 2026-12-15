@@ -1,6 +1,6 @@
 import type { MessageKey } from "../lib/i18n/types";
 import { useI18n } from "../lib/i18n";
-import { useEffect, useEffectEvent, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { ArrowDown, ArrowUp, ArrowUpDown, EyeOff, MailCheck, Pencil, Search, Star, UserMinus, UserPlus, UsersRound, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
@@ -11,6 +11,8 @@ import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 
 const PAGE_SIZE = 100;
+const CONTACT_FULL_TIME_OPTS: Intl.DateTimeFormatOptions = { dateStyle: "long", timeStyle: "medium" };
+const CONTACT_DAY_OPTS: Intl.DateTimeFormatOptions = { month: "2-digit", day: "2-digit" };
 const sourceLabels: Record<ContactSource, MessageKey> = { saved: "contacts.saved", mail: "compose.recognized" };
 type DirectoryLoad = "refresh" | "more";
 const sortColumns: { field: ContactSort; label: MessageKey; className?: string }[] = [
@@ -30,23 +32,24 @@ function DetailTooltip({ value, children }: { value: ReactNode; children: ReactE
   </Tooltip.Root>;
 }
 
-function CorrespondenceTime({ timestamp }: { timestamp: number | null }) {
+function CorrespondenceTime({ timestamp, today }: { timestamp: number | null; today: Date }) {
   const { t, formatDateTime, formatRelativeDate, formatTime } = useI18n();
   if (timestamp === null) return <span aria-label={t("contacts.noHistory")}>—</span>;
   const date = new Date(timestamp * 1000);
-  const full = formatDateTime(date, { dateStyle: "long", timeStyle: "medium" });
-  const day = formatRelativeDate(date, new Date(), { month: "2-digit", day: "2-digit" });
+  const full = formatDateTime(date, CONTACT_FULL_TIME_OPTS);
+  const day = formatRelativeDate(date, today, CONTACT_DAY_OPTS);
   return <DetailTooltip value={full}>
     <time className="contact-time" dateTime={date.toISOString()} tabIndex={0} aria-label={full}>{day} {formatTime(date)}</time>
   </DetailTooltip>;
 }
 
-function ContactRow({ contact, showSource, edit, cancelSave, open, onCompose }: {
+const ContactRow = memo(function ContactRow({ contact, showSource, today, edit, cancelSave, open, onCompose }: {
   contact: DirectoryContact;
   showSource: boolean;
-  edit: () => void;
-  cancelSave: () => void;
-  open: (direction: CorrespondenceDirection, filter?: "unread") => void;
+  today: Date;
+  edit: (id: string) => void;
+  cancelSave: (contact: DirectoryContact) => void;
+  open: (id: string, direction: CorrespondenceDirection, filter?: "unread") => void;
   onCompose: (recipient: MailAddress) => void;
 }) {
   const { t, formatNumber: formatCount } = useI18n();
@@ -78,11 +81,11 @@ function ContactRow({ contact, showSource, edit, cancelSave, open, onCompose }: 
       </DetailTooltip>
       {showSource && <span className="contact-source">{t(sourceLabels[contact.source])}</span>}
     </div></td>
-    <td className="contact-number"><button type="button" className="contact-count" aria-label={t("contacts.receivedCount", { name, count: formatCount(contact.received_count) })} onClick={() => open("received")}>{formatCount(contact.received_count)}</button></td>
+    <td className="contact-number"><button type="button" className="contact-count" aria-label={t("contacts.receivedCount", { name, count: formatCount(contact.received_count) })} onClick={() => open(contact.id, "received")}>{formatCount(contact.received_count)}</button></td>
     <td className="contact-number"><button type="button" className="contact-count contact-unread" data-unread={contact.unread_count > 0}
-      aria-label={t("contacts.unreadCount", { name, count: formatCount(contact.unread_count) })} onClick={() => open("received", "unread")}>{formatCount(contact.unread_count)}</button></td>
-    <td className="contact-number"><button type="button" className="contact-count" aria-label={t("contacts.sentCount", { name, count: formatCount(contact.sent_count) })} onClick={() => open("sent")}>{formatCount(contact.sent_count)}</button></td>
-    <td className="contact-last"><CorrespondenceTime timestamp={contact.last_correspondence_at} /></td>
+      aria-label={t("contacts.unreadCount", { name, count: formatCount(contact.unread_count) })} onClick={() => open(contact.id, "received", "unread")}>{formatCount(contact.unread_count)}</button></td>
+    <td className="contact-number"><button type="button" className="contact-count" aria-label={t("contacts.sentCount", { name, count: formatCount(contact.sent_count) })} onClick={() => open(contact.id, "sent")}>{formatCount(contact.sent_count)}</button></td>
+    <td className="contact-last"><CorrespondenceTime timestamp={contact.last_correspondence_at} today={today} /></td>
     <td><div className="contact-actions">
       {saved && <button type="button" className="contact-action" aria-pressed={contact.is_starred} aria-disabled={updating}
         title={contact.is_starred ? t("contacts.unstar") : t("contacts.star")} aria-label={t("contacts.starNamed", { name })}
@@ -94,21 +97,21 @@ function ContactRow({ contact, showSource, edit, cancelSave, open, onCompose }: 
         <MailCheck size={15} aria-hidden="true" />
       </button>
       <button type="button" className="contact-action" title={saved ? t("contacts.edit") : t("contacts.save")}
-        aria-label={t("contacts.contactAction", { name, action: t(saved ? "contacts.edit" : "contacts.save") })} onClick={edit}>
+        aria-label={t("contacts.contactAction", { name, action: t(saved ? "contacts.edit" : "contacts.save") })} onClick={() => edit(contact.id)}>
         {saved ? <Pencil size={14} aria-hidden="true" /> : <UserPlus size={15} aria-hidden="true" />}
       </button>
       <button type="button" className="contact-action contact-action-delete" title={saved ? t("contacts.unsave") : t("contacts.hide")}
         aria-label={t("contacts.contactAction", { name, action: t(saved ? "contacts.unsave" : "contacts.hide") })} aria-disabled={updating}
         onClick={() => {
           if (updating) return;
-          if (saved) cancelSave();
+          if (saved) cancelSave(contact);
           else void updateFlags(() => command("hide_recognized_contact", { id: contact.id }));
         }}>
         {saved ? <UserMinus size={15} aria-hidden="true" /> : <EyeOff size={15} aria-hidden="true" />}
       </button>
     </div></td>
   </tr>;
-}
+});
 
 function ContactEditor({ contact, close, saved, cancelSave }: {
   contact: Contact; close: () => void; saved: () => void; cancelSave: () => void;
@@ -255,6 +258,10 @@ export function Contacts({ searchInput, onCompose }: {
     return () => { live = false; };
   }, [selectedId, select]);
 
+  const now = new Date();
+  const todayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const today = useMemo(() => new Date(todayStartMs), [todayStartMs]);
+
   return <main className="utility-pane contacts-pane">
     <header className="pane-header contacts-header" data-tauri-drag-region>
       <div className="contacts-heading"><h1>{t("navigation.contacts")}</h1><span className="list-subtitle" role="status">{page ? plural(page.total, "contacts.totalOne", "contacts.total", { count: formatNumber(page.total) }) : loading ? t("drafts.loadingMore") : ""}</span></div>
@@ -291,9 +298,8 @@ export function Contacts({ searchInput, onCompose }: {
             })}
             <th scope="col"><span className="sr-only">{t("contacts.actions")}</span></th>
           </tr></thead>
-          <tbody>{rows.map((contact) => <ContactRow key={contact.id} contact={contact} showSource={searching} onCompose={onCompose}
-            edit={() => select(contact.id)} cancelSave={() => setCanceling(contact)}
-            open={(direction, filter) => openCorrespondence(contact.id, direction, filter)} />)}</tbody>
+          <tbody>{rows.map((contact) => <ContactRow key={contact.id} contact={contact} showSource={searching} today={today} onCompose={onCompose}
+            edit={select} cancelSave={setCanceling} open={openCorrespondence} />)}</tbody>
         </table>
       </Tooltip.Provider>
       {rows.length < page.total && <Button className="mx-auto mt-4 block" variant="outline" size="sm" aria-disabled={busy}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { command, onCoreEvent } from "./ipc";
 import { useEmailAiStore } from "./email-ai-store";
@@ -72,7 +72,6 @@ export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
     let live = true;
     let timer: number | undefined;
     let release: (() => void) | undefined;
-    void refresh();
     void onCoreEvent((event) => {
       if (!live) return;
       if (event.type === "email_ai_digest_cache_cleared") {
@@ -84,7 +83,12 @@ export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
         window.clearTimeout(timer);
         timer = window.setTimeout(() => void refresh(), 40);
       }
-    }).then((stop) => { if (live) { release = stop; void refresh(); } else stop(); }).catch(() => {});
+    }).then((stop) => {
+      if (live) { release = stop; void refresh(); }
+      else stop();
+    }).catch(() => {
+      if (live) void refresh();
+    });
     return () => {
       live = false;
       ++queryVersion.current;
@@ -197,9 +201,10 @@ export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
     }
   };
 
+  const currentOverviewInput = useMemo(() => overviewInput(items), [items]);
   return {
     items, loadError, refresh, changeItems,
-    overview: overview.input === overviewInput(items) ? overview : { pending: overview.pending },
+    overview: overview.input === currentOverviewInput ? overview : { pending: overview.pending },
     overviewOpen, closeOverview: () => setOverviewOpen(false),
     generateOverview, cancelOverview: () => cancel(overviewRun.current),
     progress, runError, failures, regenerating, regenerateItem, runBatch, cancelBatch,

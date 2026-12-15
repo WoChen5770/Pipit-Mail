@@ -183,12 +183,7 @@ fn item_from_row(row: &Row<'_>) -> rusqlite::Result<DraftItem> {
     let body: String = row.get(11)?;
     let snippet = row.get::<_, bool>(13)?.then(|| {
         let text = if remote { body } else { html_to_text(&body) };
-        text.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(220)
-            .collect()
+        crate::reader::build_preview(&text, 220)
     });
     let version: String = row.get(14)?;
     Ok(DraftItem {
@@ -211,8 +206,9 @@ fn item_from_row(row: &Row<'_>) -> rusqlite::Result<DraftItem> {
     })
 }
 
-fn matches_query(row: &Row<'_>, item: &DraftItem, query: &str) -> rusqlite::Result<bool> {
-    if item.subject.to_lowercase().contains(query) {
+fn matches_query(row: &Row<'_>, query: &str) -> rusqlite::Result<bool> {
+    let subject: String = row.get(3)?;
+    if subject.to_lowercase().contains(query) {
         return Ok(true);
     }
     for index in 8..=10 {
@@ -226,8 +222,9 @@ fn matches_query(row: &Row<'_>, item: &DraftItem, query: &str) -> rusqlite::Resu
             return Ok(true);
         }
     }
+    let remote: bool = row.get(5)?;
     let body: String = row.get(11)?;
-    let text = if item.remote {
+    let text = if remote {
         body
     } else {
         html_to_text(&body)
@@ -281,10 +278,9 @@ fn list_items(db: &Connection, request: &DraftListRequest) -> Result<DraftListPa
     };
     while let Some(row) = rows.next()? {
         page.total += 1;
-        let item = item_from_row(row)?;
-        if matches_query(row, &item, &query)? {
+        if matches_query(row, &query)? {
             if page.matching >= offset as u64 && page.items.len() < limit {
-                page.items.push(item);
+                page.items.push(item_from_row(row)?);
             }
             page.matching += 1;
         }

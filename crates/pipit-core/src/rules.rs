@@ -76,7 +76,7 @@ pub fn list(database: &Database) -> Result<Vec<Rule>> {
 }
 
 fn read_rules(db: &Connection, enabled_only: bool) -> Result<Vec<Rule>> {
-    let mut statement = db.prepare(
+    let mut statement = db.prepare_cached(
         "SELECT id,name,enabled,priority,match_mode,conditions_json,actions_json
         FROM rules WHERE NOT ?1 OR enabled=1 ORDER BY priority,id",
     )?;
@@ -271,9 +271,9 @@ fn read_candidate(row: &Row<'_>) -> rusqlite::Result<Candidate> {
 }
 
 fn condition_applies(condition: &Condition, candidate: &Candidate) -> Option<bool> {
+    let value = condition.value.to_lowercase();
     let compare = |text: &str| {
         let text = text.to_lowercase();
-        let value = condition.value.to_lowercase();
         match condition.operator {
             Operator::Contains => text.contains(&value),
             Operator::Equals => text == value,

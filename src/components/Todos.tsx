@@ -1,7 +1,7 @@
 import { useI18n } from "../lib/i18n";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { ArrowLeft, ArrowUpRight, Ellipsis, ListTodo, Search, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { summaryTextNodes } from "../lib/email-ai-summary";
 import { command, native, onCoreEvent } from "../lib/ipc";
 import {
@@ -40,8 +40,8 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
   const request = useRef(0);
   const previousSource = useRef(source);
   const focus = useRef<{ row: string | null } | "detail" | null>(null);
-  const groups = todoGroups(todos ?? [], scope, query, now, language);
-  const visible = groups.flatMap(({ items }) => items);
+  const groups = useMemo(() => todoGroups(todos ?? [], scope, query, now, language), [todos, scope, query, now, language]);
+  const visible = useMemo(() => groups.flatMap(({ items }) => items), [groups]);
   const selectedTodo = visible.find(({ id }) => id === selected);
   const compactDetail = !wide && showDetail && Boolean(selectedTodo);
 
@@ -71,11 +71,12 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
   useEffect(() => {
     let live = true;
     let release: (() => void) | undefined;
-    void reload();
     void onCoreEvent((event) => { if (event.type === "todos_changed") void reload(); }).then((unlisten) => {
       if (live) { release = unlisten; void reload(); }
       else unlisten();
-    }).catch((reason: Error) => { if (live) setLoadError(reason.message); });
+    }).catch(() => {
+      if (live) void reload();
+    });
     return () => {
       live = false;
       release?.();

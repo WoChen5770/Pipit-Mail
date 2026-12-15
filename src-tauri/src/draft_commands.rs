@@ -47,11 +47,21 @@ pub async fn get_draft_preview(
 }
 
 #[tauri::command]
-pub fn list_draft_items(
+pub async fn list_draft_items(
     state: State<'_, AppState>,
     request: DraftListRequest,
 ) -> Result<DraftListPage, IpcError> {
-    Ok(state.mail.list_draft_items(&request)?)
+    let mail = state.mail.clone();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || mail.list_draft_items(&request))
+            .await
+            .map_err(|_| {
+                pipit_core::CoreError::Internal(
+                    i18n::pick("无法读取草稿列表，请重试", "Could not load drafts. Try again.")
+                        .into(),
+                )
+            })??,
+    )
 }
 
 #[tauri::command]
@@ -100,6 +110,18 @@ pub async fn resolve_draft_conflict(
 }
 
 #[tauri::command]
-pub fn get_draft_mailboxes(state: State<'_, AppState>) -> Result<Vec<DraftMailbox>, IpcError> {
-    Ok(state.mail.get_draft_mailboxes()?)
+pub async fn get_draft_mailboxes(
+    state: State<'_, AppState>,
+) -> Result<Vec<DraftMailbox>, IpcError> {
+    let mail = state.mail.clone();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || mail.get_draft_mailboxes())
+            .await
+            .map_err(|_| {
+                pipit_core::CoreError::Internal(
+                    i18n::pick("无法读取草稿箱列表，请重试", "Could not load draft mailboxes. Try again.")
+                        .into(),
+                )
+            })??,
+    )
 }

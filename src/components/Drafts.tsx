@@ -1,5 +1,5 @@
 import { useI18n } from "../lib/i18n";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CircleAlert, FileText, LoaderCircle, Paperclip, Search, Trash2, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
@@ -12,6 +12,7 @@ import { Dialog } from "./ui/dialog";
 import { DraftPreviewPane } from "./DraftPreview";
 
 const PAGE_SIZE = 100;
+const DRAFT_TIME_OPTS: Intl.DateTimeFormatOptions = { dateStyle: "short", timeStyle: "short" };
 
 type DraftResults = {
   key: string;
@@ -144,6 +145,7 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
 }) {
   const { t, language, plural, formatDateTime, formatNumber } = useI18n();
   const accounts = useAppStore((state) => state.accounts);
+  const accountById = useMemo(() => new Map(accounts.map((entry) => [entry.id, entry])), [accounts]);
   const { page, loading, error, hasMore, more, refresh } = useDraftItems(scope, query);
   const scopeKey = JSON.stringify([scope.account_id, scope.folder_id, query]);
   const [stateKey, setStateKey] = useState(scopeKey);
@@ -229,9 +231,10 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
         {virtual.getVirtualItems().map((virtualRow) => {
           const item = items[virtualRow.index];
           const key = draftItemKey(item);
-          const account = accounts.find((entry) => entry.id === item.account_id);
+          const account = accountById.get(item.account_id);
           const subject = draftSubject(item, language);
           const date = new Date(item.updated_at * 1000);
+          const formattedDate = formatDateTime(date, DRAFT_TIME_OPTS);
           const opening = openingDrafts.has(key);
           const chosen = currentScope && identity(item) === selectedId;
           return <li className={"draft-row" + (chosen ? " is-selected" : "")} key={key}
@@ -251,7 +254,7 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
                 requestAnimationFrame(() => scroll.current?.querySelector<HTMLButtonElement>(`[data-draft-index="${next}"]`)?.focus());
               }}>
               <span className="draft-row-heading"><span className="draft-subject truncate" title={subject}>{subject}</span>
-                <time dateTime={date.toISOString()} title={formatDateTime(date, { dateStyle: "short", timeStyle: "short" })}>{formatDateTime(date, { dateStyle: "short", timeStyle: "short" })}</time></span>
+                <time dateTime={date.toISOString()} title={formattedDate}>{formattedDate}</time></span>
               <span className="draft-recipients truncate" title={item.recipient_summary}>{t("compose.to")} {item.recipient_summary || t("drafts.missingValue")}</span>
               <span className="draft-snippet truncate">{item.snippet === null ? t("drafts.bodyPending") : item.snippet || t("drafts.emptyBody")}</span>
               <span className="draft-row-meta">

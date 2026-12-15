@@ -1,6 +1,6 @@
 import { t, useI18n } from "../lib/i18n";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, ChevronRight, Clock, ListRestart, ListTodo, LoaderCircle, MailOpen, Newspaper, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
@@ -156,8 +156,9 @@ function SummaryRangeContent({ filter, accounts, collapsed, toggleCategory, open
   const overviewTrigger = useRef<HTMLButtonElement>(null);
   const canGenerate = settings.summarization_enabled && Boolean(selectedEmailAiModel(settings.providers));
   const items = summary.items ?? [];
-  const groups = groupDigests(items);
-  const missing = items.filter((item) => !item.digest);
+  const groups = useMemo(() => groupDigests(items), [items]);
+  const missing = useMemo(() => items.filter((item) => !item.digest), [items]);
+  const accountById = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts]);
   const digestedCount = items.length - missing.length;
   const visibleCategories = categoryFilter ? [categoryFilter] : digestCategoryOrder;
   const workRunning = Boolean(summary.progress?.running);
@@ -289,7 +290,7 @@ function SummaryRangeContent({ filter, accounts, collapsed, toggleCategory, open
           </div>
         </header>
         {open && <div className="ai-summary-cards">{cards.map((item) => <DigestCard key={item.message_id} item={item}
-          account={accounts.length > 1 ? accounts.find((account) => account.id === item.account_id) : undefined}
+          account={accounts.length > 1 ? accountById.get(item.account_id) : undefined}
           canGenerate={canGenerate} error={summary.failures.get(item.message_id)} regenerating={summary.regenerating.has(item.message_id)}
           mutating={mutating} openTodo={openTodo} openSource={openSource}
           regenerate={() => void summary.regenerateItem(item.message_id)}
@@ -316,7 +317,7 @@ function SummaryRangeContent({ filter, accounts, collapsed, toggleCategory, open
   </div>;
 }
 
-function DigestCard({ item, account, canGenerate, regenerating, mutating, error, openTodo, openSource, regenerate, changeRead, remove }: {
+const DigestCard = memo(function DigestCard({ item, account, canGenerate, regenerating, mutating, error, openTodo, openSource, regenerate, changeRead, remove }: {
   item: DigestedItem; account?: Account; canGenerate: boolean; regenerating: boolean; mutating: boolean; error?: string;
   openTodo: (item: DigestedItem, button: HTMLButtonElement) => void;
   openSource: (item: DigestedItem, button: HTMLButtonElement) => void;
@@ -363,4 +364,4 @@ function DigestCard({ item, account, canGenerate, regenerating, mutating, error,
       </Button>
     </div>
   </article>;
-}
+});

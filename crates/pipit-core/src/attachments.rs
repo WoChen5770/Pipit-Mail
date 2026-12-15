@@ -101,7 +101,7 @@ impl MailSync {
             AttachmentSort::Size => "a.size DESC,m.date DESC,a.id",
         };
         self.database.with_connection(|db| {
-            let mut statement = db.prepare(&format!(
+            let mut statement = db.prepare_cached(&format!(
                 "SELECT {FIELDS} {JOIN} WHERE m.is_deleted=0 AND (?1 IS NULL OR m.account_id=?1)
                 AND (?2 IS NULL OR m.id=?2) AND (?3='' OR instr(lower(a.filename),lower(?3))>0
                     OR instr(lower(m.sender_name),lower(?3))>0 OR instr(lower(m.sender_address),lower(?3))>0)

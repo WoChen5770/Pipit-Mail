@@ -11,11 +11,21 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
-pub fn list_attachments(
+pub async fn list_attachments(
     state: State<'_, AppState>,
     request: AttachmentQuery,
 ) -> Result<Vec<AttachmentEntry>, IpcError> {
-    Ok(state.mail.attachments(&request)?)
+    let mail = state.mail.clone();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || mail.attachments(&request))
+            .await
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick("无法读取附件列表，请重试", "Could not load attachments. Try again.")
+                        .into(),
+                )
+            })??,
+    )
 }
 
 #[derive(Serialize)]
@@ -202,9 +212,23 @@ pub async fn open_attachment(
         .root
         .join("opened_attachments")
         .join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&directory).map_err(CoreError::from)?;
     let path = directory.join(filename);
-    state.mail.save_cached_attachment(&entry, &path)?;
+    let mail = state.mail.clone();
+    let write_path = path.clone();
+    tauri::async_runtime::spawn_blocking(move || -> pipit_core::Result<()> {
+        std::fs::create_dir_all(&directory)?;
+        mail.save_cached_attachment(&entry, &write_path)
+    })
+    .await
+    .map_err(|_| {
+        CoreError::Internal(
+            i18n::pick(
+                "准备打开附件任务异常中断",
+                "Preparing the attachment was interrupted",
+            )
+            .into(),
+        )
+    })??;
     app.opener()
         .open_path(path.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|_| {

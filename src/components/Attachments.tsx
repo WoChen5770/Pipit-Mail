@@ -1,6 +1,6 @@
 import type { MessageKey } from "../lib/i18n/types";
 import { useI18n } from "../lib/i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, ExternalLink, File, FileImage, FileText, FolderOpen, Paperclip, RotateCcw, Search, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native, onCoreEvent } from "../lib/ipc";
@@ -81,6 +81,7 @@ function AttachmentDialog({ entry, close, jump }: { entry: AttachmentEntry; clos
 export function AttachmentCenter() {
   const { t, formatBytes, formatDate, formatNumber, plural } = useI18n();
   const accounts = useAppStore((state) => state.accounts);
+  const accountById = useMemo(() => new Map(accounts.map((item) => [item.id, item])), [accounts]);
   const revision = useWorkspace((state) => state.revision);
   const openMessage = useWorkspace((state) => state.openMessage);
   const [query, setQuery] = useState("");
@@ -137,7 +138,7 @@ export function AttachmentCenter() {
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
       {rows.map((entry) => {
         const Icon = images.has(entry.mime_type) ? FileImage : entry.mime_type === "application/pdf" ? FileText : File;
-        const account = accounts.find((item) => item.id === entry.account_id);
+        const account = accountById.get(entry.account_id);
         return <article className="utility-card" key={entry.id}>
           <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => setActive(entry)}>
             <Icon size={22} className="shrink-0 text-primary" />

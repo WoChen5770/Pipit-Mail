@@ -1,6 +1,7 @@
 import { getI18n, useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/i18n/types";
-import { lazy, Suspense, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { lazy, Suspense, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { flushSync } from "react-dom";
 import { ImagePlus, Paperclip, RefreshCw, Send, Signature as SignatureIcon, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
@@ -406,8 +407,12 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
     await command("queue_send", { draft: snapshot, sessionId: token() });
   });
 
-  const attachments = draft.asset_ids.map((id) => ({ id, asset: assets?.find((item) => item.id === id) }));
-  const attachmentBytes = attachments.reduce((total, { asset }) => total + (asset?.size ?? 0), 0);
+  const { attachments, attachmentBytes } = useMemo(() => {
+    const assetById = assets ? new Map(assets.map((item) => [item.id, item])) : null;
+    const list = draft.asset_ids.map((id) => ({ id, asset: assetById?.get(id) }));
+    const bytes = list.reduce((total, { asset }) => total + (asset?.size ?? 0), 0);
+    return { attachments: list, attachmentBytes: bytes };
+  }, [draft.asset_ids, assets]);
   const overLimit = attachmentBytes > attachmentLimit;
   const missingAssets = assets !== null && attachments.some(({ asset }) => !asset);
   const pick = (inline: boolean) => {
@@ -442,13 +447,17 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
   };
   const selectedAccount = accounts.find((account) => account.id === draft.account_id);
   const available = senderAvailable(selectedAccount, draft.sender, aliases);
-  const choices = accounts.map((account) => ({
+  const choices = useMemo(() => accounts.map((account) => ({
     label: account.display_name,
     senders: [senderIdentity(account), ...aliases.filter((alias) => alias.account_id === account.id && alias.send_enabled)
       .map((alias) => senderIdentity(account, alias))].map((sender) => ({
       value: senderKey(account.id, sender.alias_id), accountId: account.id, sender,
     })),
-  }));
+  })), [accounts, aliases]);
+  const senderGroups = useMemo(() => choices.map((group) => ({
+    label: group.label,
+    options: group.senders.map(({ value, sender }) => ({ value, label: sender.email })),
+  })), [choices]);
   const switchSender = (value: string) => {
     if (actionBlocked() || composing.current || editor.current?.flush() === false) return;
     const entry = choices.flatMap((group) => group.senders).find((item) => item.value === value);
@@ -570,9 +579,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
             <Select id="compose-from" ariaLabel={t("compose.from")} value={available ? senderKey(draft.account_id, draft.sender?.alias_id) : "unavailable"}
               disabled={busy} onValueChange={switchSender}
               options={!available ? [{ value: "unavailable", label: draft.sender ? draft.sender.email + t("compose.unavailable") : t("compose.chooseSender"), disabled: true }] : []}
-              groups={choices.map((group) => ({ label: group.label, options: group.senders.map(({ value, sender }) => ({
-                value, label: sender.email,
-              })) }))} />
+              groups={senderGroups} />
           </div>
           <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void saveAndClose().catch(() => {})}>{t("compose.saveAndClose")}</Button>
           <Button type="button" size="sm" disabled={busy || !available || assets === null || overLimit || missingAssets} onClick={send}><Send />
@@ -613,7 +620,7 @@ export function Outbox({ onEdit }: { onEdit: (editor: DraftEditor) => void }) {
   const { t, formatNumber } = useI18n();
   const [items, setItems] = useState<Outgoing[]>([]);
   const revision = useWorkspace((state) => state.revision);
-  const { accounts, setError } = useAppStore();
+  const { accounts, setError } = useAppStore(useShallow((state) => ({ accounts: state.accounts, setError: state.setError })));
   useEffect(() => {
     if (!native) return;
     let live = true;

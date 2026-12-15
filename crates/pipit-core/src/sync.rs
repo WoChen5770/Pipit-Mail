@@ -559,13 +559,7 @@ impl MailSync {
             .as_ref()
             .map(crate::reader::extract_body_text)
             .unwrap_or_default();
-        let preview: String = text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(220)
-            .collect();
+        let preview = crate::reader::build_preview(&text, 220);
         let (contacts_changed, account) = self.database.with_connection(|db| {
             let transaction = db.transaction()?;
             let updated = transaction.execute(
@@ -602,14 +596,14 @@ impl MailSync {
                 continue;
             }
             let ids = self.database.with_connection(|db| {
-                let mut statement = db.prepare("SELECT id FROM messages m WHERE account_id=?1 AND eml_path IS NULL
+                let mut statement = db.prepare_cached("SELECT id FROM messages m WHERE account_id=?1 AND eml_path IS NULL
                     AND is_deleted=0 AND EXISTS (SELECT 1 FROM message_folders WHERE message_id=m.id)
                     ORDER BY is_arrival DESC,date DESC LIMIT 20")?;
                 let rows = statement.query_map([&account.id], |row| row.get::<_, String>(0))?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             }).unwrap_or_default();
             if ids.is_empty() {
-                idle_backoff = 2;
+                idle_backoff = (idle_backoff * 2).min(30);
                 continue;
             }
             let made_progress = tokio::select! {
