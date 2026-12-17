@@ -236,11 +236,13 @@ export function AccountDetails({ original, setup, onBack }: Props) {
         if (mounted.current) setNotice({ key: "accounts.testSuccess", error: false });
         return;
       }
-      if (mode === "authorize") {
+      if (mode === "authorize" || (mode === "save" && oauth)) {
         const current = useAppStore.getState().preferences;
         const key = isGoogle ? "gmail_client_id" : "outlook_client_id";
         const clientId = (isGoogle ? gmailClientId : outlookClientId).trim();
         if (clientId !== current[key]) await updatePreferences({ [key]: clientId });
+      }
+      if (mode === "authorize") {
         if (submission.cancelled) return;
         const attemptId = await command("begin_account_authorization");
         submission.attemptId = attemptId;

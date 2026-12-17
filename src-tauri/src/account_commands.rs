@@ -205,9 +205,19 @@ pub async fn upload_account_avatar(
     id: String,
     path: String,
 ) -> Result<Option<pipit_core::avatars::AccountAvatar>, IpcError> {
-    let avatars =
-        pipit_core::avatars::AvatarStore::new(state.paths.clone(), state.database.clone());
-    let avatar = avatars.upload(&id, std::path::Path::new(&path))?;
+    let paths = state.paths.clone();
+    let database = state.database.clone();
+    let avatar = tauri::async_runtime::spawn_blocking(move || {
+        let avatars = pipit_core::avatars::AvatarStore::new(paths, database);
+        avatars.upload(&id, std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|_| {
+        CoreError::Internal(
+            i18n::pick("无法上传账号头像，请重试", "Could not upload account avatar. Try again.")
+                .into(),
+        )
+    })??;
     let _ = app.emit(EVENT_NAME, CoreEvent::AccountsChanged);
     Ok(avatar)
 }
@@ -241,6 +251,7 @@ pub async fn reset_account_avatar(
     let avatars =
         pipit_core::avatars::AvatarStore::new(state.paths.clone(), state.database.clone());
     avatars.reset(&id)?;
+    let _ = app.emit(EVENT_NAME, CoreEvent::AccountsChanged);
     let token = state
         .accounts
         .avatar_access_token(&account)

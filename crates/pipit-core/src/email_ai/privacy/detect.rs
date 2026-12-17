@@ -150,21 +150,36 @@ pub(in crate::email_ai) fn detect(
     for found in PRIVATE_KEY.find_iter(text) {
         add(found.range(), C::PrivateKey, true, 0);
     }
-    for (rule, category) in [
-        (&*PASSWORD, C::Password),
-        (&*CODE, C::Code),
-        (&*REVERSE_CODE, C::Code),
-        (&*KEYWORD_KEY, C::ApiKey),
-        (&*AUTHORIZATION, C::Token),
-        (&*COOKIE, C::Cookie),
+    for (rule, category, to_line_end) in [
+        (&*PASSWORD, C::Password, true),
+        (&*CODE, C::Code, true),
+        (&*REVERSE_CODE, C::Code, false),
+        (&*KEYWORD_KEY, C::ApiKey, true),
+        (&*AUTHORIZATION, C::Token, true),
+        (&*COOKIE, C::Cookie, true),
     ] {
-        for capture in rule.captures_iter(text) {
+        let mut search = 0;
+        while search < text.len() {
+            let Some(capture) = rule.captures_at(text, search) else {
+                break;
+            };
+            let whole = capture.get(0).expect("credential match");
             let value = capture.name("value").expect("credential value capture");
             if !credential_value(value.as_str(), category) {
+                search = whole.start()
+                    + text[whole.start()..]
+                        .chars()
+                        .next()
+                        .map_or(1, char::len_utf8);
                 continue;
             }
-            let end = line_end(text, value.end());
+            let end = if to_line_end {
+                line_end(text, value.end())
+            } else {
+                value.end()
+            };
             add(value.start()..end, category, true, 1);
+            search = whole.end();
         }
     }
     for (rule, category) in [(&*API_KEYS, C::ApiKey), (&*JWT, C::Token)] {
@@ -230,7 +245,11 @@ pub(in crate::email_ai) fn detect(
         }
         for found in IPV6.find_iter(text) {
             let value = found.as_str().split('%').next().unwrap();
-            if value.contains(':') && value.parse::<std::net::Ipv6Addr>().is_ok() {
+            if alphanumeric_boundary(text, &found.range())
+                && value != "::"
+                && value.contains(':')
+                && value.parse::<std::net::Ipv6Addr>().is_ok()
+            {
                 add(found.range(), C::Ip, false, 6);
             }
         }

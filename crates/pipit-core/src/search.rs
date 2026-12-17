@@ -837,7 +837,7 @@ impl SearchEngine {
         let fields = self.fields;
         let searcher = self.reader.searcher();
         let collector = TopDocs::with_limit(request.limit.clamp(1, 200))
-            .and_offset(request.offset.min(1_000_000));
+            .and_offset(request.offset.min(50_000));
         let (total, addresses) = if request.query.trim().is_empty() {
             let (count, docs) = searcher
                 .search(

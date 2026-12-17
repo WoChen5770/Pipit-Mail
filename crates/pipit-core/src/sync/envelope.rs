@@ -362,7 +362,7 @@ pub(super) async fn reconcile_drafts(
                 EXISTS (SELECT 1 FROM draft_cleanup c WHERE c.account_id=m.account_id
                     AND c.folder_id=mf.folder_id AND c.uidvalidity=mf.uidvalidity AND c.uid=mf.uid)
                 OR EXISTS (SELECT 1 FROM draft_mirrors dm WHERE dm.account_id=m.account_id
-                    AND dm.message_id=m.message_id_header AND dm.retired=1)
+                    AND dm.message_id=lower(m.message_id_header) AND dm.retired=1)
              FROM message_folders mf JOIN messages m ON m.id=mf.message_id
              WHERE mf.folder_id=?1 AND mf.uidvalidity=?2 AND m.account_id=?3",
         )?;
@@ -458,7 +458,7 @@ async fn unchanged_draft_content(
                 .optional()?
                 .flatten();
             let digest: Option<Vec<u8>> = db.query_row(
-            "SELECT content_sha256 FROM draft_mirrors WHERE message_id=?1 AND account_id=?2",
+            "SELECT content_sha256 FROM draft_mirrors WHERE message_id=lower(?1) AND account_id=?2",
             params![link.message_id, account_id],
             |row| row.get::<_, Option<Vec<u8>>>(0),
         ).optional()?.flatten();
@@ -752,7 +752,7 @@ fn import(
         // A server can finish an APPEND after the session responsible for it is gone.
         db.execute(
             "UPDATE draft_mirrors SET cleanup_done=0,attempts=0,next_attempt_at=0
-             WHERE message_id=?1 AND account_id=?2 AND folder_id=?3 AND retired=1 AND cleanup_done=1",
+             WHERE message_id=lower(?1) AND account_id=?2 AND folder_id=?3 AND retired=1 AND cleanup_done=1",
             params![message_id, account.id, folder.id],
         )?;
     }
@@ -921,7 +921,7 @@ fn attachment_parts(structure: &BodyStructure<'_>, prefix: &str, output: &mut Ve
             if let Some(disposition) = &common.disposition {
                 if !prefix.is_empty() && disposition.ty.eq_ignore_ascii_case("attachment") {
                     let filename = parameter(&disposition.params, "filename")
-                        .unwrap_or_else(|| format!("附件 {prefix}"));
+                        .unwrap_or_else(|| format!("{} {prefix}", i18n::pick("附件", "Attachment")));
                     output.push(AttachmentPart {
                         part_id: prefix.into(),
                         filename,
@@ -953,10 +953,11 @@ fn attachment_parts(structure: &BodyStructure<'_>, prefix: &str, output: &mut Ve
     output.push(AttachmentPart {
         part_id: part_id.into(),
         filename: filename.unwrap_or_else(|| {
+            let label = i18n::pick("附件", "Attachment");
             if common.ty.ty.eq_ignore_ascii_case("message") {
-                format!("附件 {part_id}.eml")
+                format!("{label} {part_id}.eml")
             } else {
-                format!("附件 {part_id}")
+                format!("{label} {part_id}")
             }
         }),
         mime_type: format!(
@@ -1049,10 +1050,11 @@ fn cached_attachment_parts(
         })
         .unwrap_or_else(|| "application/octet-stream".into());
     let filename = filename.map(str::to_owned).unwrap_or_else(|| {
+        let label = i18n::pick("附件", "Attachment");
         if matches!(part.body, PartType::Message(_)) {
-            format!("附件 {part_id}.eml")
+            format!("{label} {part_id}.eml")
         } else {
-            format!("附件 {part_id}")
+            format!("{label} {part_id}")
         }
     });
     let size = match &part.body {

@@ -2,6 +2,7 @@ import { t, useI18n } from "../lib/i18n";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
+import { hasSignatureContent } from "../lib/compose-signature";
 import { command, native } from "../lib/ipc";
 import { crossfadeSurface } from "../lib/surface-motion";
 import type { Account, AccountSignature } from "../lib/types";
@@ -67,7 +68,7 @@ export function Signatures() {
 
   return <section className="settings-section">
     <div className="settings-section-heading"><h2>{t("settings.signatures")}</h2></div>
-    <section className="space-y-2.5">
+    <section className="space-y-2">
       <h3 className="text-sm font-semibold">{t("signatures.global")}</h3>
       <section className="settings-card settings-card-padded">
         <div className="flex items-start justify-between gap-3">
@@ -76,9 +77,9 @@ export function Signatures() {
             onClick={() => setGlobalDraft(global)}>{global ? t("compose.edit") : t("signatures.setup")}</Button>
         </div>
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-        {globalDraft === null ? <p className="line-clamp-2 whitespace-pre-line break-words text-xs text-muted-foreground">
-          {global ? signaturePreview(global) : t("signatures.unset")}
-        </p> : <form className="space-y-3" aria-label={t("signatures.editGlobal")} onSubmit={(event) => { event.preventDefault(); void saveGlobal(); }}>
+        {globalDraft === null ? (global && <p className="line-clamp-2 whitespace-pre-line break-words text-xs text-muted-foreground">
+          {signaturePreview(global)}
+        </p>) : <form className="space-y-3" aria-label={t("signatures.editGlobal")} onSubmit={(event) => { event.preventDefault(); void saveGlobal(); }}>
           <SignatureBody html={globalDraft} onChange={setGlobalDraft} label={t("signatures.globalBody")} />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Button type="button" variant="ghost" size="sm" disabled={busy || !globalDraft} onClick={() => setGlobalDraft("")}>{t("signatures.clearBody")}</Button>
@@ -87,7 +88,7 @@ export function Signatures() {
         </form>}
       </section>
     </section>
-    <section className="space-y-2.5">
+    <section className="space-y-2">
       <h3 className="text-sm font-semibold">{t("signatures.account")}</h3>
       {accounts.length === 0 && <p className="settings-help">{t("signatures.accountHint")}</p>}
       {dedicated && accounts.map((account) => <AccountSignatureRow key={account.id} account={account}
@@ -146,7 +147,7 @@ function AccountSignatureEditor({ accountId, signature, onCancel, onSave }: {
   return <form aria-label={t("signatures.editCustom")} className="space-y-3 border-t border-border px-3.5 py-3"
     onSubmit={(event) => {
       event.preventDefault();
-      if (signature && !html.trim()) setConfirmRemove(true);
+      if (signature && !hasSignatureContent(html)) setConfirmRemove(true);
       else void save(html);
     }}>
     <SignatureBody html={html} onChange={setHtml} label={t("signatures.customBody")} />

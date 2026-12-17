@@ -118,10 +118,13 @@ pub(crate) fn can_send(
     alias_id: &str,
     email: &str,
 ) -> Result<bool> {
+    let Some(key) = address_key(email) else {
+        return Ok(false);
+    };
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM account_aliases
-         WHERE id=?1 AND account_id=?2 AND email=?3 AND send_enabled=1)",
-        [alias_id, account_id, email],
+         WHERE id=?1 AND account_id=?2 AND address_key=?3 AND send_enabled=1)",
+        [alias_id, account_id, key.as_str()],
         |row| row.get(0),
     )?)
 }

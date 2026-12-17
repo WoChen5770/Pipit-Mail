@@ -45,12 +45,40 @@ function stripBlockquotes(html: string): string {
   return current;
 }
 
+function stripSignatureBlocks(html: string): string {
+  const openRe = /<div\b[^>]*data-pipit-signature[^>]*>/gi;
+  let result = "";
+  let cursor = 0;
+  while (true) {
+    openRe.lastIndex = cursor;
+    const match = openRe.exec(html);
+    if (!match) {
+      result += html.slice(cursor);
+      break;
+    }
+    result += html.slice(cursor, match.index) + " ";
+    const tagRe = /<\/?div\b[^>]*>/gi;
+    tagRe.lastIndex = match.index + match[0].length;
+    let depth = 1;
+    let end = html.length;
+    while (depth > 0) {
+      const tag = tagRe.exec(html);
+      if (!tag) break;
+      if (tag[0].startsWith("</")) depth -= 1;
+      else if (!tag[0].endsWith("/>")) depth += 1;
+      if (depth === 0) end = tag.index + tag[0].length;
+    }
+    cursor = end;
+  }
+  return result;
+}
+
 export function stripQuotedContent(html: string): string {
   if (!html) return "";
   let cleaned = html
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-    .replace(/<div\b[^>]*data-pipit-signature[^>]*>[\s\S]*?<\/div>/gi, " ");
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ");
+  cleaned = stripSignatureBlocks(cleaned);
   cleaned = stripBlockquotes(cleaned);
   cleaned = cleaned
     .replace(/<br\s*\/?>/gi, "\n")

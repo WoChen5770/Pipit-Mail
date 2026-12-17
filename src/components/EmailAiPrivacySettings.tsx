@@ -51,17 +51,16 @@ export function EmailAiPrivacySettings({ disabled }: { disabled: boolean }) {
           try { localStorage.setItem(noticeKey, "seen"); } catch { /* The notice can still be dismissed for this session. */ }
         }}>{t("emailAi.privacyNoticeDismiss")}</Button>
       </div>}
-      <p className="settings-help">{t("emailAi.privacyLimits")}</p>
       <label className="email-ai-privacy-rules">
         <strong>{t("emailAi.privacyRules")}</strong>
         <small className="settings-help" id={`${id}-rules-hint`}>{t("emailAi.privacyRulesHint")}</small>
-        <textarea rows={5} spellCheck={false} autoCapitalize="off" autoCorrect="off" disabled={disabled || busy}
+        <textarea rows={3} spellCheck={false} autoCapitalize="off" autoCorrect="off" disabled={disabled || busy}
           aria-label={t("emailAi.privacyRules")} aria-describedby={`${id}-rules-hint`} aria-invalid={Boolean(editor.error)}
           placeholder={t("emailAi.privacyPatternHint")} value={editor.text ?? formatRules(settings.custom_rules)}
           onCompositionStart={() => { composing.current = true; }}
           onCompositionEnd={(event) => { composing.current = false; editRules(event.currentTarget.value); }}
           onChange={(event) => editRules(event.target.value, composing.current)}
-          onBlur={() => { if (editor.status === "saving") void saveRules(); }} />
+          onBlur={() => { if (!composing.current && editor.status === "saving") void saveRules(); }} />
       </label>
       {!confirming && error && <p role="alert" className="email-ai-notice">{error}</p>}
       {editor.error && <div className="email-ai-section-bar">

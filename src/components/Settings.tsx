@@ -4,10 +4,8 @@ import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { BellRing, Bot, Check, FileText, Filter, Languages, Mail, Palette, PenLine, User, X } from "lucide-react";
 import { Dialog } from "./ui/dialog";
-import { Button } from "./ui/button";
 import { Select } from "./ui/select";
 import { useAppStore } from "../lib/app-state";
-import { command, native } from "../lib/ipc";
 import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from "../lib/surface-motion";
 import { draftAutosaveIntervals, undoSendDelays } from "../lib/compose-policy";
 import type { Preferences, UiStyle } from "../lib/types";
@@ -57,18 +55,10 @@ export function Settings() {
     if (settingsMailPage) setTab(settingsMailPage);
   }, [settingsMailPage]);
   const emailPage = tab === "models" || tab === "translation" || tab === "summary" ? tab : null;
-  const [testingNotification, setTestingNotification] = useState(false);
-  const [notificationNotice, setNotificationNotice] = useState<{ key: MessageKey } | { error: string } | null>(null);
-  const testNotification = async () => {
-    setTestingNotification(true); setNotificationNotice(null);
-    try { const banners = await command("test_desktop_notification"); setNotificationNotice({ key: banners ? "settings.notificationReceived" : "settings.notificationBanners" }); }
-    catch (error) { setNotificationNotice({ error: (error as Error).message }); }
-    finally { setTestingNotification(false); }
-  };
   const update = (patch: Partial<Preferences>) => { void updatePreferences(patch).catch(() => {}); };
   const setUnifiedViewVisible = (id: UnifiedView, visible: boolean) => {
     const hidden = useAppStore.getState().preferences.hidden_unified_views;
-    update({ hidden_unified_views: visible ? hidden.filter((entry) => entry !== id) : [...hidden, id] });
+    update({ hidden_unified_views: visible ? hidden.filter((entry) => entry !== id) : hidden.includes(id) ? hidden : [...hidden, id] });
   };
   const switchTab = (next: Tab) => {
     if (next === tab) cancelPendingCrossfade("settings");
@@ -100,7 +90,7 @@ export function Settings() {
         <div key={emailPage ? "email-tools" : tab} className="settings-tab-panel">
         {tab === "appearance" && <section className="settings-section settings-appearance">
           <div className="settings-section-heading"><h2>{t("settings.appearance")}</h2></div>
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <div className="flex items-baseline justify-between gap-3">
               <h3 className="text-sm font-semibold">{t("settings.themePresets")}</h3>
               <span className="settings-card-sub">{t("settings.themeCount")}</span>
@@ -123,7 +113,7 @@ export function Settings() {
               </div>
             </div>
           </section>
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <h3 className="text-sm font-semibold">{t("settings.interfaceSection")}</h3>
             <div className="settings-card">
               <div className="settings-field-row">
@@ -139,7 +129,7 @@ export function Settings() {
               <Toggle label={t("settings.showAvatars")} description={t("settings.showAvatarsDescription")} checked={preferences.show_list_avatars} onChange={(checked) => update({ show_list_avatars: checked })} />
             </div>
           </section>
-          <section className="space-y-2.5" aria-labelledby="settings-unified-views-title">
+          <section className="space-y-2" aria-labelledby="settings-unified-views-title">
             <div>
               <h3 id="settings-unified-views-title" className="text-sm font-semibold">{t("settings.unifiedViews")}</h3>
               <p className="settings-help">{t("settings.unifiedViewsDescription")}</p>
@@ -154,14 +144,14 @@ export function Settings() {
         </section>}
         {tab === "reading" && <section className="settings-section">
           <div className="settings-section-heading"><div><h2>{t("settings.reading")}</h2><p>{t("settings.readingDescription")}</p></div></div>
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <h3 className="text-sm font-semibold">{t("settings.readingSection")}</h3>
             <div className="settings-card">
               <Toggle label={t("settings.groupMail")} description={t("settings.groupMailDescription")} checked={preferences.group_matching_messages} onChange={(checked) => update({ group_matching_messages: checked })} />
               <Toggle label={t("settings.remoteImages")} description={t("settings.remoteImagesDescription")} checked={preferences.load_remote_images} onChange={(checked) => update({ load_remote_images: checked })} />
             </div>
           </section>
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <h3 className="text-sm font-semibold">{t("settings.draftSection")}</h3>
             <div className="settings-card">
               <Toggle label={t("settings.autosave")} description={t("settings.autosaveDescription")} checked={preferences.draft_autosave_enabled} onChange={(checked) => update({ draft_autosave_enabled: checked })} />
@@ -173,7 +163,7 @@ export function Settings() {
               </div>
             </div>
           </section>
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <h3 className="text-sm font-semibold">{t("settings.sendingSection")}</h3>
             <div className="settings-card">
               <div className="settings-field-row">
@@ -188,7 +178,7 @@ export function Settings() {
         </section>}
         {tab === "sync" && <section className="settings-section">
           <div className="settings-section-heading"><div><h2>{t("settings.sync")}</h2><p>{t("settings.syncDescription")}</p></div></div>
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <h3 className="text-sm font-semibold">{t("settings.syncSection")}</h3>
             <div className="settings-card settings-form-grid">
               <div className="field-label"><span>{t("settings.folderSync")}</span><Select ariaLabel={t("settings.folderSync")} value={String(preferences.full_sync_interval_minutes)} onValueChange={(value) => update({ full_sync_interval_minutes: Number(value) })} options={intervalChoices(folderSyncMinutes, preferences.full_sync_interval_minutes).map((minutes) => ({ value: String(minutes), label: formatInterval(minutes, "minute") }))} /></div>
@@ -196,12 +186,11 @@ export function Settings() {
               <p className="settings-help">{t("settings.idleHint")}</p>
             </div>
           </section>
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <h3 className="text-sm font-semibold">{t("settings.traySection")}</h3>
             <div className="settings-card">
               <Toggle label={t("settings.closeToTray")} checked={preferences.close_to_tray} onChange={(checked) => update({ close_to_tray: checked })} />
               <Toggle label={t("settings.muteMail")} checked={preferences.notifications_muted} onChange={(checked) => update({ notifications_muted: checked })} />
-              {native && navigator.platform.startsWith("Mac") && <div className="settings-test"><Button type="button" variant="outline" size="sm" disabled={testingNotification} onClick={() => void testNotification()}>{testingNotification ? t("settings.testingNotification") : t("settings.testNotification")}</Button>{notificationNotice && <p role="status">{"key" in notificationNotice ? t(notificationNotice.key) : notificationNotice.error}</p>}</div>}
             </div>
           </section>
         </section>}

@@ -2,7 +2,8 @@ import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/i18n/types";
 import { memo, useEffect, useId, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { CircleAlert, ChevronRight, FileText, Folder as FolderIcon, PenSquare, Plus, RefreshCw, Settings } from "lucide-react";
+import * as Tooltip from "@radix-ui/react-tooltip";
+import { CircleAlert, ChevronRight, Feather, FileText, Folder as FolderIcon, Newspaper, PenSquare, Plus, RefreshCw, Settings } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import type { DraftMailbox } from "../lib/drafts";
 import { command, native } from "../lib/ipc";
@@ -145,6 +146,95 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
   </section>;
 }
 
+const calendarMonths = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] as const;
+
+function SidebarGazetteBar({ showSummary, summaryActive, onOpenSummary, onCompose }: {
+  showSummary: boolean; summaryActive: boolean; onOpenSummary: () => void; onCompose: () => void;
+}) {
+  const { t, language, formatDate } = useI18n();
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (!showSummary) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const current = new Date();
+      setNow(current);
+      const delay = 60_000 - (current.getSeconds() * 1000 + current.getMilliseconds()) + 50;
+      timer = setTimeout(tick, delay);
+    };
+    const delay = 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50;
+    timer = setTimeout(tick, delay);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        clearTimeout(timer);
+        tick();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [showSummary]);
+  const composeShortcut = /Mac/.test(navigator.platform) ? "⌘N" : "Ctrl N";
+  const summaryLabel = viewLabel("ai-summary", language);
+  const composeLabel = t("sidebar.compose");
+  if (!showSummary) {
+    return <div className="sidebar-primary-actions">
+      <button type="button" className="compose-button" aria-label={composeLabel} onClick={onCompose}>
+        <PenSquare size={15} aria-hidden="true" />
+        <span>{composeLabel}</span>
+        <kbd>{composeShortcut}</kbd>
+      </button>
+    </div>;
+  }
+  const month = calendarMonths[now.getMonth()];
+  const day = String(now.getDate()).padStart(2, "0");
+  const hours = String(now.getHours()).padStart(2, "0");
+  const minutes = String(now.getMinutes()).padStart(2, "0");
+  const weekday = formatDate(now, { weekday: "short" });
+  return <Tooltip.Provider delayDuration={180} skipDelayDuration={100}>
+    <div className="sidebar-gazette">
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button type="button" className={"sidebar-summary-button" + (summaryActive ? " active" : "")}
+            aria-label={summaryLabel} aria-current={summaryActive ? "page" : undefined} onClick={onOpenSummary}>
+            <span className="gazette-calendar" aria-hidden="true">
+              <span className="gazette-calendar-month">{month}</span>
+              <span className="gazette-calendar-day">{day}</span>
+            </span>
+            <span className="gazette-clock-meta" aria-hidden="true">
+              <span className="gazette-clock">{hours}<span className="gazette-clock-colon">:</span>{minutes}</span>
+              <span className="gazette-meta-pill">
+                <Newspaper size={11} aria-hidden="true" />
+                <span className="truncate">{weekday}</span>
+              </span>
+            </span>
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="sidebar-tooltip" side="top" sideOffset={6} collisionPadding={8}>
+            {summaryLabel}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button type="button" className="compose-button compose-button-circle" aria-label={composeLabel} onClick={onCompose}>
+            <Feather size={15} aria-hidden="true" />
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="sidebar-tooltip" side="top" sideOffset={6} collisionPadding={8}>
+            <span>{composeLabel}</span>
+            <kbd>{composeShortcut}</kbd>
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </div>
+  </Tooltip.Provider>;
+}
+
 export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompose }: {
   width: number; pendingTodoCount: number | null; onCompose: () => void;
 }) {
@@ -199,8 +289,10 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
     }, () => {});
     return () => { current = false; };
   }, [accounts.length, folders.folders, revision, setDraftMailboxes]);
+  const showTopSummary = !preferences.hidden_unified_views.includes("ai-summary");
+  const summaryActive = view === "ai-summary";
   const visibleViews = sidebarViews.filter(({ id }) => id === "outbox"
-    ? folders.outbox_count > 0 : !preferences.hidden_unified_views.includes(id));
+    ? folders.outbox_count > 0 : id !== "ai-summary" && !preferences.hidden_unified_views.includes(id));
   const showUnifiedViews = visibleViews.some(({ id }) => id !== "outbox");
   const inboxCount = mode === "all" ? totals?.inbox ?? 0 : folders.inbox_unread;
   const draftByAccount = new Map(draftMailboxes?.map((mailbox) => [mailbox.account_id, mailbox]));
@@ -224,15 +316,12 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
     <header className="app-brand" data-tauri-drag-region>
       <div className="brand-heading">
         <span className="brand-icon"><img className="brand-mark-light" src="/pipit.svg" alt="" /><img className="brand-mark-dark" src="/pipit-white.svg" alt="" /></span>
-        <span className="brand-name">Pipit Mail</span>
+        <span className="brand-name"><span className="brand-name-primary">Pipit</span> <span className="brand-name-suffix">Mail</span></span>
       </div>
       <p className="brand-tagline">{t("sidebar.tagline")}</p>
     </header>
-    <button type="button" className="compose-button" onClick={onCompose}>
-      <PenSquare size={15} />
-      <span>{t("sidebar.compose")}</span>
-      <kbd>{/Mac/.test(navigator.platform) ? "⌘N" : "Ctrl N"}</kbd>
-    </button>
+    <SidebarGazetteBar showSummary={showTopSummary} summaryActive={summaryActive}
+      onOpenSummary={() => setView("ai-summary", undefined, true)} onCompose={onCompose} />
     <div className="sidebar-scroll" data-crossfade-surface="sidebar">
       {showUnifiedViews && <div className="section-label">{t("settings.unifiedViews")}</div>}
       {visibleViews.length > 0 && <nav className="space-y-0.5" aria-label={showUnifiedViews ? t("settings.unifiedViews") : viewLabel("outbox", language)}>

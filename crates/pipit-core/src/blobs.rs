@@ -333,9 +333,7 @@ impl BlobStore {
     }
 
     pub fn read_attachment(&self, hash: &str) -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        self.open_attachment(hash)?.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        read_bounded(self.open_attachment(hash)?, MAX_EML_BYTES)
     }
 
     pub fn gc(&self) -> Result<usize> {

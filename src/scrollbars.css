@@ -29,3 +29,27 @@
 *::-webkit-scrollbar-button {
   display: none;
 }
+
+/* Auto-hide scrollbars after inactivity when the controller is attached. */
+:root[data-auto-hide-scrollbars],
+:root[data-auto-hide-scrollbars] * {
+  scrollbar-color: transparent transparent;
+}
+:root[data-auto-hide-scrollbars]::-webkit-scrollbar-thumb,
+:root[data-auto-hide-scrollbars] *::-webkit-scrollbar-thumb {
+  background-color: transparent;
+}
+:root[data-auto-hide-scrollbars][data-scrolling="true"],
+:root[data-auto-hide-scrollbars] [data-scrolling="true"] {
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+:root[data-auto-hide-scrollbars][data-scrolling="true"]::-webkit-scrollbar-thumb,
+:root[data-auto-hide-scrollbars] [data-scrolling="true"]::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+}
+:root[data-auto-hide-scrollbars][data-scrolling="true"]::-webkit-scrollbar-thumb:hover,
+:root[data-auto-hide-scrollbars][data-scrolling="true"]::-webkit-scrollbar-thumb:active,
+:root[data-auto-hide-scrollbars] [data-scrolling="true"]::-webkit-scrollbar-thumb:hover,
+:root[data-auto-hide-scrollbars] [data-scrolling="true"]::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-hover);
+}

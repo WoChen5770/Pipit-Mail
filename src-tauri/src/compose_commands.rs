@@ -180,18 +180,29 @@ pub async fn select_compose_assets(
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    let files: Vec<_> = files
-        .iter()
-        .map(|(filename, mime_type, bytes)| ComposeFile {
-            filename,
-            mime_type,
-            inline,
-            bytes,
-        })
-        .collect();
-    Ok(state
-        .mail
-        .import_compose_assets(&compose_id, &account_id, &asset_ids, &files)?)
+    let mail = state.mail.clone();
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        let compose_files: Vec<_> = files
+            .iter()
+            .map(|(filename, mime_type, bytes)| ComposeFile {
+                filename,
+                mime_type,
+                inline,
+                bytes,
+            })
+            .collect();
+        mail.import_compose_assets(&compose_id, &account_id, &asset_ids, &compose_files)
+    })
+    .await
+    .map_err(|_| {
+        CoreError::Internal(
+            i18n::pick(
+                "无法导入所选附件，请重试",
+                "Could not import selected files. Try again.",
+            )
+            .into(),
+        )
+    })??)
 }
 
 #[tauri::command]

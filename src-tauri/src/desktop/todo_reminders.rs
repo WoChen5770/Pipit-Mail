@@ -109,7 +109,7 @@ async fn dispatch_due(
             }
             ReminderClaim::Missed => {}
             ReminderClaim::Ready(reminder) => {
-                let delivery = match authorization.take().unwrap_or(Ok(())) {
+                let delivery = match authorization.unwrap_or(Ok(())) {
                     Ok(()) => deliver(app, &reminder).await,
                     Err(failure) => Err(failure),
                 };

@@ -259,22 +259,24 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
         <p className="settings-help">{t("emailAi.schedulingHint")}</p>
       </div>
       <section className="settings-card email-ai-scheduling" aria-label={t("emailAi.scheduling")}>
-        <div className="settings-field-row">
+        <div className="settings-field-row email-ai-scheduling-row">
           <strong>{t("emailAi.requestMode")}</strong>
-          <div className="email-ai-actions" role="radiogroup" aria-label={t("emailAi.requestMode")}>
-            {(["concurrent", "queue"] as const).map((mode) => <label key={mode} className="email-ai-model-choice">
-              <input type="radio" name={`${hintId}-request-mode`} checked={settings.request_mode === mode}
-                disabled={disabled} onChange={() => selectScheduling({ request_mode: mode })} />
-              {mode === "concurrent" ? t("emailAi.concurrent") : t("emailAi.queue")}
-            </label>)}
+          <div className="email-ai-scheduling-controls">
+            <div className="email-ai-actions" role="radiogroup" aria-label={t("emailAi.requestMode")}>
+              {(["queue", "concurrent"] as const).map((mode) => <label key={mode} className="email-ai-model-choice">
+                <input type="radio" name={`${hintId}-request-mode`} checked={settings.request_mode === mode}
+                  disabled={disabled} onChange={() => selectScheduling({ request_mode: mode })} />
+                {mode === "concurrent" ? t("emailAi.concurrent") : t("emailAi.queue")}
+              </label>)}
+            </div>
+            <div className={"email-ai-concurrency-inline" + (settings.request_mode !== "concurrent" ? " is-disabled" : "")}>
+              <span className="email-ai-concurrency-label">{t("emailAi.maxConcurrency")}</span>
+              <Select className="email-ai-concurrency-select" ariaLabel={t("emailAi.maxConcurrency")} align="end" value={String(settings.max_concurrency)}
+                options={Array.from({ length: 9 }, (_, index) => String(index + 2)).map((value) => ({ value, label: value }))}
+                disabled={disabled || settings.request_mode !== "concurrent"} onValueChange={(value) => selectScheduling({ max_concurrency: Number(value) })} />
+            </div>
           </div>
         </div>
-        {settings.request_mode === "concurrent" ? <div className="settings-field-row">
-          <strong>{t("emailAi.maxConcurrency")}</strong>
-          <Select className="settings-select" ariaLabel={t("emailAi.maxConcurrency")} align="end" value={String(settings.max_concurrency)}
-            options={Array.from({ length: 9 }, (_, index) => String(index + 2)).map((value) => ({ value, label: value }))}
-            disabled={disabled} onValueChange={(value) => selectScheduling({ max_concurrency: Number(value) })} />
-        </div> : <div className="settings-field-row"><strong>{t("emailAi.executionMode")}</strong><span className="settings-value">{t("emailAi.oneAtATime")}</span></div>}
         {feedback("scheduling")}
       </section>
       <h3 className="text-sm font-semibold">{t("emailAi.providers")}</h3>
@@ -287,13 +289,13 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
         {providers.map((provider) => (
           <article key={provider.id} className="settings-card email-ai-provider" aria-label={provider.name}>
             <div className="email-ai-provider-details">
-              <div className="email-ai-section-bar">
-                <h4>{provider.name}</h4>
-              </div>
-              <p className="email-ai-endpoint"><span className="sr-only">{t("emailAi.endpoint")} </span>{provider.endpoint}</p>
-              <div className="email-ai-provider-tools">
-                <span><KeyRound size={14} aria-hidden="true" />{provider.has_api_key ? t("emailAi.keyConfigured") : t("emailAi.noKey")}</span>
-                <div className="email-ai-actions">
+              <div className="email-ai-provider-header">
+                <div className="email-ai-provider-identity">
+                  <h4>{provider.name}</h4>
+                  <p className="email-ai-endpoint" title={provider.endpoint}><span className="sr-only">{t("emailAi.endpoint")} </span>{provider.endpoint}</p>
+                  {!provider.has_api_key && <span className="email-ai-no-key">{t("emailAi.noKey")}</span>}
+                </div>
+                <div className="email-ai-actions shrink-0">
                   <Button type="button" variant="ghost" size="sm" disabled={disabled} aria-label={t("emailAi.editNamed", { name: provider.name })}
                     onClick={(event) => openEditor(provider, event.currentTarget)}><Pencil aria-hidden="true" />{t("compose.edit")}</Button>
                   <Button id={`${hintId}-delete-${provider.id}`} type="button" variant="ghost" size="sm" disabled={disabled} aria-label={t("emailAi.deleteNamed", { name: provider.name })}

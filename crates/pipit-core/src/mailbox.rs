@@ -608,10 +608,10 @@ fn load_related_sent_for_dialogue(
         .collect())
 }
 
-fn load_grouped_candidates(
+fn load_grouped_candidates_with_scope_ids(
     database: &Database,
     scope: &MailListScope,
-) -> Result<Vec<GroupCandidate>> {
+) -> Result<(Vec<GroupCandidate>, BTreeSet<String>)> {
     let mut candidates = load_scope_candidates(database, scope)?;
     let scope_ids: BTreeSet<String> = candidates
         .iter()
@@ -641,7 +641,14 @@ fn load_grouped_candidates(
             })
             .collect();
     }
-    Ok(candidates)
+    Ok((candidates, scope_ids))
+}
+
+fn load_grouped_candidates(
+    database: &Database,
+    scope: &MailListScope,
+) -> Result<Vec<GroupCandidate>> {
+    Ok(load_grouped_candidates_with_scope_ids(database, scope)?.0)
 }
 
 pub fn messages(database: &Database, request: &MailListRequest) -> Result<Vec<MessageSummary>> {
@@ -736,11 +743,7 @@ pub fn selectable_messages(
     database: &Database,
     scope: &MailListScope,
 ) -> Result<Vec<SelectableMessage>> {
-    let candidates = if scope.group.is_some() {
-        load_grouped_candidates(database, scope)?
-    } else {
-        load_scope_candidates(database, scope)?
-    };
+    let (candidates, scope_ids) = load_grouped_candidates_with_scope_ids(database, scope)?;
     let keys = assign_group_keys(&candidates);
     Ok(candidates
         .into_iter()
@@ -750,6 +753,8 @@ pub fn selectable_messages(
                 if key.as_ref() != Some(target) {
                     return None;
                 }
+            } else if !scope_ids.contains(&candidate.summary.id) {
+                return None;
             }
             Some(SelectableMessage {
                 id: candidate.summary.id,

@@ -2,6 +2,7 @@ use crate::i18n;
 use crate::{
     blobs::BlobReader,
     events::CoreEvent,
+    mailbox::{NOT_MIRRORED_DRAFT, VISIBLE},
     protocol::{imap_request, ImapConnection},
     sync::MailSync,
     CoreError, Result,
@@ -102,7 +103,7 @@ impl MailSync {
         };
         self.database.with_connection(|db| {
             let mut statement = db.prepare_cached(&format!(
-                "SELECT {FIELDS} {JOIN} WHERE m.is_deleted=0 AND (?1 IS NULL OR m.account_id=?1)
+                "SELECT {FIELDS} {JOIN} WHERE m.is_deleted=0 AND (?2 IS NOT NULL OR ({VISIBLE} AND {NOT_MIRRORED_DRAFT})) AND (?1 IS NULL OR m.account_id=?1)
                 AND (?2 IS NULL OR m.id=?2) AND (?3='' OR instr(lower(a.filename),lower(?3))>0
                     OR instr(lower(m.sender_name),lower(?3))>0 OR instr(lower(m.sender_address),lower(?3))>0)
                 AND (?4 IS NULL OR ?4=CASE
@@ -219,7 +220,7 @@ impl MailSync {
                 let query = format!("(UID BODY.PEEK[{}]<{offset}.{CHUNK}>)", entry.part_id);
                 let data = fetch(&mut connection, location.uid, &query, &body_section).await?;
                 let Some(data) = data else {
-                    if offset == 0 && entry.size == 0 {
+                    if offset as u64 >= entry.size {
                         break;
                     }
                     return Err(CoreError::Network(

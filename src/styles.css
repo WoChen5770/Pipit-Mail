@@ -514,10 +514,25 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 [data-ui-style="obsidian_precision"] .brand-icon .brand-mark-light { display: none; }
 [data-ui-style="obsidian_precision"] .brand-icon .brand-mark-dark { display: block; }
 .brand-name {
-  font-size: 15px;
-  font-weight: 680;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-family: "Avenir Next", "Gill Sans", "Trebuchet MS", -apple-system, sans-serif;
+  font-style: italic;
+  line-height: 1;
+  user-select: none;
+}
+.brand-name-primary {
+  font-size: 18px;
+  font-weight: 650;
   letter-spacing: -0.015em;
   color: var(--foreground);
+}
+.brand-name-suffix {
+  font-size: 16.5px;
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  color: var(--primary);
 }
 .brand-tagline {
   max-width: 100%;
@@ -529,13 +544,132 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
   color: var(--fg-secondary);
   white-space: nowrap;
 }
+.sidebar-primary-actions {
+  display: flex;
+  align-items: center;
+  margin: 0 14px 16px;
+}
+.sidebar-gazette {
+  position: relative;
+  margin: 0 14px 16px;
+}
+.sidebar-summary-button {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 50px 8px 9px;
+  border-radius: calc(var(--compose-radius) + 2px);
+  background: color-mix(in srgb, var(--foreground) 3.5%, var(--input-bg));
+  border: 1px solid color-mix(in srgb, var(--foreground) 8%, var(--border));
+  color: var(--foreground);
+  text-align: left;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--background) 45%, transparent);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.gazette-calendar {
+  width: 32px;
+  height: 36px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+  background: var(--nav-active-bg);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+.gazette-calendar-month {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-family: "Avenir Next", -apple-system, sans-serif;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  text-align: center;
+  padding: 3px 0 2.5px;
+}
+.gazette-calendar-day {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  font-family: "Avenir Next", "SF Pro Rounded", -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--foreground);
+}
+.gazette-clock-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.gazette-clock {
+  font-family: "Avenir Next", "SF Pro Rounded", -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+}
+.gazette-clock-colon {
+  animation: gazette-colon-pulse 2s ease-in-out infinite;
+}
+@keyframes gazette-colon-pulse {
+  0%, 48% { opacity: 1; }
+  52%, 100% { opacity: 0.3; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gazette-clock-colon { animation: none; }
+}
+.gazette-meta-pill {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.15;
+}
+.gazette-meta-pill svg {
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+.sidebar-summary-button:hover {
+  background: color-mix(in srgb, var(--primary) 6%, var(--input-bg));
+  border-color: color-mix(in srgb, var(--primary) 26%, var(--border));
+}
+.sidebar-summary-button:hover .gazette-meta-pill svg {
+  transform: scale(1.06);
+}
+.sidebar-summary-button.active {
+  background: color-mix(in srgb, var(--primary) 13%, var(--input-bg));
+  border-color: var(--tb-primary-border);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.sidebar-summary-button.active .gazette-calendar {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+}
+.sidebar-summary-button.active .gazette-meta-pill {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
 .compose-button {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   height: 38px;
-  margin: 0 14px 18px;
   padding-inline: 14px;
   border-radius: var(--compose-radius);
   background: var(--compose-bg);
@@ -544,9 +678,22 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
   font-weight: 600;
   border: var(--compose-border);
   box-shadow: var(--compose-shadow);
-  transition: filter 0.15s ease;
+  transition: filter 0.15s ease, transform 0.12s ease;
 }
-.compose-button:hover { filter: brightness(1.04); }
+.compose-button.compose-button-circle {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px;
+  height: 34px;
+  padding-inline: 0;
+  border-radius: 999px;
+}
+.compose-button:hover { filter: brightness(1.05); }
+.compose-button:active { transform: translateY(0.5px); }
+.compose-button.compose-button-circle:hover { filter: brightness(1.06); transform: translateY(-50%) scale(1.04); }
+.compose-button.compose-button-circle:active { transform: translateY(calc(-50% + 0.5px)) scale(0.97); }
 .compose-button kbd {
   margin-left: 4px;
   font-family: inherit;
@@ -1809,12 +1956,29 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .contact-action-delete:not([aria-disabled="true"]):hover { color: var(--destructive); }
 .contacts-pane :is(.contacts-categories button, .contact-column-sort, .contact-count, .contact-action, .contact-address, .contact-time):focus-visible,
 .correspondence-back:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.contact-tooltip, .reader-recipient-tooltip {
+.contact-tooltip, .reader-recipient-tooltip, .sidebar-tooltip {
   z-index: 65; max-width: min(380px, 90vw); padding: 6px 9px; border: 1px solid var(--border);
   border-radius: var(--field-radius); background: color-mix(in srgb, var(--background) 92%, transparent); color: var(--foreground);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12); font-size: 12px; overflow-wrap: anywhere;
+}
+.sidebar-tooltip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  font-weight: 500;
+}
+.sidebar-tooltip kbd {
+  font-family: inherit;
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--kbd-bg);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-weight: 500;
 }
 @container contacts (max-width: 620px) {
   .contacts-pane .contacts-header { flex-direction: column; align-items: flex-start; padding: 14px 16px 12px; gap: 10px; }
@@ -2042,8 +2206,8 @@ input[type="checkbox"] { accent-color: var(--primary); }
   position: relative;
   pointer-events: auto;
   width: 100%;
-  max-width: 1060px;
-  height: min(720px, calc(100vh - var(--window-titlebar-height, 0px) - 48px));
+  max-width: 1080px;
+  height: min(748px, calc(100vh - var(--window-titlebar-height, 0px) - 48px));
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 18px;
@@ -2072,7 +2236,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
 
 .settings-layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); height: 100%; }
 .settings-nav {
-  padding: 20px 12px 14px;
+  padding: 22px 14px 16px;
   background: var(--sidebar);
   border-right: 1px solid var(--sidebar-border);
   display: flex;
@@ -2080,16 +2244,16 @@ input[type="checkbox"] { accent-color: var(--primary); }
   overflow: hidden;
 }
 .settings-nav-title {
-  padding: 0 10px 12px;
+  padding: 0 10px 14px;
   font-family: var(--heading-font);
   font-size: 19px;
   font-weight: 700;
   color: var(--foreground);
 }
 .settings-nav-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
-.settings-nav-group { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.settings-nav-group { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; }
 .settings-nav-group > span {
-  padding: 9px 10px 5px;
+  padding: 10px 10px 5px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -2100,8 +2264,8 @@ input[type="checkbox"] { accent-color: var(--primary); }
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 33px;
-  padding: 0 10px;
+  height: 35px;
+  padding: 0 11px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -2134,31 +2298,32 @@ input[type="checkbox"] { accent-color: var(--primary); }
 
 .settings-content {
   overflow: auto;
-  padding: 20px 36px 24px 24px;
+  padding: 24px 36px 26px 28px;
+  border-radius: 0 17px 17px 0;
   background: var(--reader);
 }
 .settings-content > [role="alert"] { padding-right: 24px; }
-.settings-tab-panel { width: 100%; max-width: 680px; margin: 0 auto; }
-.settings-section { display: flex; flex-direction: column; gap: 10px; }
-.settings-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.settings-section-heading h2 { margin: 0 0 3px; font-family: var(--heading-font); font-size: 18px; line-height: 1.25; font-weight: 700; letter-spacing: -0.01em; color: var(--foreground); }
-.settings-section-heading p, .settings-help { margin: 0; color: var(--muted-foreground); font-size: 12.5px; line-height: 1.45; }
+.settings-tab-panel { width: 100%; max-width: 720px; margin: 0 auto; }
+.settings-section { display: flex; flex-direction: column; gap: 16px; }
+.settings-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-bottom: 2px; }
+.settings-section-heading h2 { margin: 0 0 4px; font-family: var(--heading-font); font-size: 19px; line-height: 1.25; font-weight: 700; letter-spacing: -0.01em; color: var(--foreground); }
+.settings-section-heading p, .settings-help { margin: 0; color: var(--muted-foreground); font-size: 12.5px; line-height: 1.5; }
 
-/* Keep the appearance controls together so the default window does not need to scroll. */
-.settings-appearance { gap: 12px; }
+/* Keep the appearance controls comfortably spaced while fitting without scrolling. */
+.settings-appearance { gap: 15px; }
 .settings-appearance .settings-section-heading h2 { margin-bottom: 0; }
-.settings-appearance .settings-presets-card { padding: 12px 14px 14px; gap: 9px; }
-.settings-appearance .theme-grid { gap: 8px; }
-.settings-appearance .theme-card { padding: 7px; gap: 5px; }
+.settings-appearance .settings-presets-card { padding: 12px 14px; gap: 10px; }
+.settings-appearance .theme-grid { gap: 10px; }
+.settings-appearance .theme-card { padding: 8px; gap: 6px; }
 .settings-appearance .theme-preview { height: 50px; }
-.settings-appearance :is(.settings-toggle, .settings-field-row) { min-height: 40px; padding-block: 4px; gap: 16px; }
-.settings-appearance :is(.settings-toggle, .settings-field-row) small { margin-top: 1px; line-height: 1.4; }
+.settings-appearance :is(.settings-toggle, .settings-field-row) { min-height: 45px; padding-block: 8px; gap: 18px; }
+.settings-appearance :is(.settings-toggle, .settings-field-row) small { margin-top: 2px; line-height: 1.45; }
 .settings-appearance .settings-unified-view-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.settings-appearance .settings-unified-view-options > .settings-toggle { min-height: 38px; padding-inline: 12px; }
+.settings-appearance .settings-unified-view-options > .settings-toggle { min-height: 41px; padding: 6px 14px; }
 
-.email-ai-privacy-content { display: grid; gap: 8px; padding: 0 14px 12px; }
+.email-ai-privacy-content { display: grid; gap: 10px; padding: 2px 16px 14px; }
 .email-ai-privacy-notice { display: flex; align-items: center; gap: 8px; }
-.email-ai-privacy-rules { display: grid; gap: 4px; min-width: 0; font-size: 13px; }
+.email-ai-privacy-rules { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
 .email-ai-privacy-rules textarea {
   width: 100%; min-width: 0; resize: vertical; padding: 8px 10px;
   border: 1px solid var(--border); border-radius: 6px;
@@ -2169,7 +2334,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .settings-card {
   background: var(--settings-card-bg);
   border: 1px solid var(--settings-card-border);
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
 }
 .settings-presets-card { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
@@ -2274,21 +2439,21 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 .theme-card p { margin: 0; font-size: 10.5px; color: var(--muted-foreground); line-height: 1.4; letter-spacing: -0.01em; }
 
-.settings-card.settings-card-padded { padding: 10px 14px; display: grid; gap: 8px; }
+.settings-card.settings-card-padded { padding: 13px 16px; display: grid; gap: 10px; }
 .settings-toggle, .settings-field-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  min-height: 40px;
-  padding: 4px 14px;
+  gap: 18px;
+  min-height: 46px;
+  padding: 9px 16px;
   font-size: 13px;
 }
 .settings-card > :is(.settings-toggle, .settings-field-row) + :is(.settings-toggle, .settings-field-row) {
   border-top: 1px solid var(--settings-card-border);
 }
 .settings-toggle strong, .settings-field-row strong { display: block; font-weight: 580; color: var(--foreground); }
-.settings-toggle small, .settings-field-row small { display: block; margin-top: 1px; color: var(--muted-foreground); font-size: 12px; line-height: 1.4; }
+.settings-toggle small, .settings-field-row small { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; line-height: 1.45; }
 .settings-select { width: 164px; flex-shrink: 0; }
 .settings-toggle input[role="switch"] {
   appearance: none;
@@ -2319,15 +2484,18 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .settings-toggle input[role="switch"]:checked::before { opacity: 0; }
 .settings-toggle input[role="switch"]:checked::after { opacity: 1; }
 
-.settings-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 14px; }
+.settings-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; padding: 13px 16px; }
 .settings-form-grid .settings-help { grid-column: 1 / -1; }
 .email-ai-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .email-ai-settings, .email-ai-editor { min-width: 0; container-type: inline-size; overflow-wrap: anywhere; }
 .email-ai-settings > .settings-section-heading { flex-wrap: wrap; }
+.email-ai-settings > h3,
+.email-ai-providers > h3,
+.email-ai-providers > div:has(> h3) { margin-bottom: -8px; }
 .email-ai-features .settings-field-row { flex-wrap: wrap; gap: 8px 16px; }
 .email-ai-features .settings-select { max-width: 100%; }
 .email-ai-feature-hint, .email-ai-provider-note, .email-ai-delete {
-  padding: 10px 18px;
+  padding: 10px 16px;
   border-top: 1px solid var(--settings-card-border);
 }
 .email-ai-feature-hint { background: var(--subtle-surface); color: var(--fg-secondary); }
@@ -2335,9 +2503,10 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .email-ai-providers, .email-ai-model-choices, .email-ai-provider-details, .email-ai-draft-models, .email-ai-field-group {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
+  gap: 10px;
 }
-.email-ai-providers, .email-ai-model-choices { gap: 8px; }
+.email-ai-providers { gap: 14px; }
+.email-ai-model-choices { gap: 10px; }
 .email-ai-section-bar, .email-ai-current-model, .email-ai-provider-tools, .email-ai-model-row {
   display: flex;
   flex-wrap: wrap;
@@ -2353,20 +2522,82 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 .email-ai-section-bar h3, .email-ai-provider-tools > span { display: inline-flex; align-items: center; gap: 7px; }
 .email-ai-section-bar h4 { flex: 1 1 10ch; min-width: 0; }
-.email-ai-current-model { padding: 6px 14px; }
-.email-ai-current-model p { display: grid; gap: 2px; min-width: 0; flex: 1 1 10rem; margin: 0; font-size: 13px; }
-.email-ai-current-model strong { color: var(--fg-secondary); font-size: 12px; font-weight: 600; }
-.email-ai-provider-details { gap: 3px; padding: 9px 14px 7px; }
-.email-ai-endpoint { position: relative; }
+.email-ai-current-model { padding: 9px 16px; }
+.email-ai-current-model p { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-width: 0; flex: 1 1 10rem; margin: 0; font-size: 13px; }
+.email-ai-current-model strong { color: var(--foreground); font-size: 13px; font-weight: 580; flex-shrink: 0; }
+.email-ai-current-model span { color: var(--fg-secondary); min-width: 0; }
+.email-ai-scheduling-row { flex-wrap: wrap; gap: 8px 16px; }
+.email-ai-scheduling-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.email-ai-scheduling-controls .email-ai-actions { gap: 4px 14px; }
+.email-ai-concurrency-inline { display: inline-flex; align-items: center; gap: 7px; transition: opacity 0.14s ease; }
+.email-ai-concurrency-inline.is-disabled { opacity: 0.52; }
+.email-ai-concurrency-label { font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.email-ai-concurrency-select { width: 68px; flex-shrink: 0; }
+.email-ai-concurrency-select .select-trigger { min-height: 28px; padding-inline: 8px; }
+.email-ai-provider-details { padding: 8px 16px; }
+.email-ai-provider-header { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px 10px; min-width: 0; }
+.email-ai-provider-identity { display: flex; align-items: baseline; gap: 4px 10px; min-width: 0; flex: 1; overflow: hidden; }
+.email-ai-provider-identity h4 { margin: 0; color: var(--foreground); font-size: 14px; font-weight: 650; flex-shrink: 0; }
+.email-ai-endpoint { position: relative; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .email-ai-endpoint, .email-ai-provider-tools > span { margin: 0; color: var(--muted-foreground); font-size: 12px; }
+.email-ai-no-key { flex-shrink: 0; padding: 1px 6px; border-radius: 999px; font-size: 11px; color: var(--muted-foreground); background: var(--pill-bg); }
 .email-ai-endpoint, .email-ai-model-row code { -webkit-user-select: text; user-select: text; }
-.email-ai-model-list { list-style: none; margin: 0; padding: 0 14px; border-top: 1px solid var(--settings-card-border); }
-.email-ai-model-row { padding: 3px 0; }
+.email-ai-model-list { list-style: none; margin: 0; padding: 2px 16px; border-top: 1px solid var(--settings-card-border); }
+.email-ai-model-row { padding: 5px 0; }
 .email-ai-model-row + .email-ai-model-row { border-top: 1px solid var(--settings-card-border); }
 .email-ai-model-row code { min-width: 0; font: 13px/1.5 var(--font-mono, monospace); }
 .email-ai-model-choice { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 30px; font-size: 13px; cursor: pointer; }
 .email-ai-model-row > .email-ai-model-choice { flex: 1 1 14ch; }
-.email-ai-model-choice input[type="radio"] { width: 17px; height: 17px; flex: none; margin: 0; accent-color: var(--primary); }
+.email-ai-model-choice input[type="radio"],
+.compose-delivery-mode input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--muted-foreground) 55%, var(--border));
+  background: var(--field-bg);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.email-ai-model-choice input[type="radio"]::after,
+.compose-delivery-mode input[type="radio"]::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  transform: scale(0);
+  transition: transform 0.14s var(--ease-out-soft);
+}
+.email-ai-model-choice input[type="radio"]:hover:not(:disabled),
+.compose-delivery-mode input[type="radio"]:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+.email-ai-model-choice input[type="radio"]:checked,
+.compose-delivery-mode input[type="radio"]:checked {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, var(--field-bg));
+}
+.email-ai-model-choice input[type="radio"]:checked::after,
+.compose-delivery-mode input[type="radio"]:checked::after {
+  transform: scale(1);
+}
+.email-ai-model-choice input[type="radio"]:focus-visible,
+.compose-delivery-mode input[type="radio"]:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 45%, transparent);
+  outline-offset: 2px;
+}
+.email-ai-model-choice input[type="radio"]:disabled,
+.compose-delivery-mode input[type="radio"]:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .email-ai-model-choice:has(input:checked) { color: var(--foreground); font-weight: 600; }
 .email-ai-model-choice:has(input:disabled) { color: var(--muted-foreground); cursor: default; }
 .email-ai-selected-label { flex: none; padding: 2px 6px; border-radius: 4px; color: var(--count-fg); background: var(--count-bg); font-size: 11px; }
@@ -2379,7 +2610,7 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .email-ai-delete { display: grid; gap: 8px; font-size: 13px; }
 .email-ai-notice { margin: 0; color: var(--primary); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .email-ai-notice[role="alert"] { color: var(--destructive); }
-.email-ai-provider > .email-ai-notice, .email-ai-features > .email-ai-notice { padding: 10px 20px; }
+.email-ai-provider > .email-ai-notice, .email-ai-features > .email-ai-notice { padding: 10px 16px; }
 
 /* The provider editor opens above the settings dialog and below select menus. */
 .dialog-overlay:has(+ .dialog-viewport .email-ai-editor) { z-index: 51; }
@@ -2413,16 +2644,13 @@ input[type="checkbox"] { accent-color: var(--primary); }
   .settings-layout:has(.email-ai-settings) .settings-nav-foot { flex-wrap: wrap; padding: 6px 2px; }
   .settings-layout:has(.email-ai-settings) .settings-content { padding: 20px 12px; }
 }
-.settings-test { padding: 8px 18px; border-top: 1px solid var(--settings-card-border); }
-.settings-test p { margin-top: 8px; font-size: 12px; color: var(--muted-foreground); }
-
 .account-settings-card {
   display: flex;
   width: 100%;
   align-items: center;
-  gap: 12px;
-  min-height: 44px;
-  padding: 6px 18px;
+  gap: 13px;
+  min-height: 52px;
+  padding: 9px 16px;
   border: 1px solid var(--settings-card-border);
   border-radius: 12px;
   background: var(--settings-card-bg);
@@ -2434,9 +2662,9 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .signature-account-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
-  padding: 7px 14px;
+  padding: 10px 16px;
   text-align: left;
   border-radius: inherit;
 }
@@ -2488,9 +2716,19 @@ input[type="checkbox"] { accent-color: var(--primary); }
 :root[data-crossfade="message-list"] [data-crossfade-surface="message-list"],
 :root[data-crossfade="reader"] [data-crossfade-surface="reader"],
 :root[data-crossfade="draft"] [data-crossfade-surface="draft"] { view-transition-name: pipit-content; }
+:root[data-crossfade="settings"] .settings-close-btn { view-transition-name: pipit-settings-close; }
 ::view-transition { pointer-events: none; }
 ::view-transition-group(pipit-content) { animation: none; }
 ::view-transition-image-pair(pipit-content) { isolation: isolate; }
+:root[data-crossfade="settings"]::view-transition-group(pipit-content),
+:root[data-crossfade="settings"]::view-transition-image-pair(pipit-content) {
+  border-radius: 0 17px 17px 0;
+  overflow: hidden;
+}
+::view-transition-group(pipit-settings-close),
+::view-transition-old(pipit-settings-close),
+::view-transition-new(pipit-settings-close) { animation: none; }
+::view-transition-old(pipit-settings-close) { display: none; }
 ::view-transition-old(pipit-content) { animation: pipit-overlay-out var(--crossfade-duration, var(--menu-transition-duration)) linear both; mix-blend-mode: plus-lighter; }
 ::view-transition-new(pipit-content) { animation: pipit-overlay-in var(--crossfade-duration, var(--menu-transition-duration)) linear both; mix-blend-mode: plus-lighter; }
 

@@ -3,7 +3,7 @@ use crate::{
     database::Database,
     email_ai::enqueue_auto_arrival,
     events::{CoreEvent, MailNotice},
-    mailbox::{decode_addresses, update_unread, MailAddress},
+    mailbox::{decode_addresses, update_unread, MailAddress, NOT_MIRRORED_DRAFT},
     sync::{enqueue_mutation, MailSync, Mutation},
     CoreError, Result,
 };
@@ -357,6 +357,7 @@ fn evaluate(db: &Connection, rules: &[Rule], candidate: &Candidate) -> Result<Op
                 Err(error) => return Err(error),
             }
             if matches!(action, Action::Delete) {
+                outcome.muted = true;
                 return Ok(Some(outcome));
             }
         }
@@ -378,7 +379,7 @@ impl MailSync {
                 let candidates = {
                     let mut statement = transaction.prepare(&format!(
                         "{CANDIDATES}
-                    AND f.role='inbox' AND m.account_id=?1 AND m.is_arrival=1 AND m.rule_evaluated=0
+                    AND {NOT_MIRRORED_DRAFT} AND f.role='inbox' AND m.account_id=?1 AND m.is_arrival=1 AND m.rule_evaluated=0
                     ORDER BY m.eml_path IS NULL,m.date DESC LIMIT 200"
                     ))?;
                     let rows = statement.query_map([account_id], read_candidate)?;
@@ -448,8 +449,10 @@ impl MailSync {
         let (account, ids, rules) = self.database.with_connection(|db| {
             let account: String = db.query_row("SELECT account_id FROM folders WHERE id=?1 AND selectable=1", [folder_id], |row| row.get(0))
                 .optional()?.ok_or_else(|| CoreError::NotFound(i18n::pick("邮件文件夹已不存在", "Mail folder no longer exists").into()))?;
-            let mut statement = db.prepare("SELECT id FROM messages m WHERE m.is_deleted=0 AND m.account_id=?2
-                AND (m.move_to=?1 OR EXISTS(SELECT 1 FROM message_folders mf WHERE mf.message_id=m.id AND mf.folder_id=?1 AND mf.folder_id IS NOT m.move_from)) ORDER BY m.date DESC")?;
+            let mut statement = db.prepare(&format!(
+                "SELECT id FROM messages m WHERE m.is_deleted=0 AND {NOT_MIRRORED_DRAFT} AND m.account_id=?2
+                AND (m.move_to=?1 OR EXISTS(SELECT 1 FROM message_folders mf WHERE mf.message_id=m.id AND mf.folder_id=?1 AND mf.folder_id IS NOT m.move_from)) ORDER BY m.date DESC"
+            ))?;
             let rows = statement.query_map(params![folder_id,account], |row| row.get::<_,String>(0))?;
             Ok((account, rows.collect::<rusqlite::Result<Vec<_>>>()?, read_rules(db, true)?))
         })?;

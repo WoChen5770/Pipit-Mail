@@ -142,7 +142,11 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
     if (list.current) list.current.scrollTop = 0;
   };
 
-  async function removeFromList(todo: Todo, operation: () => Promise<void>, dialog = false) {
+  async function removeFromList(
+    todo: Todo,
+    operation: () => Promise<void>,
+    options: { dialog?: boolean; completed?: boolean } = {},
+  ) {
     if (busy) return;
     setBusy(true);
     setError("");
@@ -155,8 +159,13 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
         setSelected(wide ? adjacent : null);
         setShowDetail(false);
       }
-      setTodos((items) => items?.filter(({ id }) => id !== todo.id) ?? null);
-      if (dialog) setDeleting(null);
+      if (options.completed !== undefined) {
+        const completedAt = options.completed ? Math.floor(Date.now() / 1000) : null;
+        setTodos((items) => items?.map((item) => item.id === todo.id ? { ...item, completed_at: completedAt } : item) ?? null);
+      } else {
+        setTodos((items) => items?.filter(({ id }) => id !== todo.id) ?? null);
+      }
+      if (options.dialog) setDeleting(null);
       focus.current = { row: adjacent };
       void reload();
     } catch (reason) {
@@ -167,7 +176,8 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
   }
 
   function toggle(todo: Todo) {
-    void removeFromList(todo, () => command("set_todo_completed", { id: todo.id, completed: todo.completed_at == null }));
+    const completed = todo.completed_at == null;
+    void removeFromList(todo, () => command("set_todo_completed", { id: todo.id, completed }), { completed });
   }
 
   const clearSearch = () => { setQuery(""); searchInput.current?.focus(); };
@@ -246,7 +256,7 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
       <div className="todo-dialog-actions">
         <Button variant="outline" onClick={() => setDeleting(null)} disabled={busy}>{t("common.cancel")}</Button>
         <Button variant="destructive" disabled={busy}
-          onClick={() => void removeFromList(deleting, () => command("delete_todo", { id: deleting.id }), true)}>{t("common.delete")}</Button>
+          onClick={() => void removeFromList(deleting, () => command("delete_todo", { id: deleting.id }), { dialog: true })}>{t("common.delete")}</Button>
       </div>
     </Dialog>}
   </div>;

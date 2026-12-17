@@ -110,7 +110,18 @@ pub async fn save_email_ai_privacy_rules(
 
 #[tauri::command]
 pub async fn restore_email_ai_digests(state: State<'_, AppState>) -> Result<usize, IpcError> {
-    Ok(state.email_ai()?.restore_digests(&state.mail)?)
+    let email_ai = state.email_ai()?;
+    let mail = state.mail.clone();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || email_ai.restore_digests(&mail))
+            .await
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick("无法恢复邮件摘要，请重试", "Could not restore email digests. Try again.")
+                        .into(),
+                )
+            })??,
+    )
 }
 
 #[tauri::command]

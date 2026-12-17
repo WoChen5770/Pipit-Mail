@@ -2,6 +2,7 @@ import scrollbarStyles from "../scrollbars.css?raw";
 import { t as translate, useI18n } from "../lib/i18n";
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Archive, Forward, Languages, LoaderCircle, Mail, MailOpen, Reply, ReplyAll, Shield, Sparkles, Star, Sun, Trash2 } from "lucide-react";
+import { installAutoHideScrollbars } from "../lib/auto-hide-scrollbars";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
 import type { MailAddress, MessageSummary, ReaderContent, ReadingMessage } from "../lib/types";
@@ -98,6 +99,11 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
   const [chosenContent, setChosenContent] = useState<ReaderContent | null>(null);
   useLayoutEffect(() => { setChosenContent(null); }, [id]);
   const summaryButton = useRef<HTMLButtonElement>(null);
+  const frameScrollCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    frameScrollCleanup.current?.();
+    frameScrollCleanup.current = null;
+  }, [id]);
   const bodyId = useId();
   const [frameBody, setFrameBody] = useState<{ id: string | null; html: string; text: MailBodyText } | null>(null);
   const [skeletonFor, setSkeletonFor] = useState<string | null>(null);
@@ -135,7 +141,10 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
         });
       }
     } catch (error) {
-      if (generation === token.current) setFailure({ id, message: (error as Error).message });
+      if (generation === token.current) {
+        pendingReply.current = null;
+        setFailure({ id, message: (error as Error).message });
+      }
     } finally {
       if (generation === token.current) setLoading(false);
     }
@@ -204,7 +213,7 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
         onReply(mode, active);
       }
       if (event.key.toLowerCase() === "e" && !archived) { event.preventDefault(); void changeMail([active.headers.id], { type: "archive" }); }
-      if (event.key.toLowerCase() === "s") { event.preventDefault(); const action = { type: "star" as const, value: !active.headers.is_starred }; void changeMail([active.headers.id], action).then((applied) => { if (applied) setMessage((current) => current ? { ...current, headers: { ...current.headers, is_starred: action.value } } : current); }); }
+      if (event.key.toLowerCase() === "s") { event.preventDefault(); const targetId = active.headers.id; const action = { type: "star" as const, value: !active.headers.is_starred }; void changeMail([targetId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === targetId ? { ...current, headers: { ...current.headers, is_starred: action.value } } : current); }); }
     };
     window.addEventListener("keydown", reply);
     return () => window.removeEventListener("keydown", reply);
@@ -361,7 +370,10 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
             className="mail-frame"
             hidden={!showBody}
             onLoad={(event) => {
-              const body = event.currentTarget.contentDocument?.querySelector("article.mail-content > div[data-mail-body]");
+              frameScrollCleanup.current?.();
+              const doc = event.currentTarget.contentDocument;
+              frameScrollCleanup.current = doc ? installAutoHideScrollbars(doc) : null;
+              const body = doc?.querySelector("article.mail-content > div[data-mail-body]");
               setFrameBody(body ? { id, html, text: new MailBodyText(body) } : null);
             }}
             title={shownTranslation ? t("reader.translationFrame") : t("reader.bodyFrame")}

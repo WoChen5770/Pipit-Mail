@@ -127,7 +127,7 @@ export function RecipientAddresses({ label, values, text, change, changeText, in
             else if (event.key === "Escape") { event.preventDefault(); setOpen(false); setActive(-1); }
             else if (event.key === "Enter") { event.preventDefault(); if (active >= 0 && suggestions[active]) choose(suggestions[active]); else addManual(); }
             else if (event.key === "," || event.key === ";") { event.preventDefault(); addManual(); }
-            else if (event.key === "Tab" && active >= 0 && suggestions[active]) choose(suggestions[active]);
+            else if (event.key === "Tab" && active >= 0 && suggestions[active]) { event.preventDefault(); choose(suggestions[active]); }
             else if (event.key === "Backspace" && !event.currentTarget.value && values.length) change(values.slice(0, -1));
           }} autoComplete="off" spellCheck={false} />
       </div>

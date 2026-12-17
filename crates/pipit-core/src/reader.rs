@@ -485,11 +485,17 @@ pub fn safe_image_type<'a>(part: &impl MimeHeaders<'a>) -> Option<String> {
 fn data_image(url: &Url) -> Option<String> {
     let (metadata, encoded) = url.path().split_once(',')?;
     let metadata = metadata.to_ascii_lowercase();
-    let subtype = metadata.strip_prefix("image/")?.strip_suffix(";base64")?;
+    let before_base64 = metadata.strip_suffix(";base64")?;
+    let media_type = before_base64.split(';').next()?;
+    let subtype = media_type.strip_prefix("image/")?;
+    let canonical_subtype = match subtype {
+        "jpg" => "jpeg",
+        other => other,
+    };
     if encoded.len() > MAX_DATA_IMAGE_LENGTH {
         return None;
     }
-    let signature: &[&[u8]] = match subtype {
+    let signature: &[&[u8]] = match canonical_subtype {
         "jpeg" => &[b"\xff\xd8\xff"],
         "png" => &[b"\x89PNG\r\n\x1a\n"],
         "gif" => &[b"GIF87a", b"GIF89a"],
@@ -499,7 +505,7 @@ fn data_image(url: &Url) -> Option<String> {
         _ => return None,
     };
     let bytes = STANDARD.decode(encoded).ok()?;
-    let header = match subtype {
+    let header = match canonical_subtype {
         "webp" if bytes.starts_with(b"RIFF") => bytes.get(8..)?,
         "webp" => return None,
         "avif" => bytes.get(4..)?,
@@ -508,7 +514,7 @@ fn data_image(url: &Url) -> Option<String> {
     signature
         .iter()
         .any(|magic| header.starts_with(magic))
-        .then(|| format!("data:{metadata},{encoded}"))
+        .then(|| format!("data:image/{canonical_subtype};base64,{encoded}"))
 }
 
 pub(crate) fn sanitize_with_styles(

@@ -233,13 +233,14 @@ export function App() {
     const tick = () => {
       const now = Math.floor(Date.now() / 1000);
       setHeldNowSec(now);
-      let pruned = false;
-      setHeldSends((current) => {
-        const next = current.filter((item) => item.hold_until !== null && item.hold_until > now - 1);
-        if (next.length !== current.length) pruned = true;
-        return next.length === current.length ? current : next;
-      });
-      if (pruned) useWorkspace.getState().invalidate();
+      const expired = heldSendsRef.current.some((item) => item.hold_until === null || item.hold_until <= now - 1);
+      if (expired) {
+        setHeldSends((current) => {
+          const next = current.filter((item) => item.hold_until !== null && item.hold_until > now - 1);
+          return next.length === current.length ? current : next;
+        });
+        useWorkspace.getState().invalidate();
+      }
     };
     const interval = window.setInterval(tick, 1000);
     return () => window.clearInterval(interval);
@@ -421,7 +422,7 @@ export function App() {
         return;
       }
       if (event.key === "Escape" && ws.selection.length) ws.clearSelection();
-      if (event.key === "Delete" && !event.repeat && ws.view !== "drafts" && (ws.selection.length || ws.selectedMessageId)) {
+      if (event.key === "Delete" && !event.repeat && ws.view !== "drafts" && ws.view !== "outbox" && ws.view !== "attachments" && ws.view !== "contacts" && (ws.selection.length || ws.selectedMessageId)) {
         event.preventDefault();
         void changeMail(ws.selection.length ? ws.selection.map(({ id }) => id) : [ws.selectedMessageId!], { type: "delete" });
       }
@@ -456,7 +457,7 @@ export function App() {
             onReply={handleReply} onCompose={handleCompose}
             renderAttachments={renderMessageAttachments} />
         </div>}
-      </> : view === "outbox" ? <Suspense fallback={null}><Outbox onEdit={editing} /></Suspense> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
+      </> : view === "outbox" ? <Suspense fallback={null}><Outbox onEdit={editing} onHeldResolved={(id) => setHeldSends((current) => current.filter((item) => item.id !== id))} /></Suspense> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
         <Suspense fallback={null}><Contacts searchInput={searchInput} onCompose={handleCompose} /></Suspense> : view === "drafts" ?
         draftScope && <Suspense fallback={null}><Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} width={listWidth}
           divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={(width) => saveWidth("list_width", width)} />} /></Suspense> :

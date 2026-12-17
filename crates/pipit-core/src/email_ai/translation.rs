@@ -323,11 +323,7 @@ fn take_batch(pieces: &[&str]) -> usize {
 }
 
 fn parse_batch(content: String, expected: usize) -> Result<Vec<String>> {
-    let json = content
-        .strip_prefix("```json")
-        .or_else(|| content.strip_prefix("```"))
-        .and_then(|fenced| fenced.strip_suffix("```"))
-        .map_or(content.as_str(), str::trim);
+    let json = super::summary::model_json(&content);
     match serde_json::from_str::<Vec<String>>(json) {
         Ok(parts)
             if parts.len() == expected && parts.iter().all(|part| !part.trim().is_empty()) =>

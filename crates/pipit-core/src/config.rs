@@ -102,13 +102,23 @@ impl DataPaths {
         let temp = self
             .root
             .join(format!("config.{}.tmp", uuid::Uuid::new_v4()));
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp)?;
-        file.write_all(data.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
+        let write_result = (|| -> Result<()> {
+            let mut options = fs::OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&temp)?;
+            file.write_all(data.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
         if let Err(error) = fs::rename(&temp, &self.config) {
             let _ = fs::remove_file(temp);
             return Err(error.into());

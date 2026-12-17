@@ -499,14 +499,15 @@ fn clock_time(date: NaiveDate, rest: &str) -> Option<i64> {
         return None;
     }
     let hour = if let Some(period) = period {
-        if !(1..=12).contains(&hour) {
+        let period_lower = period.as_str().to_lowercase();
+        if matches!(period_lower.as_str(), "下午" | "晚上") && (13..=23).contains(&hour) {
+            hour
+        } else if (1..=12).contains(&hour) {
+            let pm = matches!(period_lower.as_str(), "下午" | "晚上" | "pm");
+            hour % 12 + u32::from(pm) * 12
+        } else {
             return None;
         }
-        let pm = matches!(
-            period.as_str().to_lowercase().as_str(),
-            "下午" | "晚上" | "pm"
-        );
-        hour % 12 + u32::from(pm) * 12
     } else {
         hour
     };

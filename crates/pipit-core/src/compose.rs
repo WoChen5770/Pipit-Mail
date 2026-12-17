@@ -520,13 +520,22 @@ impl MailSync {
     pub fn send_held_now(&self, id: &str) -> Result<()> {
         validate_id(id)?;
         let accounts = self.database.with_connection(|db| {
-            let mut statement = db.prepare(
+            let tx = db.transaction()?;
+            let resolved_batch: Option<String> = tx
+                .query_row(
+                    "SELECT batch_id FROM outbox WHERE id=?1 AND state='holding' AND batch_id IS NOT NULL",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let key = resolved_batch.as_deref().unwrap_or(id);
+            let mut statement = tx.prepare(
                 "UPDATE outbox
                  SET state='queued',hold_until=NULL,batch_draft_json=NULL,next_attempt_at=0
                  WHERE (id=?1 OR batch_id=?1) AND state='holding'
                  RETURNING account_id",
             )?;
-            let rows = statement.query_map([id], |row| row.get::<_, String>(0))?;
+            let rows = statement.query_map([key], |row| row.get::<_, String>(0))?;
             let mut accounts = Vec::new();
             for account in rows {
                 let account = account?;
@@ -534,6 +543,7 @@ impl MailSync {
                     accounts.push(account);
                 }
             }
+            drop(statement);
             if accounts.is_empty() {
                 return Err(CoreError::InvalidInput(
                     i18n::pick(
@@ -543,6 +553,7 @@ impl MailSync {
                     .into(),
                 ));
             }
+            tx.commit()?;
             Ok(accounts)
         })?;
         for account in accounts {

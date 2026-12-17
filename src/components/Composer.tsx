@@ -278,7 +278,10 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
 
   const updateRecipientInput = (field: keyof typeof emptyRecipientInput, value: string) => {
     const previous = current.current.recipient_input ?? emptyRecipientInput;
-    if (previous[field] !== value) update({ recipient_input: { ...previous, [field]: value } });
+    if (previous[field] !== value) {
+      userEditedContent.current = true;
+      update({ recipient_input: { ...previous, [field]: value } });
+    }
   };
   const changeSubject = ({ currentTarget }: { currentTarget: HTMLInputElement }) => {
     if (!busy && currentTarget.value !== current.current.subject) {
@@ -461,7 +464,8 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
       });
       if (!imported.length || session.detached) return;
       if (attachmentBytes + imported.reduce((total, asset) => total + asset.size, 0) > attachmentLimit) throw new Error(getI18n().t("compose.attachmentLimit"));
-      setAssets([...assets, ...imported]);
+      userEditedContent.current = true;
+      setAssets((prev) => [...(prev ?? []), ...imported]);
       update({ asset_ids: [...current.current.asset_ids, ...imported.map((entry) => entry.id)] });
       for (const file of imported.filter((entry) => entry.inline)) editor.current?.insertImage(inlineOrigin + "/compose/" + file.id, file.filename);
     });
@@ -479,6 +483,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
       for (const img of images) img.remove();
       updateBody(body.innerHTML, signatureChanged, true, assetIds);
     } else {
+      userEditedContent.current = true;
       update({ asset_ids: assetIds });
     }
   };
@@ -501,6 +506,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
     if (!entry) return;
     const snapshot = current.current;
     const signature = entry.accountId === snapshot.account_id ? {} : signatureOnAccountChange(snapshot, entry.accountId, signatures, global);
+    userEditedContent.current = true;
     update({ account_id: entry.accountId, sender: entry.sender, ...signature });
     setError("");
   };
@@ -528,6 +534,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
       setShowCc(false);
       setShowBcc(false);
     }
+    userEditedContent.current = true;
     update({ send_separately: sendSeparately });
     setError("");
   };
@@ -541,15 +548,15 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
       onCompositionEndCapture={() => { composing.current = null; }}>
       <div className="compose-envelope">
         <Addresses label={t("compose.to")} values={draft.to} text={input.to} disabled={busy} {...contactSuggestions}
-          change={(to) => update({ to })} changeText={(value) => updateRecipientInput("to", value)}
+          change={(to) => { userEditedContent.current = true; update({ to }); }} changeText={(value) => updateRecipientInput("to", value)}
           actions={!separate && (!showCc || !showBcc) && <div className="compose-recipient-actions">
             {!separate && !showCc && <Button type="button" variant="ghost" size="sm" aria-label={t("compose.addCc")} disabled={busy} onClick={() => setShowCc(true)}>{t("compose.cc")}</Button>}
             {!separate && !showBcc && <Button type="button" variant="ghost" size="sm" aria-label={t("compose.addBcc")} disabled={busy} onClick={() => setShowBcc(true)}>{t("compose.bcc")}</Button>}
           </div>} />
         {showCc && <Addresses label={t("compose.cc")} values={draft.cc} text={input.cc} disabled={busy} autoFocus={!draft.cc.length && !input.cc} {...contactSuggestions}
-          change={(cc) => update({ cc })} changeText={(value) => updateRecipientInput("cc", value)} />}
+          change={(cc) => { userEditedContent.current = true; update({ cc }); }} changeText={(value) => updateRecipientInput("cc", value)} />}
         {showBcc && <Addresses label={t("compose.bcc")} values={draft.bcc} text={input.bcc} disabled={busy} autoFocus={!draft.bcc.length && !input.bcc} {...contactSuggestions}
-          change={(bcc) => update({ bcc })} changeText={(value) => updateRecipientInput("bcc", value)} />}
+          change={(bcc) => { userEditedContent.current = true; update({ bcc }); }} changeText={(value) => updateRecipientInput("bcc", value)} />}
         {(draft.to.length > 1 || separate) && <div className="compose-delivery-mode" role="group" aria-label={t("compose.deliveryMode")}>
           <span className="compose-label" aria-hidden="true">{t("compose.deliveryMode")}</span>
           <label>
@@ -679,9 +686,10 @@ const mailStates: ReadonlyMap<string, MessageKey> = new Map(Object.entries({
   retry: "compose.outboxRetry", failed: "compose.outboxFailed", uncertain: "compose.outboxUncertain",
 } satisfies Record<string, MessageKey>));
 
-export function Outbox({ onEdit }: { onEdit: (editor: DraftEditor) => void }) {
+export function Outbox({ onEdit, onHeldResolved }: { onEdit: (editor: DraftEditor) => void; onHeldResolved?: (id: string) => void }) {
   const { t, formatNumber } = useI18n();
   const [items, setItems] = useState<Outgoing[]>([]);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const revision = useWorkspace((state) => state.revision);
   const { accounts, setError } = useAppStore(useShallow((state) => ({ accounts: state.accounts, setError: state.setError })));
@@ -698,6 +706,11 @@ export function Outbox({ onEdit }: { onEdit: (editor: DraftEditor) => void }) {
     const interval = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
     return () => window.clearInterval(interval);
   }, [hasHolding]);
+  const runItem = (key: string, work: () => Promise<void>) => {
+    if (busyId !== null) return;
+    setBusyId(key);
+    void work().catch((error: Error) => setError(error.message)).finally(() => setBusyId((current) => current === key ? null : current));
+  };
   return <main className="utility-pane">
     <header className="pane-header" data-tauri-drag-region><h1>{t("navigation.outbox")}</h1></header>
     {!items.length && <div className="empty-state"><Send size={26} /><p>{t("compose.outboxEmpty")}</p></div>}
@@ -716,6 +729,7 @@ export function Outbox({ onEdit }: { onEdit: (editor: DraftEditor) => void }) {
             ? t("compose.outboxHoldingCountdown", { seconds: formatNumber(remaining) })
             : statusKey ? t(statusKey) : item.state;
         const targetId = item.batch_id ?? item.id;
+        const disabled = busyId !== null;
         return <article className="utility-card" key={item.id}>
           <div className="min-w-0 flex-1 space-y-1"><h2 className="truncate text-sm font-semibold">{item.draft.subject || t("common.noSubject")}</h2>
             {firstRecipient && <p className="break-all text-xs">{recipients.length > 1 ? t("compose.outboxRecipients", { firstRecipient, count: formatNumber(recipients.length) }) : t("compose.quoteTo", { recipients: firstRecipient })}</p>}
@@ -723,22 +737,31 @@ export function Outbox({ onEdit }: { onEdit: (editor: DraftEditor) => void }) {
             {item.last_error && <p className="text-xs text-destructive">{item.last_error}</p>}
           </div>
           {holding ? <>
-            <Button variant="outline" size="sm" onClick={() => {
-              void command("undo_held_send", { id: targetId }).then((editor) => {
+            <Button variant="outline" size="sm" disabled={disabled} onClick={() => runItem(item.id, async () => {
+              try {
+                const editor = await command("undo_held_send", { id: targetId });
+                onHeldResolved?.(targetId);
                 useWorkspace.getState().invalidate();
                 onEdit(editor);
-              }).catch((error: Error) => setError(error.message));
-            }}><Undo2 />{t("compose.undoSend")}</Button>
-            <Button variant="ghost" size="sm" onClick={() => {
-              void command("send_held_now", { id: targetId }).then(() => {
+              } catch (error) {
+                onHeldResolved?.(targetId);
                 useWorkspace.getState().invalidate();
-              }).catch((error: Error) => setError(error.message));
-            }}><Send />{t("compose.sendNow")}</Button>
+                throw error;
+              }
+            })}><Undo2 />{t("compose.undoSend")}</Button>
+            <Button variant="ghost" size="sm" disabled={disabled} onClick={() => runItem(item.id, async () => {
+              try {
+                await command("send_held_now", { id: targetId });
+              } finally {
+                onHeldResolved?.(targetId);
+                useWorkspace.getState().invalidate();
+              }
+            })}><Send />{t("compose.sendNow")}</Button>
           </> : !active && <>
-            <Button variant="outline" size="sm" onClick={() => void command("retry_outbox", { id: item.id }).catch((error: Error) => setError(error.message))}><RefreshCw />{t("common.retry")}</Button>
-            {!item.smtp_accepted && <Button variant="ghost" size="sm" onClick={() => {
-              void command("edit_outbox", { id: item.id }).then(onEdit).catch((error: Error) => setError(error.message));
-            }}>{t("compose.edit")}</Button>}
+            <Button variant="outline" size="sm" disabled={disabled} onClick={() => runItem(item.id, () => command("retry_outbox", { id: item.id }))}><RefreshCw />{t("common.retry")}</Button>
+            {!item.smtp_accepted && <Button variant="ghost" size="sm" disabled={disabled} onClick={() => runItem(item.id, async () => {
+              onEdit(await command("edit_outbox", { id: item.id }));
+            })}>{t("compose.edit")}</Button>}
           </>}
         </article>;
       })}
