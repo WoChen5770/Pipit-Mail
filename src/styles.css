@@ -510,6 +510,9 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
   width: 28px;
   height: 28px;
 }
+.brand-icon .brand-mark-dark { display: none; }
+[data-ui-style="obsidian_precision"] .brand-icon .brand-mark-light { display: none; }
+[data-ui-style="obsidian_precision"] .brand-icon .brand-mark-dark { display: block; }
 .brand-name {
   font-size: 15px;
   font-weight: 680;
@@ -2150,7 +2153,6 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .settings-appearance .theme-preview { height: 50px; }
 .settings-appearance :is(.settings-toggle, .settings-field-row) { min-height: 40px; padding-block: 4px; gap: 16px; }
 .settings-appearance :is(.settings-toggle, .settings-field-row) small { margin-top: 1px; line-height: 1.4; }
-.settings-appearance .settings-card-head { padding: 11px 16px 9px; }
 .settings-appearance .settings-unified-view-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .settings-appearance .settings-unified-view-options > .settings-toggle { min-height: 38px; padding-inline: 12px; }
 
@@ -2171,15 +2173,6 @@ input[type="checkbox"] { accent-color: var(--primary); }
   overflow: hidden;
 }
 .settings-presets-card { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
-/* Card header shared by setting cards that carry a title and a description. */
-.settings-card-head {
-  display: grid;
-  gap: 2px;
-  padding: 10px 14px 9px;
-  border-bottom: 1px solid var(--settings-card-border);
-}
-.settings-card-head h3 { margin: 0; color: var(--foreground); font-size: 13.5px; font-weight: 650; }
-.settings-card-head .settings-help { font-size: 12px; }
 .settings-unified-views { container-type: inline-size; }
 .settings-unified-view-options {
   display: grid;
@@ -2192,15 +2185,6 @@ input[type="checkbox"] { accent-color: var(--primary); }
   .settings-unified-view-options { grid-template-columns: minmax(0, 1fr); }
 }
 .settings-value { color: var(--muted-foreground); font-size: 13px; }
-.settings-card-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 13.5px;
-  font-weight: 650;
-  color: var(--foreground);
-}
 .settings-card-sub { font-size: 12px; font-weight: 450; color: var(--muted-foreground); }
 
 .theme-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }

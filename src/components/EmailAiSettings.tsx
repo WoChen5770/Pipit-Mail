@@ -183,48 +183,53 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
       <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => void refresh()}>{t("emailAi.reloadSettings")}</Button>
     </div>}
 
-    {page !== "models" && <section className="settings-card email-ai-features" aria-label={title}>
-      <label className="settings-toggle">
-        <strong>{t("emailAi.enableFeature", { title })}</strong>
-        <input type="checkbox" role="switch" checked={canEnable && settings[feature]} disabled={disabled || !canEnable}
-          aria-describedby={ready && !canEnable ? hintId : undefined}
-          onChange={(event) => selectFeatures({ [feature]: event.target.checked })} />
-      </label>
-      {page === "translation" ? <div className="settings-field-row">
-        <span><strong>{t("emailAi.translationService")}</strong>{dedicatedProvider && <small>{dedicatedProvider.has_api_key ? t("emailAi.apiKeySaved") : t("emailAi.apiKeyNeeded")}</small>}</span>
-        <div className="email-ai-actions">
-          <Select className="settings-select" ariaLabel={t("emailAi.translationService")} align="end" value={translationService}
-            options={translationOptions.map(({ value, label }) => ({ value, label: t(label) }))} disabled={disabled} onValueChange={(value) => {
-              void run("translation", "translation-service", async () => {
-                accept(await command("select_email_translation_service", { service: value as EmailTranslationService }));
-              });
-            }} />
-          {(translationService === "azure" || translationService === "deepl") && dedicatedProvider && <Button type="button" size="sm" variant="outline"
-            aria-label={t("emailAi.configureNamed", { name: dedicatedProvider.name })} disabled={disabled} onClick={(event) => {
-              translationOpener.current = event.currentTarget;
-              setNotice(null);
-              setEditingTranslation(translationService);
-            }}>{t("emailAi.configure")}</Button>}
+    {page !== "models" && <>
+      <h3 className="text-sm font-semibold">{page === "translation" ? t("emailAi.translationSettings") : t("emailAi.summarySettings")}</h3>
+      <section className="settings-card email-ai-features" aria-label={title}>
+        <label className="settings-toggle">
+          <strong>{t("emailAi.enableFeature", { title })}</strong>
+          <input type="checkbox" role="switch" checked={canEnable && settings[feature]} disabled={disabled || !canEnable}
+            aria-describedby={ready && !canEnable ? hintId : undefined}
+            onChange={(event) => selectFeatures({ [feature]: event.target.checked })} />
+        </label>
+        {page === "translation" ? <div className="settings-field-row">
+          <span><strong>{t("emailAi.translationService")}</strong>{dedicatedProvider && <small>{dedicatedProvider.has_api_key ? t("emailAi.apiKeySaved") : t("emailAi.apiKeyNeeded")}</small>}</span>
+          <div className="email-ai-actions">
+            <Select className="settings-select" ariaLabel={t("emailAi.translationService")} align="end" value={translationService}
+              options={translationOptions.map(({ value, label }) => ({ value, label: t(label) }))} disabled={disabled} onValueChange={(value) => {
+                void run("translation", "translation-service", async () => {
+                  accept(await command("select_email_translation_service", { service: value as EmailTranslationService }));
+                });
+              }} />
+            {(translationService === "azure" || translationService === "deepl") && dedicatedProvider && <Button type="button" size="sm" variant="outline"
+              aria-label={t("emailAi.configureNamed", { name: dedicatedProvider.name })} disabled={disabled} onClick={(event) => {
+                translationOpener.current = event.currentTarget;
+                setNotice(null);
+                setEditingTranslation(translationService);
+              }}>{t("emailAi.configure")}</Button>}
+          </div>
+        </div> : <div className="settings-field-row">
+          <strong>{t("emailAi.currentModel")}</strong>
+          <span>{currentModel ? <>{currentModel.provider.name} · <code>{currentModel.model}</code></> : t("emailAi.notSelected")}</span>
+        </div>}
+        <div className="settings-field-row">
+          <span><strong>{t("emailAi.targetLanguage")}</strong><small>{page === "translation" ? t("emailAi.sharedWithSummary") : t("emailAi.sharedWithTranslation")}</small></span>
+          <Select className="settings-select" ariaLabel={t("emailAi.targetLanguage")} align="end" value={settings.target_language}
+            options={languageOptions.map(({ value, label }) => ({ value, label: t(label) }))} disabled={disabled} onValueChange={(value) => selectFeatures({ target_language: value as TargetLanguage })} />
         </div>
-      </div> : <div className="settings-field-row">
-        <strong>{t("emailAi.currentModel")}</strong>
-        <span>{currentModel ? <>{currentModel.provider.name} · <code>{currentModel.model}</code></> : t("emailAi.notSelected")}</span>
-      </div>}
-      <div className="settings-field-row">
-        <span><strong>{t("emailAi.targetLanguage")}</strong><small>{page === "translation" ? t("emailAi.sharedWithSummary") : t("emailAi.sharedWithTranslation")}</small></span>
-        <Select className="settings-select" ariaLabel={t("emailAi.targetLanguage")} align="end" value={settings.target_language}
-          options={languageOptions.map(({ value, label }) => ({ value, label: t(label) }))} disabled={disabled} onValueChange={(value) => selectFeatures({ target_language: value as TargetLanguage })} />
-      </div>
-      {ready && !canEnable &&
-        <p id={hintId} className="settings-help email-ai-feature-hint" role="status">
-          {automaticallyDisabled[feature] && <strong>{t("emailAi.featureTurnedOff", { title })} </strong>}
-          {page === "translation" && dedicatedProvider
-            ? t("emailAi.saveKeyFirst") : t("emailAi.chooseModelFirst")}
-        </p>}
-      {feedback(page)}
-    </section>}
+        {ready && !canEnable &&
+          <p id={hintId} className="settings-help email-ai-feature-hint" role="status">
+            {automaticallyDisabled[feature] && <strong>{t("emailAi.featureTurnedOff", { title })} </strong>}
+            {page === "translation" && dedicatedProvider
+              ? t("emailAi.saveKeyFirst") : t("emailAi.chooseModelFirst")}
+          </p>}
+        {feedback(page)}
+      </section>
+    </>}
     {page === "summary" && <>
+      <h3 className="text-sm font-semibold">{t("emailAi.automaticSection")}</h3>
       <EmailAutoDigestSettings disabled={disabled} canEnable={hasSelection && settings.summarization_enabled} />
+      <h3 className="text-sm font-semibold">{t("emailAi.digestCache")}</h3>
       <EmailDigestCacheSettings disabled={disabled} />
     </>}
 
@@ -240,7 +245,7 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
     </div>}
     {page !== "summary" && settings.cleanup_pending === 0 && feedback("cleanup")}
 
-    {page === "models" && <section className="email-ai-providers" aria-label={t("emailAi.providers")}>
+    {page === "models" && <div className="email-ai-providers">
       {ready && <div className="settings-card email-ai-current-model">
         <p role="status" ref={selectionSummary} tabIndex={-1} aria-atomic="true"><strong>{t("emailAi.currentModel")}</strong>
           <span>{currentModel ? <>{currentModel.provider.name} · <code>{currentModel.model}</code></> : t("emailAi.notSelected")}</span>
@@ -249,11 +254,11 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
           onClick={clearSelection}>{t("emailAi.clearModel")}</Button>
       </div>}
       {feedback("selection")}
+      <div>
+        <h3 className="text-sm font-semibold">{t("emailAi.scheduling")}</h3>
+        <p className="settings-help">{t("emailAi.schedulingHint")}</p>
+      </div>
       <section className="settings-card email-ai-scheduling" aria-label={t("emailAi.scheduling")}>
-        <div className="settings-card-head">
-          <h3>{t("emailAi.scheduling")}</h3>
-          <p className="settings-help">{t("emailAi.schedulingHint")}</p>
-        </div>
         <div className="settings-field-row">
           <strong>{t("emailAi.requestMode")}</strong>
           <div className="email-ai-actions" role="radiogroup" aria-label={t("emailAi.requestMode")}>
@@ -272,6 +277,7 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
         </div> : <div className="settings-field-row"><strong>{t("emailAi.executionMode")}</strong><span className="settings-value">{t("emailAi.oneAtATime")}</span></div>}
         {feedback("scheduling")}
       </section>
+      <h3 className="text-sm font-semibold">{t("emailAi.providers")}</h3>
       {feedback("providers")}
       {ready && !providers.length && <div className="settings-card settings-card-padded">
         <p className="settings-help">{t("emailAi.emptyProviders")}</p>
@@ -334,8 +340,9 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
           </article>
         ))}
       </div>}
+      <h3 className="text-sm font-semibold">{t("emailAi.privacyProtection")}</h3>
       <EmailAiPrivacySettings disabled={disabled} />
-    </section>}
+    </div>}
     {page === "models" && editing && <EmailAiProviderEditor provider={editing === "new" ? null : editing} currentModel={currentModel}
       usesModelForTranslation={translationService === "ai_model"} onClose={closeEditor} onSaved={(result) => {
       accept(result);

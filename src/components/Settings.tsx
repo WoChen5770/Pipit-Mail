@@ -100,77 +100,111 @@ export function Settings() {
         <div key={emailPage ? "email-tools" : tab} className="settings-tab-panel">
         {tab === "appearance" && <section className="settings-section settings-appearance">
           <div className="settings-section-heading"><h2>{t("settings.appearance")}</h2></div>
-          <div className="settings-card settings-presets-card">
-            <div className="settings-card-title">
-              <span>{t("settings.themePresets")}</span>
+          <section className="space-y-2.5">
+            <div className="flex items-baseline justify-between gap-3">
+              <h3 className="text-sm font-semibold">{t("settings.themePresets")}</h3>
               <span className="settings-card-sub">{t("settings.themeCount")}</span>
             </div>
-            <div className="theme-grid">
-              {themes.map((theme) => {
-                const selected = preferences.ui_style === theme.value;
-                return <button key={theme.value} type="button" className="theme-card" aria-pressed={selected} onClick={() => update({ ui_style: theme.value })}>
-                  {selected && <span className="theme-card-check" aria-hidden="true"><Check size={11} strokeWidth={3} /></span>}
-                  <div className="theme-preview" data-preview={theme.value}>
-                    <div className="mini-sb" />
-                    <div className="mini-ls"><div className="mini-bar" style={{ width: "85%" }} /><div className="mini-line" style={{ width: "70%" }} /><div className="mini-line" style={{ width: "88%" }} /></div>
-                    <div className="mini-rd"><div className="mini-bar" style={{ width: "55%" }} /><div className="mini-line" style={{ width: "100%" }} /><div className="mini-line" style={{ width: "80%" }} /></div>
-                  </div>
-                  <div className="theme-card-label"><strong>{t(theme.name)}</strong>{theme.default && <span className="default-tag">{t("settings.defaultTheme")}</span>}</div>
-                  <p>{t(theme.description)}</p>
-                </button>;
-              })}
+            <div className="settings-card settings-presets-card">
+              <div className="theme-grid">
+                {themes.map((theme) => {
+                  const selected = preferences.ui_style === theme.value;
+                  return <button key={theme.value} type="button" className="theme-card" aria-pressed={selected} onClick={() => update({ ui_style: theme.value })}>
+                    {selected && <span className="theme-card-check" aria-hidden="true"><Check size={11} strokeWidth={3} /></span>}
+                    <div className="theme-preview" data-preview={theme.value}>
+                      <div className="mini-sb" />
+                      <div className="mini-ls"><div className="mini-bar" style={{ width: "85%" }} /><div className="mini-line" style={{ width: "70%" }} /><div className="mini-line" style={{ width: "88%" }} /></div>
+                      <div className="mini-rd"><div className="mini-bar" style={{ width: "55%" }} /><div className="mini-line" style={{ width: "100%" }} /><div className="mini-line" style={{ width: "80%" }} /></div>
+                    </div>
+                    <div className="theme-card-label"><strong>{t(theme.name)}</strong>{theme.default && <span className="default-tag">{t("settings.defaultTheme")}</span>}</div>
+                    <p>{t(theme.description)}</p>
+                  </button>;
+                })}
+              </div>
             </div>
-          </div>
-          <div className="settings-card">
-            <div className="settings-field-row">
-              <span><strong>{t("settings.interfaceLanguage")}</strong><small>{t("settings.interfaceLanguageDescription")}</small></span>
-              <Select className="settings-select" ariaLabel={t("settings.interfaceLanguage")} align="end" value={language}
-                onValueChange={(value) => { if (value === "zh_cn" || value === "en") update({ ui_language: value }); }}
-                options={[{ value: "zh_cn", label: "简体中文", lang: "zh-CN" }, { value: "en", label: "English", lang: "en" }]} />
+          </section>
+          <section className="space-y-2.5">
+            <h3 className="text-sm font-semibold">{t("settings.interfaceSection")}</h3>
+            <div className="settings-card">
+              <div className="settings-field-row">
+                <span><strong>{t("settings.interfaceLanguage")}</strong><small>{t("settings.interfaceLanguageDescription")}</small></span>
+                <Select className="settings-select" ariaLabel={t("settings.interfaceLanguage")} align="end" value={language}
+                  onValueChange={(value) => { if (value === "zh_cn" || value === "en") update({ ui_language: value }); }}
+                  options={[{ value: "zh_cn", label: "简体中文", lang: "zh-CN" }, { value: "en", label: "English", lang: "en" }]} />
+              </div>
+              <div className="settings-field-row">
+                <span><strong>{t("settings.countMode")}</strong><small>{t("settings.countModeDescription")}</small></span>
+                <Select className="settings-select" ariaLabel={t("settings.countMode")} align="end" value={preferences.sidebar_count_mode} onValueChange={(value) => update({ sidebar_count_mode: value as Preferences["sidebar_count_mode"] })} options={[{ value: "unread", label: t("settings.unreadCount") }, { value: "all", label: t("settings.totalCount") }]} />
+              </div>
+              <Toggle label={t("settings.showAvatars")} description={t("settings.showAvatarsDescription")} checked={preferences.show_list_avatars} onChange={(checked) => update({ show_list_avatars: checked })} />
             </div>
-            <div className="settings-field-row">
-              <span><strong>{t("settings.countMode")}</strong><small>{t("settings.countModeDescription")}</small></span>
-              <Select className="settings-select" ariaLabel={t("settings.countMode")} align="end" value={preferences.sidebar_count_mode} onValueChange={(value) => update({ sidebar_count_mode: value as Preferences["sidebar_count_mode"] })} options={[{ value: "unread", label: t("settings.unreadCount") }, { value: "all", label: t("settings.totalCount") }]} />
-            </div>
-            <Toggle label={t("settings.showAvatars")} description={t("settings.showAvatarsDescription")} checked={preferences.show_list_avatars} onChange={(checked) => update({ show_list_avatars: checked })} />
-          </div>
-          <section className="settings-card settings-unified-views" aria-labelledby="settings-unified-views-title">
-            <div className="settings-card-head">
-              <h3 id="settings-unified-views-title">{t("settings.unifiedViews")}</h3>
+          </section>
+          <section className="space-y-2.5" aria-labelledby="settings-unified-views-title">
+            <div>
+              <h3 id="settings-unified-views-title" className="text-sm font-semibold">{t("settings.unifiedViews")}</h3>
               <p className="settings-help">{t("settings.unifiedViewsDescription")}</p>
             </div>
-            <div className="settings-unified-view-options">
-              {configurableUnifiedViews.map(({ id }) => <Toggle key={id} label={viewLabel(id, language)}
-                checked={!preferences.hidden_unified_views.includes(id)} onChange={(visible) => setUnifiedViewVisible(id, visible)} />)}
+            <div className="settings-card settings-unified-views">
+              <div className="settings-unified-view-options">
+                {configurableUnifiedViews.map(({ id }) => <Toggle key={id} label={viewLabel(id, language)}
+                  checked={!preferences.hidden_unified_views.includes(id)} onChange={(visible) => setUnifiedViewVisible(id, visible)} />)}
+              </div>
             </div>
           </section>
         </section>}
         {tab === "reading" && <section className="settings-section">
           <div className="settings-section-heading"><div><h2>{t("settings.reading")}</h2><p>{t("settings.readingDescription")}</p></div></div>
-          <div className="settings-card">
-            <Toggle label={t("settings.groupMail")} description={t("settings.groupMailDescription")} checked={preferences.group_matching_messages} onChange={(checked) => update({ group_matching_messages: checked })} />
-            <Toggle label={t("settings.remoteImages")} description={t("settings.remoteImagesDescription")} checked={preferences.load_remote_images} onChange={(checked) => update({ load_remote_images: checked })} />
-          </div>
-          <div className="settings-card">
-            <Toggle label={t("settings.autosave")} description={t("settings.autosaveDescription")} checked={preferences.draft_autosave_enabled} onChange={(checked) => update({ draft_autosave_enabled: checked })} />
-            <div className="settings-field-row">
-              <span><strong>{t("settings.autosaveInterval")}</strong><small>{preferences.draft_autosave_enabled && preferences.draft_autosave_interval_seconds === null ? t("settings.chooseInterval") : t("settings.autosaveHint")}</small></span>
-              <Select className="settings-select" ariaLabel={t("settings.autosaveInterval")} disabled={!preferences.draft_autosave_enabled} value={String(preferences.draft_autosave_interval_seconds ?? "unset")}
-                onValueChange={(value) => update({ draft_autosave_interval_seconds: value === "unset" ? null : Number(value) })}
-                options={[{ value: "unset", label: t("settings.intervalUnset") }, ...draftAutosaveIntervals.map((seconds) => ({ value: String(seconds), label: seconds < 60 ? formatInterval(seconds, "second") : formatInterval(seconds / 60, "minute") }))]} />
+          <section className="space-y-2.5">
+            <h3 className="text-sm font-semibold">{t("settings.readingSection")}</h3>
+            <div className="settings-card">
+              <Toggle label={t("settings.groupMail")} description={t("settings.groupMailDescription")} checked={preferences.group_matching_messages} onChange={(checked) => update({ group_matching_messages: checked })} />
+              <Toggle label={t("settings.remoteImages")} description={t("settings.remoteImagesDescription")} checked={preferences.load_remote_images} onChange={(checked) => update({ load_remote_images: checked })} />
             </div>
-          </div>
-          <div className="settings-card">
-            <div className="settings-field-row">
-              <span><strong>{t("settings.undoSendDelay")}</strong><small>{t("settings.undoSendDelayDescription")}</small></span>
-              <Select className="settings-select" ariaLabel={t("settings.undoSendDelay")} value={String(preferences.undo_send_seconds)}
-                onValueChange={(value) => update({ undo_send_seconds: Number(value) })}
-                options={undoSendDelays.map((seconds) => ({ value: String(seconds), label: seconds === 0 ? t("settings.undoSendOff") : formatInterval(seconds, "second") }))} />
+          </section>
+          <section className="space-y-2.5">
+            <h3 className="text-sm font-semibold">{t("settings.draftSection")}</h3>
+            <div className="settings-card">
+              <Toggle label={t("settings.autosave")} description={t("settings.autosaveDescription")} checked={preferences.draft_autosave_enabled} onChange={(checked) => update({ draft_autosave_enabled: checked })} />
+              <div className="settings-field-row">
+                <span><strong>{t("settings.autosaveInterval")}</strong><small>{preferences.draft_autosave_enabled && preferences.draft_autosave_interval_seconds === null ? t("settings.chooseInterval") : t("settings.autosaveHint")}</small></span>
+                <Select className="settings-select" ariaLabel={t("settings.autosaveInterval")} disabled={!preferences.draft_autosave_enabled} value={String(preferences.draft_autosave_interval_seconds ?? "unset")}
+                  onValueChange={(value) => update({ draft_autosave_interval_seconds: value === "unset" ? null : Number(value) })}
+                  options={[{ value: "unset", label: t("settings.intervalUnset") }, ...draftAutosaveIntervals.map((seconds) => ({ value: String(seconds), label: seconds < 60 ? formatInterval(seconds, "second") : formatInterval(seconds / 60, "minute") }))]} />
+              </div>
             </div>
-            <Toggle label={t("settings.preSendChecks")} description={t("settings.preSendChecksDescription")} checked={preferences.pre_send_checks_enabled} onChange={(checked) => update({ pre_send_checks_enabled: checked })} />
-          </div>
+          </section>
+          <section className="space-y-2.5">
+            <h3 className="text-sm font-semibold">{t("settings.sendingSection")}</h3>
+            <div className="settings-card">
+              <div className="settings-field-row">
+                <span><strong>{t("settings.undoSendDelay")}</strong><small>{t("settings.undoSendDelayDescription")}</small></span>
+                <Select className="settings-select" ariaLabel={t("settings.undoSendDelay")} value={String(preferences.undo_send_seconds)}
+                  onValueChange={(value) => update({ undo_send_seconds: Number(value) })}
+                  options={undoSendDelays.map((seconds) => ({ value: String(seconds), label: seconds === 0 ? t("settings.undoSendOff") : formatInterval(seconds, "second") }))} />
+              </div>
+              <Toggle label={t("settings.preSendChecks")} description={t("settings.preSendChecksDescription")} checked={preferences.pre_send_checks_enabled} onChange={(checked) => update({ pre_send_checks_enabled: checked })} />
+            </div>
+          </section>
         </section>}
-        {tab === "sync" && <section className="settings-section"><div className="settings-section-heading"><div><h2>{t("settings.sync")}</h2><p>{t("settings.syncDescription")}</p></div></div><div className="settings-card settings-form-grid"><div className="field-label"><span>{t("settings.folderSync")}</span><Select ariaLabel={t("settings.folderSync")} value={String(preferences.full_sync_interval_minutes)} onValueChange={(value) => update({ full_sync_interval_minutes: Number(value) })} options={intervalChoices(folderSyncMinutes, preferences.full_sync_interval_minutes).map((minutes) => ({ value: String(minutes), label: formatInterval(minutes, "minute") }))} /></div><div className="field-label"><span>{t("settings.inboxPoll")}</span><Select ariaLabel={t("settings.inboxPoll")} value={String(preferences.fallback_poll_interval_seconds)} onValueChange={(value) => update({ fallback_poll_interval_seconds: Number(value) })} options={intervalChoices(inboxPollSeconds, preferences.fallback_poll_interval_seconds).map((seconds) => ({ value: String(seconds), label: seconds % 60 === 0 ? formatInterval(seconds / 60, "minute") : formatInterval(seconds, "second") }))} /></div><p className="settings-help">{t("settings.idleHint")}</p></div><div className="settings-card"><Toggle label={t("settings.closeToTray")} checked={preferences.close_to_tray} onChange={(checked) => update({ close_to_tray: checked })} /><Toggle label={t("settings.muteMail")} checked={preferences.notifications_muted} onChange={(checked) => update({ notifications_muted: checked })} />{native && navigator.platform.startsWith("Mac") && <div className="settings-test"><Button type="button" variant="outline" size="sm" disabled={testingNotification} onClick={() => void testNotification()}>{testingNotification ? t("settings.testingNotification") : t("settings.testNotification")}</Button>{notificationNotice && <p role="status">{"key" in notificationNotice ? t(notificationNotice.key) : notificationNotice.error}</p>}</div>}</div></section>}
+        {tab === "sync" && <section className="settings-section">
+          <div className="settings-section-heading"><div><h2>{t("settings.sync")}</h2><p>{t("settings.syncDescription")}</p></div></div>
+          <section className="space-y-2.5">
+            <h3 className="text-sm font-semibold">{t("settings.syncSection")}</h3>
+            <div className="settings-card settings-form-grid">
+              <div className="field-label"><span>{t("settings.folderSync")}</span><Select ariaLabel={t("settings.folderSync")} value={String(preferences.full_sync_interval_minutes)} onValueChange={(value) => update({ full_sync_interval_minutes: Number(value) })} options={intervalChoices(folderSyncMinutes, preferences.full_sync_interval_minutes).map((minutes) => ({ value: String(minutes), label: formatInterval(minutes, "minute") }))} /></div>
+              <div className="field-label"><span>{t("settings.inboxPoll")}</span><Select ariaLabel={t("settings.inboxPoll")} value={String(preferences.fallback_poll_interval_seconds)} onValueChange={(value) => update({ fallback_poll_interval_seconds: Number(value) })} options={intervalChoices(inboxPollSeconds, preferences.fallback_poll_interval_seconds).map((seconds) => ({ value: String(seconds), label: seconds % 60 === 0 ? formatInterval(seconds / 60, "minute") : formatInterval(seconds, "second") }))} /></div>
+              <p className="settings-help">{t("settings.idleHint")}</p>
+            </div>
+          </section>
+          <section className="space-y-2.5">
+            <h3 className="text-sm font-semibold">{t("settings.traySection")}</h3>
+            <div className="settings-card">
+              <Toggle label={t("settings.closeToTray")} checked={preferences.close_to_tray} onChange={(checked) => update({ close_to_tray: checked })} />
+              <Toggle label={t("settings.muteMail")} checked={preferences.notifications_muted} onChange={(checked) => update({ notifications_muted: checked })} />
+              {native && navigator.platform.startsWith("Mac") && <div className="settings-test"><Button type="button" variant="outline" size="sm" disabled={testingNotification} onClick={() => void testNotification()}>{testingNotification ? t("settings.testingNotification") : t("settings.testNotification")}</Button>{notificationNotice && <p role="status">{"key" in notificationNotice ? t(notificationNotice.key) : notificationNotice.error}</p>}</div>}
+            </div>
+          </section>
+        </section>}
         {tab === "accounts" && <AccountSettingsList />}
         {tab === "signatures" && <Signatures />}
         {tab === "rules" && <Rules />}

@@ -183,12 +183,12 @@ export function EmailDigestCacheSettings({ disabled }: { disabled: boolean }) {
       setBusy(false);
     }
   };
-  return <section className="settings-card settings-card-padded" aria-label={t("emailAi.digestCache")}>
-    <div className="email-ai-section-bar">
-      <div><h3>{t("emailAi.digestCache")}</h3><p className="settings-help">{count === null ? t("emailAi.readingCache") : plural(count, "emailAi.cachedCountOne", "emailAi.cachedCount", { count: formatNumber(count) })}</p></div>
+  return <section className="settings-card" aria-label={t("emailAi.digestCache")}>
+    <div className="settings-field-row">
+      <span><small>{count === null ? t("emailAi.readingCache") : plural(count, "emailAi.cachedCountOne", "emailAi.cachedCount", { count: formatNumber(count) })}</small></span>
       <Button type="button" variant="outline" size="sm" disabled={disabled || !count} onClick={() => setConfirming(true)}>{t("emailAi.clearCache")}</Button>
     </div>
-    {!confirming && error && <p role="alert" className="email-ai-notice">{error}</p>}
+    {!confirming && error && <p role="alert" className="email-ai-notice px-3.5 pb-3">{error}</p>}
     {confirming && <Dialog open onOpenChange={(open) => { if (!open && !busy) setConfirming(false); }}
       title={t("emailAi.clearCache")} description={plural(count ?? 0, "emailAi.confirmCacheOne", "emailAi.confirmCache", { count: formatNumber(count ?? 0) })}>
       {error && <p role="alert" className="email-ai-notice">{error}</p>}

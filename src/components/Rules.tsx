@@ -106,53 +106,59 @@ export function Rules() {
       <Button variant="ghost" size="icon" aria-label={t("rules.moveUp")} disabled={index === 0} onClick={() => void order(rule.id, index - 1)}><ArrowUp /></Button>
       <Button variant="ghost" size="icon" aria-label={t("rules.moveDown")} disabled={index === rules.length - 1} onClick={() => void order(rule.id, index + 1)}><ArrowDown /></Button>
     </div>)}
-    {edit && <form className="space-y-3 rounded-lg border border-border p-3" onSubmit={(event) => {
-      event.preventDefault();
-      saveRule(edit, () => setEdit(null));
-    }}>
-      <div className="grid grid-cols-[1fr_9rem] gap-2">
-        <label className="field-label">{t("rules.name")}<input className="field-input" value={edit.name} maxLength={100} required onChange={(event) => update({ name: event.target.value })} /></label>
-        <div className="field-label"><span>{t("rules.match")}</span><Select ariaLabel={t("rules.match")} value={edit.match_mode} onValueChange={(match_mode) => update({ match_mode: match_mode as Rule["match_mode"] })} options={[{ value: "all", label: t("rules.matchAll") }, { value: "any", label: t("rules.matchAny") }]} /></div>
-      </div>
-      {edit.conditions.map((condition, index) => <div key={index} className="grid grid-cols-[7.25rem_5.5rem_1fr_2rem] items-center gap-1.5">
-        <Select ariaLabel={t("rules.conditionField")} value={condition.field} onValueChange={(value) => {
-          const field = value as RuleField;
-          setCondition(index, { field, operator: field === "account" || field === "has_attachment" ? "equals" : "contains", value: field === "has_attachment" ? "true" : "" });
-        }} options={conditionFields.map(([id, label]) => ({ value: id, label: t(label) }))} />
-        <Select ariaLabel={t("rules.compare")} disabled={condition.field === "account" || condition.field === "has_attachment"} value={condition.operator} onValueChange={(operator) => setCondition(index, { operator: operator as RuleCondition["operator"] })} options={[{ value: "contains", label: t("rules.contains") }, { value: "equals", label: t("rules.equals") }]} />
-        {condition.field === "account" ? <Select ariaLabel={t("rules.matchAccount")} placeholder={t("rules.chooseAccount")} required value={condition.value} onValueChange={(value) => setCondition(index, { value })} options={accounts.map((account) => ({ value: account.id, label: account.display_name }))} /> : condition.field === "has_attachment" ? <Select ariaLabel={t("rules.hasAttachment")} value={condition.value} onValueChange={(value) => setCondition(index, { value })} options={[{ value: "true", label: t("rules.yes") }, { value: "false", label: t("rules.no") }]} />
-          : <input className="field-input" aria-label={t("rules.matchText")} required value={condition.value} onChange={(event) => setCondition(index, { value: event.target.value })} />}
-        <Button type="button" variant="ghost" size="icon" aria-label={t("rules.removeCondition")} disabled={edit.conditions.length === 1} onClick={() => update({ conditions: edit.conditions.filter((_, at) => at !== index) })}><Trash2 /></Button>
-      </div>)}
-      <Button type="button" size="sm" variant="ghost" onClick={() => update({ conditions: [...edit.conditions, newCondition] })}><Plus />{t("rules.conditions")}</Button>
-      <div className="space-y-1 border-t border-border pt-3">
-        {edit.actions.map((action, index) => <div className="flex items-center gap-1.5" key={index}>
-          <Select className="w-40 shrink-0" ariaLabel={t("rules.actions")} value={action.type} onValueChange={(value) => {
-            const type = value as RuleAction["type"];
-            setAction(index, type === "move" ? { type, folder_id: "" } : { type });
-          }} options={actionFields.map(([id, label]) => ({ value: id, label: t(label) }))} />
-          {action.type === "move" && <Select className="min-w-0 flex-1" ariaLabel={t("rules.target")} placeholder={t("rules.chooseFolder")} required value={action.folder_id} onValueChange={(folder_id) => setAction(index, { type: "move", folder_id })} options={selectable.map((entry) => ({ value: entry.id, label: destinationLabel(entry.account_id, folderLabel(entry, language)) }))} />}
-          <Button type="button" variant="ghost" className="ml-auto" size="icon" aria-label={t("rules.removeAction")} disabled={edit.actions.length === 1} onClick={() => update({ actions: edit.actions.filter((_, at) => at !== index) })}><Trash2 /></Button>
+    {edit && <section className="space-y-2.5">
+      <h3 className="text-sm font-semibold">{edit.id ? t("rules.edit") : t("rules.add")}</h3>
+      <form className="space-y-3 rounded-lg border border-border p-3" onSubmit={(event) => {
+        event.preventDefault();
+        saveRule(edit, () => setEdit(null));
+      }}>
+        <div className="grid grid-cols-[1fr_9rem] gap-2">
+          <label className="field-label">{t("rules.name")}<input className="field-input" value={edit.name} maxLength={100} required onChange={(event) => update({ name: event.target.value })} /></label>
+          <div className="field-label"><span>{t("rules.match")}</span><Select ariaLabel={t("rules.match")} value={edit.match_mode} onValueChange={(match_mode) => update({ match_mode: match_mode as Rule["match_mode"] })} options={[{ value: "all", label: t("rules.matchAll") }, { value: "any", label: t("rules.matchAny") }]} /></div>
+        </div>
+        {edit.conditions.map((condition, index) => <div key={index} className="grid grid-cols-[7.25rem_5.5rem_1fr_2rem] items-center gap-1.5">
+          <Select ariaLabel={t("rules.conditionField")} value={condition.field} onValueChange={(value) => {
+            const field = value as RuleField;
+            setCondition(index, { field, operator: field === "account" || field === "has_attachment" ? "equals" : "contains", value: field === "has_attachment" ? "true" : "" });
+          }} options={conditionFields.map(([id, label]) => ({ value: id, label: t(label) }))} />
+          <Select ariaLabel={t("rules.compare")} disabled={condition.field === "account" || condition.field === "has_attachment"} value={condition.operator} onValueChange={(operator) => setCondition(index, { operator: operator as RuleCondition["operator"] })} options={[{ value: "contains", label: t("rules.contains") }, { value: "equals", label: t("rules.equals") }]} />
+          {condition.field === "account" ? <Select ariaLabel={t("rules.matchAccount")} placeholder={t("rules.chooseAccount")} required value={condition.value} onValueChange={(value) => setCondition(index, { value })} options={accounts.map((account) => ({ value: account.id, label: account.display_name }))} /> : condition.field === "has_attachment" ? <Select ariaLabel={t("rules.hasAttachment")} value={condition.value} onValueChange={(value) => setCondition(index, { value })} options={[{ value: "true", label: t("rules.yes") }, { value: "false", label: t("rules.no") }]} />
+            : <input className="field-input" aria-label={t("rules.matchText")} required value={condition.value} onChange={(event) => setCondition(index, { value: event.target.value })} />}
+          <Button type="button" variant="ghost" size="icon" aria-label={t("rules.removeCondition")} disabled={edit.conditions.length === 1} onClick={() => update({ conditions: edit.conditions.filter((_, at) => at !== index) })}><Trash2 /></Button>
         </div>)}
-        <Button type="button" size="sm" variant="ghost" onClick={() => update({ actions: [...edit.actions, { type: "star" }] })}><Plus />{t("rules.action")}</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => update({ conditions: [...edit.conditions, newCondition] })}><Plus />{t("rules.conditions")}</Button>
+        <div className="space-y-1 border-t border-border pt-3">
+          {edit.actions.map((action, index) => <div className="flex items-center gap-1.5" key={index}>
+            <Select className="w-40 shrink-0" ariaLabel={t("rules.actions")} value={action.type} onValueChange={(value) => {
+              const type = value as RuleAction["type"];
+              setAction(index, type === "move" ? { type, folder_id: "" } : { type });
+            }} options={actionFields.map(([id, label]) => ({ value: id, label: t(label) }))} />
+            {action.type === "move" && <Select className="min-w-0 flex-1" ariaLabel={t("rules.target")} placeholder={t("rules.chooseFolder")} required value={action.folder_id} onValueChange={(folder_id) => setAction(index, { type: "move", folder_id })} options={selectable.map((entry) => ({ value: entry.id, label: destinationLabel(entry.account_id, folderLabel(entry, language)) }))} />}
+            <Button type="button" variant="ghost" className="ml-auto" size="icon" aria-label={t("rules.removeAction")} disabled={edit.actions.length === 1} onClick={() => update({ actions: edit.actions.filter((_, at) => at !== index) })}><Trash2 /></Button>
+          </div>)}
+          <Button type="button" size="sm" variant="ghost" onClick={() => update({ actions: [...edit.actions, { type: "star" }] })}><Plus />{t("rules.action")}</Button>
+        </div>
+        <div className="flex justify-end gap-2">
+          {edit.id && <Button type="button" className="mr-auto" size="sm" variant={confirm ? "destructive" : "ghost"} onClick={() => {
+            if (!confirm) { setConfirm(true); return; }
+            void command("delete_rule", { id: edit.id }).then(async () => { setEdit(null); await load(); }).catch(report);
+          }}>{confirm ? t("mail.confirmDelete") : t("rules.delete")}</Button>}
+          <Button type="button" size="sm" variant="outline" onClick={() => setEdit(null)}>{t("common.cancel")}</Button><Button type="submit" size="sm">{t("common.save")}</Button>
+        </div>
+      </form>
+    </section>}
+    {rules.some((rule) => rule.enabled) && selectable.length > 0 && <section className="space-y-2.5 border-t border-border pt-3">
+      <h3 className="text-sm font-semibold">{t("rules.runSection")}</h3>
+      <div className="space-y-2">
+        <div className="flex gap-2">
+          <Select className="min-w-0 flex-1" ariaLabel={t("rules.runFolder")} value={currentFolder ?? ""} disabled={running} onValueChange={(value) => { setResult(null); setFolder(value); }} options={selectable.map((entry) => ({ value: entry.id, label: destinationLabel(entry.account_id, folderLabel(entry, language)) }))} />
+          <Button variant="outline" disabled={running} onClick={runInFolder}><Play />{running ? t("rules.running") : t("rules.runNow")}</Button>
+        </div>
+        {result && <p className="text-xs text-muted-foreground" role="status">{result.skipped
+          ? plural(result.matched, "rules.matchedWaitingOne", "rules.matchedWaiting", { count: formatNumber(result.matched), waiting: formatNumber(result.skipped) })
+          : plural(result.matched, "rules.matchedOne", "rules.matched", { count: formatNumber(result.matched) })}</p>}
       </div>
-      <div className="flex justify-end gap-2">
-        {edit.id && <Button type="button" className="mr-auto" size="sm" variant={confirm ? "destructive" : "ghost"} onClick={() => {
-          if (!confirm) { setConfirm(true); return; }
-          void command("delete_rule", { id: edit.id }).then(async () => { setEdit(null); await load(); }).catch(report);
-        }}>{confirm ? t("mail.confirmDelete") : t("rules.delete")}</Button>}
-        <Button type="button" size="sm" variant="outline" onClick={() => setEdit(null)}>{t("common.cancel")}</Button><Button type="submit" size="sm">{t("common.save")}</Button>
-      </div>
-    </form>}
-    {rules.some((rule) => rule.enabled) && selectable.length > 0 && <div className="space-y-2 border-t border-border pt-3">
-      <div className="flex gap-2">
-        <Select className="min-w-0 flex-1" ariaLabel={t("rules.runFolder")} value={currentFolder ?? ""} disabled={running} onValueChange={(value) => { setResult(null); setFolder(value); }} options={selectable.map((entry) => ({ value: entry.id, label: destinationLabel(entry.account_id, folderLabel(entry, language)) }))} />
-        <Button variant="outline" disabled={running} onClick={runInFolder}><Play />{running ? t("rules.running") : t("rules.runNow")}</Button>
-      </div>
-      {result && <p className="text-xs text-muted-foreground" role="status">{result.skipped
-        ? plural(result.matched, "rules.matchedWaitingOne", "rules.matchedWaiting", { count: formatNumber(result.matched), waiting: formatNumber(result.skipped) })
-        : plural(result.matched, "rules.matchedOne", "rules.matched", { count: formatNumber(result.matched) })}</p>}
-    </div>}
+    </section>}
     {deleteConfirmation && <Dialog open title={deleteConfirmation.title} description={deleteConfirmation.description}
       onOpenChange={(open) => { if (!open) setDeleteConfirmation(null); }}>
       <div className="flex justify-end gap-2">

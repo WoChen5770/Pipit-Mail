@@ -34,7 +34,6 @@ export function EmailAiPrivacySettings({ disabled }: { disabled: boolean }) {
   };
   const closeConfirmation = () => { if (!busy) { setConfirming(false); setError(""); } };
   return <section className="settings-card email-ai-privacy" aria-label={t("emailAi.privacyProtection")}>
-    <div className="settings-card-head"><h3>{t("emailAi.privacyProtection")}</h3></div>
     <label className="settings-toggle">
       <span><strong>{t("emailAi.privacyMode")}</strong><small id={`${id}-hint`}>{t("emailAi.privacyHint")}</small></span>
       <input ref={switchRef} type="checkbox" role="switch" checked={settings.privacy_mode ?? true} disabled={disabled || busy}

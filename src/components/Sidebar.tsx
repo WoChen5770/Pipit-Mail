@@ -223,7 +223,7 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
   return <aside className="sidebar" style={{ width }}>
     <header className="app-brand" data-tauri-drag-region>
       <div className="brand-heading">
-        <span className="brand-icon"><img src="/pipit.svg" alt="" /></span>
+        <span className="brand-icon"><img className="brand-mark-light" src="/pipit.svg" alt="" /><img className="brand-mark-dark" src="/pipit-white.svg" alt="" /></span>
         <span className="brand-name">Pipit Mail</span>
       </div>
       <p className="brand-tagline">{t("sidebar.tagline")}</p>
