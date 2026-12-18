@@ -141,6 +141,18 @@ npm run tauri dev
 
 <br />
 
+## 代码签名策略（Code signing policy）
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- 提交者与审核者：[WoChen5770](https://github.com/WoChen5770)
+- 签名批准者：[WoChen5770](https://github.com/WoChen5770)
+- 隐私政策：[pipit.jaycq.com/privacy](https://pipit.jaycq.com/privacy/)
+
+详见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)。
+
+<br />
+
 ## Star History
 
 <a href="https://www.star-history.com/#WoChen5770/Pipit-Mail&Date">

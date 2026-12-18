@@ -141,6 +141,18 @@ Run Rust tests with `cargo test -p pipit-core`.
 
 <br />
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Committers and reviewers: [WoChen5770](https://github.com/WoChen5770)
+- Approvers: [WoChen5770](https://github.com/WoChen5770)
+- Privacy policy: [pipit.jaycq.com/privacy](https://pipit.jaycq.com/privacy/)
+
+See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for the full signing process.
+
+<br />
+
 ## Star History
 
 <a href="https://www.star-history.com/#WoChen5770/Pipit-Mail&Date">
