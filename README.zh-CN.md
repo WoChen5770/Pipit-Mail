@@ -11,11 +11,11 @@
 </p>
 
 <p>
-  <a href="https://github.com/WoChen5770/pipit-mail/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/pipit-mail/ci.yml?branch=main&style=flat-square&label=CI&color=236455" alt="CI" /></a>
-  <a href="https://github.com/WoChen5770/pipit-mail/stargazers"><img src="https://img.shields.io/github/stars/WoChen5770/pipit-mail?style=flat-square&label=Stars&color=236455" alt="GitHub Stars" /></a>
-  <a href="https://github.com/WoChen5770/pipit-mail/commits/main"><img src="https://img.shields.io/github/last-commit/WoChen5770/pipit-mail?style=flat-square&label=Updated&color=475569" alt="Last Commit" /></a>
+  <a href="https://github.com/WoChen5770/Pipit-Mail/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/Pipit-Mail/ci.yml?branch=main&style=flat-square&label=CI&color=236455" alt="CI" /></a>
+  <a href="https://github.com/WoChen5770/Pipit-Mail/stargazers"><img src="https://img.shields.io/github/stars/WoChen5770/Pipit-Mail?style=flat-square&label=Stars&color=236455" alt="GitHub Stars" /></a>
+  <a href="https://github.com/WoChen5770/Pipit-Mail/commits/main"><img src="https://img.shields.io/github/last-commit/WoChen5770/Pipit-Mail?style=flat-square&label=Updated&color=475569" alt="Last Commit" /></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-475569?style=flat-square" alt="支持平台：macOS | Windows" />
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/WoChen5770/pipit-mail?style=flat-square&label=License&color=b85332" alt="GPL-3.0 协议" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/WoChen5770/Pipit-Mail?style=flat-square&label=License&color=b85332" alt="GPL-3.0 协议" /></a>
 </p>
 
 <p>
@@ -81,16 +81,16 @@
 
 ## 下载安装
 
-前往最新的绿色 [CI 构建记录](https://github.com/WoChen5770/pipit-mail/actions/workflows/ci.yml?query=branch%3Amain)，在页面底部的 **Artifacts** 区域下载对应平台的压缩包并解压安装。
+前往 [GitHub Releases](https://github.com/WoChen5770/Pipit-Mail/releases/latest) 下载对应平台的最新安装包。
 
-| 平台 | 构建产物 | 安装包格式 |
-| --- | --- | --- |
-| macOS · Apple Silicon | `pipit-mail-macos-arm64` | `.dmg` |
-| macOS · Intel | `pipit-mail-macos-x64` | `.dmg` |
-| Windows · x64 | `pipit-mail-windows-x64` | `.exe` |
+| 平台 | 安装包格式 |
+| --- | --- |
+| macOS · Apple Silicon | `.dmg` |
+| macOS · Intel | `.dmg` |
+| Windows · x64 | `.exe` |
 
 > [!NOTE]
-> CI 构建的 macOS 安装包为临时签名（ad-hoc），Windows 安装包未签名；下载 GitHub Actions 构建产物需先登录 GitHub 账号。
+> macOS 安装包为临时签名（ad-hoc）且未经公证：首次打开请右键 Pipit Mail 选择 **打开**，或在 **系统设置 → 隐私与安全性** 中允许。Windows 安装包未签名，可能出现 SmartScreen 提示。
 
 <details>
 <summary><strong>邮箱账户连接说明（Gmail / Outlook / QQ / 网易 / iCloud / 自定义 IMAP）</strong></summary>
@@ -143,11 +143,11 @@ npm run tauri dev
 
 ## Star History
 
-<a href="https://www.star-history.com/#WoChen5770/pipit-mail&Date">
+<a href="https://www.star-history.com/#WoChen5770/Pipit-Mail&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WoChen5770/pipit-mail&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=WoChen5770/pipit-mail&type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=WoChen5770/pipit-mail&type=Date" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date" width="100%" />
   </picture>
 </a>
 
@@ -155,8 +155,8 @@ npm run tauri dev
 
 ## 贡献者与开源协议
 
-<a href="https://github.com/WoChen5770/pipit-mail/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=WoChen5770/pipit-mail" alt="Contributors" />
+<a href="https://github.com/WoChen5770/Pipit-Mail/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=WoChen5770/Pipit-Mail" alt="Contributors" />
 </a>
 
 Pipit Mail 基于 [GNU General Public License v3.0](LICENSE) 协议开源。

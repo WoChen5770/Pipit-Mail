@@ -11,11 +11,11 @@
 </p>
 
 <p>
-  <a href="https://github.com/WoChen5770/pipit-mail/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/pipit-mail/ci.yml?branch=main&style=flat-square&label=CI&color=236455" alt="CI" /></a>
-  <a href="https://github.com/WoChen5770/pipit-mail/stargazers"><img src="https://img.shields.io/github/stars/WoChen5770/pipit-mail?style=flat-square&label=Stars&color=236455" alt="GitHub Stars" /></a>
-  <a href="https://github.com/WoChen5770/pipit-mail/commits/main"><img src="https://img.shields.io/github/last-commit/WoChen5770/pipit-mail?style=flat-square&label=Updated&color=475569" alt="Last Commit" /></a>
+  <a href="https://github.com/WoChen5770/Pipit-Mail/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/Pipit-Mail/ci.yml?branch=main&style=flat-square&label=CI&color=236455" alt="CI" /></a>
+  <a href="https://github.com/WoChen5770/Pipit-Mail/stargazers"><img src="https://img.shields.io/github/stars/WoChen5770/Pipit-Mail?style=flat-square&label=Stars&color=236455" alt="GitHub Stars" /></a>
+  <a href="https://github.com/WoChen5770/Pipit-Mail/commits/main"><img src="https://img.shields.io/github/last-commit/WoChen5770/Pipit-Mail?style=flat-square&label=Updated&color=475569" alt="Last Commit" /></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-475569?style=flat-square" alt="Platform: macOS | Windows" />
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/WoChen5770/pipit-mail?style=flat-square&label=License&color=b85332" alt="GPL-3.0 License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/WoChen5770/Pipit-Mail?style=flat-square&label=License&color=b85332" alt="GPL-3.0 License" /></a>
 </p>
 
 <p>
@@ -81,16 +81,16 @@ Stop triaging dozens of threads one by one. **Mail Digest** is Pipit Mail's flag
 
 ## Install
 
-Download the installer from the latest successful [CI workflow run](https://github.com/WoChen5770/pipit-mail/actions/workflows/ci.yml?query=branch%3Amain) under **Artifacts** and unzip the archive for your platform.
+Download the latest installer for your platform from [GitHub Releases](https://github.com/WoChen5770/Pipit-Mail/releases/latest).
 
-| Platform | Artifact | Package |
-| --- | --- | --- |
-| macOS · Apple Silicon | `pipit-mail-macos-arm64` | `.dmg` |
-| macOS · Intel | `pipit-mail-macos-x64` | `.dmg` |
-| Windows · x64 | `pipit-mail-windows-x64` | `.exe` |
+| Platform | Package |
+| --- | --- |
+| macOS · Apple Silicon | `.dmg` |
+| macOS · Intel | `.dmg` |
+| Windows · x64 | `.exe` |
 
 > [!NOTE]
-> CI builds are ad-hoc signed on macOS and unsigned on Windows. GitHub requires signing in to download Actions artifacts.
+> macOS builds are ad-hoc signed and not notarized: on first launch, right-click Pipit Mail and choose **Open**, or allow it in **System Settings → Privacy & Security**. Windows builds are unsigned, so SmartScreen may show a warning.
 
 <details>
 <summary><strong>Account setup guide (Gmail, Outlook, QQ, NetEase, iCloud, Custom IMAP)</strong></summary>
@@ -143,11 +143,11 @@ Run Rust tests with `cargo test -p pipit-core`.
 
 ## Star History
 
-<a href="https://www.star-history.com/#WoChen5770/pipit-mail&Date">
+<a href="https://www.star-history.com/#WoChen5770/Pipit-Mail&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WoChen5770/pipit-mail&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=WoChen5770/pipit-mail&type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=WoChen5770/pipit-mail&type=Date" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date" width="100%" />
   </picture>
 </a>
 
@@ -155,8 +155,8 @@ Run Rust tests with `cargo test -p pipit-core`.
 
 ## Contributors & License
 
-<a href="https://github.com/WoChen5770/pipit-mail/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=WoChen5770/pipit-mail" alt="Contributors" />
+<a href="https://github.com/WoChen5770/Pipit-Mail/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=WoChen5770/Pipit-Mail" alt="Contributors" />
 </a>
 
 Pipit Mail is open-source software licensed under the [GNU General Public License v3.0](LICENSE).
