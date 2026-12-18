@@ -214,8 +214,11 @@ pub async fn upload_account_avatar(
     .await
     .map_err(|_| {
         CoreError::Internal(
-            i18n::pick("无法上传账号头像，请重试", "Could not upload account avatar. Try again.")
-                .into(),
+            i18n::pick(
+                "无法上传账号头像，请重试",
+                "Could not upload account avatar. Try again.",
+            )
+            .into(),
         )
     })??;
     let _ = app.emit(EVENT_NAME, CoreEvent::AccountsChanged);

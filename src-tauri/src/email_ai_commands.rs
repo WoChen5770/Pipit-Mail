@@ -117,8 +117,11 @@ pub async fn restore_email_ai_digests(state: State<'_, AppState>) -> Result<usiz
             .await
             .map_err(|_| {
                 CoreError::Internal(
-                    i18n::pick("无法恢复邮件摘要，请重试", "Could not restore email digests. Try again.")
-                        .into(),
+                    i18n::pick(
+                        "无法恢复邮件摘要，请重试",
+                        "Could not restore email digests. Try again.",
+                    )
+                    .into(),
                 )
             })??,
     )
@@ -161,18 +164,19 @@ pub async fn preview_auto_digest_scope(
 ) -> Result<ScopePreview, IpcError> {
     let email_ai = state.email_ai()?;
     let mail = state.mail.clone();
-    Ok(
-        tauri::async_runtime::spawn_blocking(move || {
-            email_ai.preview_auto_digest_scope(&mail, &scope)
-        })
-        .await
-        .map_err(|_| {
-            CoreError::Internal(
-                i18n::pick("无法预览自动摘要范围，请重试", "Could not preview auto-digest scope. Try again.")
-                    .into(),
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        email_ai.preview_auto_digest_scope(&mail, &scope)
+    })
+    .await
+    .map_err(|_| {
+        CoreError::Internal(
+            i18n::pick(
+                "无法预览自动摘要范围，请重试",
+                "Could not preview auto-digest scope. Try again.",
             )
-        })??,
-    )
+            .into(),
+        )
+    })??)
 }
 
 #[tauri::command]
@@ -187,8 +191,11 @@ pub async fn get_email_ai_digest(
             .await
             .map_err(|_| {
                 CoreError::Internal(
-                    i18n::pick("无法读取邮件摘要，请重试", "Could not load email digest. Try again.")
-                        .into(),
+                    i18n::pick(
+                        "无法读取邮件摘要，请重试",
+                        "Could not load email digest. Try again.",
+                    )
+                    .into(),
                 )
             })??,
     )
@@ -203,8 +210,11 @@ pub async fn count_email_ai_digests(state: State<'_, AppState>) -> Result<u64, I
             .await
             .map_err(|_| {
                 CoreError::Internal(
-                    i18n::pick("无法统计摘要数量，请重试", "Could not count digests. Try again.")
-                        .into(),
+                    i18n::pick(
+                        "无法统计摘要数量，请重试",
+                        "Could not count digests. Try again.",
+                    )
+                    .into(),
                 )
             })??,
     )
@@ -219,7 +229,11 @@ pub async fn clear_email_ai_digests(state: State<'_, AppState>) -> Result<usize,
             .await
             .map_err(|_| {
                 CoreError::Internal(
-                    i18n::pick("无法清空摘要，请重试", "Could not clear digests. Try again.").into(),
+                    i18n::pick(
+                        "无法清空摘要，请重试",
+                        "Could not clear digests. Try again.",
+                    )
+                    .into(),
                 )
             })??,
     )
@@ -237,8 +251,11 @@ pub async fn query_email_summary(
             .await
             .map_err(|_| {
                 CoreError::Internal(
-                    i18n::pick("无法查询邮件摘要，请重试", "Could not query email summaries. Try again.")
-                        .into(),
+                    i18n::pick(
+                        "无法查询邮件摘要，请重试",
+                        "Could not query email summaries. Try again.",
+                    )
+                    .into(),
                 )
             })??,
     )
@@ -251,18 +268,19 @@ pub async fn get_email_summary_source(
 ) -> Result<String, IpcError> {
     let email_ai = state.email_ai()?;
     let mail = state.mail.clone();
-    Ok(
-        tauri::async_runtime::spawn_blocking(move || {
-            email_ai.summary_source_folder(&mail, &message_id)
-        })
-        .await
-        .map_err(|_| {
-            CoreError::Internal(
-                i18n::pick("无法定位摘要来源，请重试", "Could not locate summary source. Try again.")
-                    .into(),
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        email_ai.summary_source_folder(&mail, &message_id)
+    })
+    .await
+    .map_err(|_| {
+        CoreError::Internal(
+            i18n::pick(
+                "无法定位摘要来源，请重试",
+                "Could not locate summary source. Try again.",
             )
-        })??,
-    )
+            .into(),
+        )
+    })??)
 }
 
 #[tauri::command]

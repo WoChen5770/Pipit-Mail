@@ -196,7 +196,10 @@ pub struct Preferences {
     pub draft_autosave_enabled: bool,
     #[serde(default, deserialize_with = "deserialize_draft_interval")]
     pub draft_autosave_interval_seconds: Option<u32>,
-    #[serde(default = "default_undo_send_seconds", deserialize_with = "deserialize_undo_send_seconds")]
+    #[serde(
+        default = "default_undo_send_seconds",
+        deserialize_with = "deserialize_undo_send_seconds"
+    )]
     pub undo_send_seconds: u32,
     #[serde(default = "default_true")]
     pub pre_send_checks_enabled: bool,

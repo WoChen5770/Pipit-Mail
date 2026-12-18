@@ -447,23 +447,22 @@ async fn unchanged_draft_content(
     link: &DraftLink,
     candidate: &ObservedDraft<'_>,
 ) -> Result<Option<bool>> {
-    let (cached, digest) =
-        sync.database.with_connection(|db| {
-            let cached: Option<String> = db
-                .query_row(
-                    "SELECT eml_path FROM messages WHERE id=?1 AND account_id=?2",
-                    params![link.cache_id, account_id],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .optional()?
-                .flatten();
-            let digest: Option<Vec<u8>> = db.query_row(
+    let (cached, digest) = sync.database.with_connection(|db| {
+        let cached: Option<String> = db
+            .query_row(
+                "SELECT eml_path FROM messages WHERE id=?1 AND account_id=?2",
+                params![link.cache_id, account_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        let digest: Option<Vec<u8>> = db.query_row(
             "SELECT content_sha256 FROM draft_mirrors WHERE message_id=lower(?1) AND account_id=?2",
             params![link.message_id, account_id],
             |row| row.get::<_, Option<Vec<u8>>>(0),
         ).optional()?.flatten();
-            Ok((cached, digest))
-        })?;
+        Ok((cached, digest))
+    })?;
     let digest = cached
         .and_then(|path| sync.blobs.read_eml(&path).ok())
         .map(|raw| Sha256::digest(raw).to_vec())
@@ -920,8 +919,10 @@ fn attachment_parts(structure: &BodyStructure<'_>, prefix: &str, output: &mut Ve
             }
             if let Some(disposition) = &common.disposition {
                 if !prefix.is_empty() && disposition.ty.eq_ignore_ascii_case("attachment") {
-                    let filename = parameter(&disposition.params, "filename")
-                        .unwrap_or_else(|| format!("{} {prefix}", i18n::pick("附件", "Attachment")));
+                    let filename =
+                        parameter(&disposition.params, "filename").unwrap_or_else(|| {
+                            format!("{} {prefix}", i18n::pick("附件", "Attachment"))
+                        });
                     output.push(AttachmentPart {
                         part_id: prefix.into(),
                         filename,

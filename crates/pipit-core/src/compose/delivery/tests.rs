@@ -888,7 +888,14 @@ fn undo_send_holds_single_message_and_restores_draft_with_attachments() {
     draft.send_separately = false;
     draft.to.truncate(1);
     let file = sync
-        .import_compose_asset(&draft.id, &owner, "report.pdf", "application/pdf", false, b"pdf")
+        .import_compose_asset(
+            &draft.id,
+            &owner,
+            "report.pdf",
+            "application/pdf",
+            false,
+            b"pdf",
+        )
         .unwrap();
     draft.asset_ids.push(file.id.clone());
     sync.save_draft(&draft, false).unwrap();
@@ -944,9 +951,12 @@ fn undo_send_separately_batch_restores_original_draft_and_attachments_atomically
     assert!(queued.hold_until.is_some());
     let outbox = sync.outbox().unwrap();
     assert_eq!(outbox.len(), 2);
-    assert!(outbox
-        .iter()
-        .all(|item| item.state == "holding" && item.batch_id.as_deref() == Some(draft.id.as_str())));
+    assert!(
+        outbox
+            .iter()
+            .all(|item| item.state == "holding"
+                && item.batch_id.as_deref() == Some(draft.id.as_str()))
+    );
 
     let restored = sync.undo_held_send(&draft.id).unwrap();
     assert_eq!(restored.id, draft.id);

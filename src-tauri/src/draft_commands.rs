@@ -57,8 +57,11 @@ pub async fn list_draft_items(
             .await
             .map_err(|_| {
                 pipit_core::CoreError::Internal(
-                    i18n::pick("无法读取草稿列表，请重试", "Could not load drafts. Try again.")
-                        .into(),
+                    i18n::pick(
+                        "无法读取草稿列表，请重试",
+                        "Could not load drafts. Try again.",
+                    )
+                    .into(),
                 )
             })??,
     )
@@ -119,8 +122,11 @@ pub async fn get_draft_mailboxes(
             .await
             .map_err(|_| {
                 pipit_core::CoreError::Internal(
-                    i18n::pick("无法读取草稿箱列表，请重试", "Could not load draft mailboxes. Try again.")
-                        .into(),
+                    i18n::pick(
+                        "无法读取草稿箱列表，请重试",
+                        "Could not load draft mailboxes. Try again.",
+                    )
+                    .into(),
                 )
             })??,
     )

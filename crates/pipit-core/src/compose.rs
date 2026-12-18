@@ -1158,11 +1158,7 @@ fn undo_expired_error() -> CoreError {
     )
 }
 
-fn restore_held_batch_in_tx(
-    tx: &Connection,
-    batch_id: &str,
-    begin_session: bool,
-) -> Result<Draft> {
+fn restore_held_batch_in_tx(tx: &Connection, batch_id: &str, begin_session: bool) -> Result<Draft> {
     let mut statement = tx.prepare(
         "SELECT id,state,smtp_accepted,batch_draft_json FROM outbox WHERE batch_id=?1 ORDER BY rowid",
     )?;

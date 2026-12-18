@@ -224,11 +224,7 @@ fn matches_query(row: &Row<'_>, query: &str) -> rusqlite::Result<bool> {
     }
     let remote: bool = row.get(5)?;
     let body: String = row.get(11)?;
-    let text = if remote {
-        body
-    } else {
-        html_to_text(&body)
-    };
+    let text = if remote { body } else { html_to_text(&body) };
     Ok(text.to_lowercase().contains(query))
 }
 

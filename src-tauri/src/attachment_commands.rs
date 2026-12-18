@@ -21,8 +21,11 @@ pub async fn list_attachments(
             .await
             .map_err(|_| {
                 CoreError::Internal(
-                    i18n::pick("无法读取附件列表，请重试", "Could not load attachments. Try again.")
-                        .into(),
+                    i18n::pick(
+                        "无法读取附件列表，请重试",
+                        "Could not load attachments. Try again.",
+                    )
+                    .into(),
                 )
             })??,
     )

@@ -692,8 +692,9 @@ impl SearchEngine {
         database.with_connection(|connection| {
             let transaction = connection.transaction()?;
             {
-                let mut delete_stmt = transaction
-                    .prepare_cached("DELETE FROM search_jobs WHERE message_id=?1 AND revision=?2")?;
+                let mut delete_stmt = transaction.prepare_cached(
+                    "DELETE FROM search_jobs WHERE message_id=?1 AND revision=?2",
+                )?;
                 for (id, revision, _) in snapshots {
                     delete_stmt.execute(params![id, revision])?;
                 }
@@ -836,8 +837,8 @@ impl SearchEngine {
         let query = self.build_query(database, request)?;
         let fields = self.fields;
         let searcher = self.reader.searcher();
-        let collector = TopDocs::with_limit(request.limit.clamp(1, 200))
-            .and_offset(request.offset.min(50_000));
+        let collector =
+            TopDocs::with_limit(request.limit.clamp(1, 200)).and_offset(request.offset.min(50_000));
         let (total, addresses) = if request.query.trim().is_empty() {
             let (count, docs) = searcher
                 .search(
