@@ -520,7 +520,10 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
     }
     if (before !== composeEditorHtml(current.current)) userEditedContent.current = true;
   };
-  const customSignature = !draft.signature_automatic && hasSignatureContent(draft.signature_html);
+  const customSignature = useMemo(
+    () => !draft.signature_automatic && hasSignatureContent(draft.signature_html),
+    [draft.signature_automatic, draft.signature_html],
+  );
   const separate = Boolean(draft.send_separately);
   const hasCopies = Boolean(draft.cc.length || draft.bcc.length || input.cc.trim() || input.bcc.trim());
   const setDeliveryMode = (sendSeparately: boolean) => {

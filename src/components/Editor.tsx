@@ -37,6 +37,26 @@ export function Editor({ value, onChange, placeholder, handle, compose = false, 
   const label = placeholder ?? t("reader.bodyFrame");
   const initialized = useRef(false);
   const lastEmittedHtml = useRef<string | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const pendingUpdate = useRef<{ signatureChanged: boolean; userEdit: boolean } | null>(null);
+  const updateTimer = useRef<number | null>(null);
+  const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+
+  const flushPendingHtml = () => {
+    if (updateTimer.current !== null) {
+      window.clearTimeout(updateTimer.current);
+      updateTimer.current = null;
+    }
+    const pending = pendingUpdate.current;
+    const current = editorRef.current;
+    if (!pending || !current || current.isDestroyed) return;
+    pendingUpdate.current = null;
+    const html = current.getHTML();
+    lastEmittedHtml.current = html;
+    onChangeRef.current(html, pending.signatureChanged, pending.userEdit);
+  };
+
   const editor = useEditor({
     // Suspense can delay mounting long enough for TipTap to destroy a render-time editor.
     immediatelyRender: false,
@@ -55,17 +75,34 @@ export function Editor({ value, onChange, placeholder, handle, compose = false, 
       initialized.current = true;
       const html = current.getHTML();
       lastEmittedHtml.current = html;
-      onChange(html, false, false);
+      onChangeRef.current(html, false, false);
     },
     onUpdate: ({ editor: current, transaction }) => {
       if (!transaction.docChanged || transaction.before.eq(current.state.doc)) return;
       const before = transaction.before.children.find((node) => node.type.name === ComposeSignature.name);
       const after = current.state.doc.children.find((node) => node.type.name === ComposeSignature.name);
-      const html = current.getHTML();
-      lastEmittedHtml.current = html;
-      onChange(html, initialized.current && (before ? !after?.eq(before) : Boolean(after)), initialized.current);
+      const signatureChanged = initialized.current && (before ? !after?.eq(before) : Boolean(after));
+      const userEdit = initialized.current;
+      const prev = pendingUpdate.current;
+      pendingUpdate.current = {
+        signatureChanged: Boolean(prev?.signatureChanged || signatureChanged),
+        userEdit: Boolean(prev?.userEdit || userEdit),
+      };
+      if (updateTimer.current !== null) window.clearTimeout(updateTimer.current);
+      updateTimer.current = window.setTimeout(flushPendingHtml, 120);
+    },
+    onBlur: () => {
+      flushPendingHtml();
     },
   });
+  editorRef.current = editor;
+  useEffect(() => () => {
+    if (updateTimer.current !== null) {
+      window.clearTimeout(updateTimer.current);
+      updateTimer.current = null;
+    }
+    pendingUpdate.current = null;
+  }, []);
   useImperativeHandle(handle, () => ({
     insertImage: (src, alt) => { editor?.commands.setImage({ src, alt }); },
     flush: () => {
@@ -74,6 +111,7 @@ export function Editor({ value, onChange, placeholder, handle, compose = false, 
       if (view.composing) return false;
       // A DOM edit can still be waiting for ProseMirror's observer when save runs.
       view.domObserver.forceFlush(true);
+      flushPendingHtml();
       return true;
     },
   }), [editor]);
@@ -85,12 +123,13 @@ export function Editor({ value, onChange, placeholder, handle, compose = false, 
   }, [editor, label]);
   useEffect(() => {
     if (!editor || editor.isDestroyed || editor.view.composing) return;
+    if (pendingUpdate.current) return;
     if (value === lastEmittedHtml.current) return;
     if (editor.getHTML() !== value) {
       editor.commands.setContent(value, { emitUpdate: false });
       const html = editor.getHTML();
       lastEmittedHtml.current = html;
-      onChange(html, false, false);
+      onChangeRef.current(html, false, false);
     } else {
       lastEmittedHtml.current = value;
     }

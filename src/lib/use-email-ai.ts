@@ -39,13 +39,35 @@ export function useEmailAiReader(messageId: string | null) {
   }, []);
   const summarizeEnabled = Boolean(routes.summarize);
   useEffect(() => {
+    if (!summarizeEnabled) return;
+    let live = true;
+    let release: (() => void) | undefined;
+    void onCoreEvent((event) => {
+      const currentId = activeId.current;
+      if (!currentId) return;
+      if (event.type === "email_ai_digest_cache_cleared") {
+        setStored({ id: currentId, digest: null });
+        void refreshDigest.current?.();
+      } else if (event.type === "todos_changed" || (event.type === "email_ai_digest_changed" && event.message_id === currentId)) {
+        void refreshDigest.current?.();
+      }
+    }).then((stop) => {
+      if (live) release = stop;
+      else stop();
+    }).catch(() => {});
+    return () => {
+      live = false;
+      release?.();
+    };
+  }, [summarizeEnabled]);
+  useEffect(() => {
     if (!messageId || !summarizeEnabled) {
       setStored(null);
+      refreshDigest.current = null;
       return;
     }
     let live = true;
     let generation = 0;
-    let release: (() => void) | undefined;
     const load = () => {
       const ticket = ++generation;
       return command("get_email_ai_digest", { messageId }).then((digest) => {
@@ -55,25 +77,10 @@ export function useEmailAiReader(messageId: string | null) {
       });
     };
     refreshDigest.current = load;
-    void onCoreEvent((event) => {
-      if (event.type === "email_ai_digest_cache_cleared") {
-        setStored({ id: messageId, digest: null });
-        void load();
-      } else if (event.type === "todos_changed" || (event.type === "email_ai_digest_changed" && event.message_id === messageId)) {
-        void load();
-      }
-    }).then((stop) => {
-      if (live) {
-        release = stop;
-        void load();
-      } else stop();
-    }).catch(() => {
-      if (live) void load();
-    });
+    void load();
     return () => {
       live = false;
-      refreshDigest.current = null;
-      release?.();
+      if (refreshDigest.current === load) refreshDigest.current = null;
     };
   }, [messageId, summarizeEnabled]);
 

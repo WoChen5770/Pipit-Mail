@@ -1,6 +1,6 @@
 import { t, useI18n } from "../lib/i18n";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, ChevronRight, Clock, ListRestart, ListTodo, LoaderCircle, MailOpen, Newspaper, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
@@ -65,7 +65,7 @@ export function EmailSummaryWorkspace({ visible, sourceOpen, onBusyChange }: { v
     (button.isConnected ? button : heading.current)?.focus({ preventScroll: true });
   }, [sourceOpen]);
 
-  const openSource = async (item: SummaryItem, button: HTMLButtonElement) => {
+  const openSource = useCallback(async (item: SummaryItem, button: HTMLButtonElement) => {
     if (opening.current) return;
     const request = Symbol();
     opening.current = request;
@@ -77,14 +77,14 @@ export function EmailSummaryWorkspace({ visible, sourceOpen, onBusyChange }: { v
       }
     } catch (error) { if (opening.current === request) setError((error as Error).message); }
     finally { if (opening.current === request) opening.current = null; }
-  };
+  }, [openSummarySource, setError]);
 
-  const toggleCategory = (category: DigestCategory) => setCollapsed((state) => {
+  const toggleCategory = useCallback((category: DigestCategory) => setCollapsed((state) => {
     const next = new Set(state);
     if (next.has(category)) next.delete(category);
     else next.add(category);
     return next;
-  });
+  }), []);
 
   return <main className="ai-summary-pane" inert={sourceOpen} aria-labelledby="ai-summary-title">
     <header className="ai-summary-header" data-tauri-drag-region>
@@ -165,6 +165,7 @@ function SummaryRangeContent({ filter, accounts, collapsed, toggleCategory, open
   const overview = summary.overview;
   const showOverview = summary.overviewOpen && Boolean(overview.pending || overview.error || overview.sections?.length);
 
+  const mutateRef = useRef<(ids: string[], action: Mutation, deletion?: MailDeletionDetails) => Promise<boolean>>(async () => false);
   const mutate = async (ids: string[], action: Mutation, deletion?: MailDeletionDetails) => {
     if (!ids.length || mutating) return false;
     setMutating(true);
@@ -179,10 +180,20 @@ function SummaryRangeContent({ filter, accounts, collapsed, toggleCategory, open
       return true;
     } finally { setMutating(false); }
   };
-  const openTodo = (item: DigestedItem, button: HTMLButtonElement) => {
+  mutateRef.current = mutate;
+  const openTodo = useCallback((item: DigestedItem, button: HTMLButtonElement) => {
     if (item.todo_id) useWorkspace.getState().openTodo(item.todo_id);
     else setTodo({ item, button });
-  };
+  }, []);
+  const handleRegenerate = useCallback((messageId: string) => {
+    void summary.regenerateItem(messageId);
+  }, [summary.regenerateItem]);
+  const handleChangeRead = useCallback((item: DigestedItem) => {
+    void mutateRef.current([item.message_id], { type: "read", value: !item.is_read });
+  }, []);
+  const handleRemove = useCallback((item: DigestedItem) => {
+    void mutateRef.current([item.message_id], { type: "delete" }, { subject: subjectOf(item) });
+  }, []);
 
   if (!summary.items) return <div className="ai-summary-placeholder">
     {summary.loadError ? <><p role="alert">{summary.loadError}</p><Button variant="outline" size="sm"
@@ -293,9 +304,9 @@ function SummaryRangeContent({ filter, accounts, collapsed, toggleCategory, open
           account={accounts.length > 1 ? accountById.get(item.account_id) : undefined}
           canGenerate={canGenerate} error={summary.failures.get(item.message_id)} regenerating={summary.regenerating.has(item.message_id)}
           mutating={mutating} openTodo={openTodo} openSource={openSource}
-          regenerate={() => void summary.regenerateItem(item.message_id)}
-          changeRead={() => void mutate([item.message_id], { type: "read", value: !item.is_read })}
-          remove={() => void mutate([item.message_id], { type: "delete" }, { subject: subjectOf(item) })} />)}</div>}
+          regenerate={handleRegenerate}
+          changeRead={handleChangeRead}
+          remove={handleRemove} />)}</div>}
       </section>;
     })}
     {!categoryFilter && missing.some((item) => summary.failures.has(item.message_id)) && <section className="ai-summary-category" aria-label={t("summary.missing")}>
@@ -321,9 +332,9 @@ const DigestCard = memo(function DigestCard({ item, account, canGenerate, regene
   item: DigestedItem; account?: Account; canGenerate: boolean; regenerating: boolean; mutating: boolean; error?: string;
   openTodo: (item: DigestedItem, button: HTMLButtonElement) => void;
   openSource: (item: DigestedItem, button: HTMLButtonElement) => void;
-  regenerate: () => void;
-  changeRead: () => void;
-  remove: () => void;
+  regenerate: (messageId: string) => void;
+  changeRead: (item: DigestedItem) => void;
+  remove: (item: DigestedItem) => void;
 }) {
   const { t, language, formatDateTime } = useI18n();
   const { digest } = item;
@@ -350,16 +361,16 @@ const DigestCard = memo(function DigestCard({ item, account, canGenerate, regene
       <Button size="sm" variant="outline" onClick={(event) => openTodo(item, event.currentTarget)}>
         <ListTodo aria-hidden="true" />{item.todo_id ? t("summary.inTodos") : t("summary.addTodo")}
       </Button>
-      <Button size="sm" variant="outline" disabled={mutating} onClick={changeRead}>
+      <Button size="sm" variant="outline" disabled={mutating} onClick={() => changeRead(item)}>
         <MailOpen aria-hidden="true" />{item.is_read ? t("mail.markUnread") : t("mail.markRead")}
       </Button>
       <Button size="sm" variant="outline" onClick={(event) => openSource(item, event.currentTarget)}>
         <ArrowUpRight aria-hidden="true" />{t("reader.showOriginal")}
       </Button>
-      <Button size="sm" variant="outline" disabled={!canGenerate || regenerating} onClick={regenerate}>
+      <Button size="sm" variant="outline" disabled={!canGenerate || regenerating} onClick={() => regenerate(item.message_id)}>
         <RefreshCw aria-hidden="true" className={regenerating ? "animate-spin" : undefined} />{regenerating ? t("summary.generating") : t("summary.regenerate")}
       </Button>
-      <Button size="sm" variant="outline" className="text-destructive" disabled={mutating} onClick={remove}>
+      <Button size="sm" variant="outline" className="text-destructive" disabled={mutating} onClick={() => remove(item)}>
         <Trash2 aria-hidden="true" />{t("common.delete")}
       </Button>
     </div>

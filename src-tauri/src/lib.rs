@@ -128,7 +128,7 @@ fn initial_bootstrap_script(bootstrap: &Bootstrap) -> Option<String> {
           const applyTheme = () => {{
             const root = document.documentElement;
             if (!root) return;
-            const style = bootstrap.preferences.ui_style || 'warm_editorial';
+            const style = bootstrap.preferences.ui_style || 'quiet_paper';
             root.dataset.uiStyle = style;
             root.classList.toggle('dark', style === 'obsidian_precision');
             root.lang = bootstrap.preferences.ui_language === 'en' ? 'en' : 'zh-CN';
@@ -193,7 +193,7 @@ pub(crate) fn create_main_window(
     let background = theme_background_color(
         bootstrap
             .as_ref()
-            .map_or(UiStyle::WarmEditorial, |entry| entry.preferences.ui_style),
+            .map_or(UiStyle::QuietPaper, |entry| entry.preferences.ui_style),
     );
     let opener_app = app.clone();
     let mut main_window = WebviewWindowBuilder::from_config(app, main)?

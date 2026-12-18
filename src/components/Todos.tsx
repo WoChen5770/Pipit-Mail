@@ -71,12 +71,11 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
   useEffect(() => {
     let live = true;
     let release: (() => void) | undefined;
+    void reload();
     void onCoreEvent((event) => { if (event.type === "todos_changed") void reload(); }).then((unlisten) => {
-      if (live) { release = unlisten; void reload(); }
+      if (live) release = unlisten;
       else unlisten();
-    }).catch(() => {
-      if (live) void reload();
-    });
+    }).catch(() => {});
     return () => {
       live = false;
       release?.();
@@ -116,7 +115,7 @@ export function Todos({ searchInput }: { searchInput: RefObject<HTMLInputElement
         row.scrollIntoView({ block: "nearest" });
       } else searchInput.current?.focus({ preventScroll: true });
     }
-  });
+  }, [source, activation, selected, showDetail, wide, todos, searchInput]);
 
   const openDetail = (id: string) => {
     if (list.current) restoreScroll.current = list.current.scrollTop;

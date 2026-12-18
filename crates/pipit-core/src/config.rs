@@ -130,8 +130,8 @@ impl DataPaths {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum UiStyle {
-    #[default]
     WarmEditorial,
+    #[default]
     QuietPaper,
     FloatingIsland,
     ObsidianPrecision,
@@ -262,7 +262,7 @@ impl Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            ui_style: UiStyle::WarmEditorial,
+            ui_style: UiStyle::QuietPaper,
             ui_language: UiLanguage::ZhCn,
             show_list_avatars: true,
             hidden_unified_views: Vec::new(),
@@ -455,13 +455,13 @@ mod tests {
     }
 
     #[test]
-    fn other_legacy_themes_use_warm_editorial() {
+    fn other_legacy_themes_use_quiet_paper() {
         for theme in ["light", "system"] {
             let temp = tempfile::tempdir().unwrap();
             let paths = DataPaths::initialize(temp.path()).unwrap();
             fs::write(&paths.config, format!("theme = \"{theme}\"\n")).unwrap();
             let preferences = paths.preferences().unwrap();
-            assert_eq!(preferences.ui_style, UiStyle::WarmEditorial);
+            assert_eq!(preferences.ui_style, UiStyle::QuietPaper);
             assert!(preferences.show_list_avatars);
             assert!(preferences.hidden_unified_views.is_empty());
             assert_eq!(preferences.reader_default_content, ReaderContent::Body);

@@ -59,28 +59,42 @@ export function installAutoHideScrollbars(doc: Document, hideDelayMs = DEFAULT_H
   root.dataset.autoHideScrollbars = "true";
 
   const timers = new Map<HTMLElement, ReturnType<typeof setTimeout>>();
+  const timerResetAt = new Map<HTMLElement, number>();
+  const scrollResetThrottleMs = Math.min(250, Math.floor(hideDelayMs / 4));
   let hoveredEdge: HTMLElement | null = null;
   let draggedEl: HTMLElement | null = null;
+  let pendingMove: { target: EventTarget | null; clientX: number; clientY: number; buttons: number } | null = null;
+  let moveRaf: number | null = null;
 
-  const scheduleHide = (el: HTMLElement) => {
+  const scheduleHide = (el: HTMLElement, force = false) => {
     const existing = timers.get(el);
-    if (existing !== undefined) clearTimeout(existing);
     if (el === hoveredEdge || el === draggedEl) {
+      if (existing !== undefined) clearTimeout(existing);
       timers.delete(el);
+      timerResetAt.delete(el);
       return;
     }
+    const now = Date.now();
+    if (!force && existing !== undefined && scrollResetThrottleMs > 0) {
+      const lastReset = timerResetAt.get(el) ?? 0;
+      if (now - lastReset < scrollResetThrottleMs) return;
+    }
+    if (existing !== undefined) clearTimeout(existing);
+    timerResetAt.set(el, now);
     timers.set(el, setTimeout(() => {
       timers.delete(el);
+      timerResetAt.delete(el);
       if (el === hoveredEdge || el === draggedEl) return;
       delete el.dataset.scrolling;
     }, hideDelayMs));
   };
 
-  const reveal = (el: HTMLElement) => {
+  const reveal = (el: HTMLElement, force = false) => {
     if (el.dataset.scrolling !== "true") {
       el.dataset.scrolling = "true";
+      force = true;
     }
-    scheduleHide(el);
+    scheduleHide(el, force);
   };
 
   const onScroll = (event: Event) => {
@@ -92,44 +106,74 @@ export function installAutoHideScrollbars(doc: Document, hideDelayMs = DEFAULT_H
     if (target) reveal(target);
   };
 
-  const onPointerMove = (event: PointerEvent) => {
-    if (draggedEl && event.buttons === 0) endDrag();
-    const next = findScrollbarEdgeTarget(doc, event);
+  const processPointerMove = () => {
+    moveRaf = null;
+    const move = pendingMove;
+    pendingMove = null;
+    if (!move || cleaned) return;
+    if (draggedEl && move.buttons === 0) endDrag();
+    const next = findScrollbarEdgeTarget(doc, move as PointerEvent);
     if (next === hoveredEdge) {
-      if (next && next.dataset.scrolling !== "true") reveal(next);
+      if (next && next.dataset.scrolling !== "true") reveal(next, true);
       return;
     }
     const prev = hoveredEdge;
     hoveredEdge = next;
-    if (prev) scheduleHide(prev);
-    if (next) reveal(next);
+    if (prev) scheduleHide(prev, true);
+    if (next) reveal(next, true);
+  };
+
+  const onPointerMove = (event: PointerEvent) => {
+    pendingMove = {
+      target: event.target,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      buttons: event.buttons,
+    };
+    if (win && typeof win.requestAnimationFrame === "function") {
+      if (moveRaf === null) {
+        moveRaf = win.requestAnimationFrame(processPointerMove);
+      }
+    } else {
+      processPointerMove();
+    }
   };
 
   const onPointerDown = (event: PointerEvent) => {
     const target = findScrollbarEdgeTarget(doc, event);
     if (!target) return;
     draggedEl = target;
-    reveal(target);
+    reveal(target, true);
   };
 
   const endDrag = () => {
     if (!draggedEl) return;
     const prev = draggedEl;
     draggedEl = null;
-    scheduleHide(prev);
+    scheduleHide(prev, true);
   };
 
   const onPointerLeave = () => {
+    if (moveRaf !== null && win && typeof win.cancelAnimationFrame === "function") {
+      win.cancelAnimationFrame(moveRaf);
+      moveRaf = null;
+    }
+    pendingMove = null;
     if (!hoveredEdge) return;
     const prev = hoveredEdge;
     hoveredEdge = null;
-    scheduleHide(prev);
+    scheduleHide(prev, true);
   };
 
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    if (moveRaf !== null && win && typeof win.cancelAnimationFrame === "function") {
+      win.cancelAnimationFrame(moveRaf);
+      moveRaf = null;
+    }
+    pendingMove = null;
     doc.removeEventListener("scroll", onScroll, true);
     doc.removeEventListener("pointermove", onPointerMove, true);
     doc.removeEventListener("pointerdown", onPointerDown, true);
@@ -149,6 +193,7 @@ export function installAutoHideScrollbars(doc: Document, hideDelayMs = DEFAULT_H
       delete el.dataset.scrolling;
     }
     timers.clear();
+    timerResetAt.clear();
     if (hoveredEdge) delete hoveredEdge.dataset.scrolling;
     if (draggedEl) delete draggedEl.dataset.scrolling;
     hoveredEdge = null;

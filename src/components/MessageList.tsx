@@ -97,11 +97,12 @@ function useMessages(
   revision: number | string,
   openedUnreadIds: Set<string>,
   beforeRefresh?: (rows: GroupedMessage[]) => void,
-  { grouped = false, group, enabled = true, isScrollingRef }: {
+  { grouped = false, group, enabled = true, isScrollingRef, getScrollTop }: {
     grouped?: boolean;
     group?: SenderSubject;
     enabled?: boolean;
     isScrollingRef?: RefObject<boolean>;
+    getScrollTop?: () => number;
   } = {},
 ) {
   const key = JSON.stringify([view, folderId, filter, query, correspondence, grouped, group]);
@@ -150,6 +151,11 @@ function useMessages(
       if (disposed || busy || start === null) return;
       busy = true;
       if (append || !current.rows.length) setLoading(true);
+      if (!append && loadedThrough > PAGE_SIZE && getScrollTop) {
+        const visibleEnd = Math.ceil((getScrollTop() + 1200) / ROW_HEIGHT);
+        const desired = Math.max(PAGE_SIZE, Math.ceil(visibleEnd / PAGE_SIZE) * PAGE_SIZE);
+        if (desired < loadedThrough) loadedThrough = desired;
+      }
       const end = append ? start + PAGE_SIZE : loadedThrough;
       const rows = append ? [...current.rows] : [];
       const snippets = append ? { ...current.snippets } : {};
@@ -213,7 +219,7 @@ function useMessages(
       refresh.current = null;
       more.current = null;
     };
-  }, [beforeRefresh, correspondence, enabled, filter, folderId, group, grouped, key, openedUnreadIds, query, view]);
+  }, [beforeRefresh, correspondence, enabled, filter, folderId, getScrollTop, group, grouped, key, openedUnreadIds, query, view]);
 
   useEffect(() => {
     if (isScrollingRef?.current) {
@@ -512,22 +518,36 @@ const MessageListScroller = memo(function MessageListScroller({
     if (atEnd && hasMore && !loading && !error) onLoadMore();
   }, [atEnd, hasMore, loading, error, onLoadMore]);
 
+  const rowIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      map.set(listRowId(row), i);
+      if (row.group) map.set(row.id, i);
+    }
+    return map;
+  }, [rows]);
+  const keyNavRef = useRef({ rows, rowIndexById, activeGroupId, selectedMessageId, onOpenRow, virtual });
+  keyNavRef.current = { rows, rowIndexById, activeGroupId, selectedMessageId, onOpenRow, virtual };
+
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[role="dialog"]') ||
           (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, button:not(.message-open), [contenteditable]"))) return;
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      if (!rows.length) return;
-      const current = rows.findIndex((row) => activeGroupId ? listRowId(row) === activeGroupId : row.id === selectedMessageId);
-      const next = Math.max(0, Math.min(rows.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
+      const state = keyNavRef.current;
+      if (!state.rows.length) return;
+      const keyId = state.activeGroupId ?? state.selectedMessageId;
+      const current = keyId !== null ? (state.rowIndexById.get(keyId) ?? -1) : -1;
+      const next = Math.max(0, Math.min(state.rows.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
       event.preventDefault();
-      onOpenRow(rows[next]);
+      state.onOpenRow(state.rows[next]);
       scrollerRef.current?.focus({ preventScroll: true });
-      virtual.scrollToIndex(next, { align: "auto" });
+      state.virtual.scrollToIndex(next, { align: "auto" });
     };
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);
-  }, [activeGroupId, onOpenRow, rows, scrollerRef, selectedMessageId, virtual]);
+  }, [scrollerRef]);
 
   const contextMenuRow = contextMenu
     ? (rows.find((entry) => !entry.group && entry.id === contextMenu.row.id) ?? contextMenu.row)
@@ -662,6 +682,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
   const scroller = useRef<HTMLDivElement>(null);
   const scrolling = useRef(false);
   const scrollAnchor = useRef<{ ids: string[]; offset: number } | null>(null);
+  const getScrollTop = useCallback(() => scroller.current?.scrollTop ?? 0, []);
   const captureScroll = useCallback((rows: GroupedMessage[]) => {
     const top = scroller.current?.scrollTop ?? 0;
     const index = Math.floor(top / ROW_HEIGHT);
@@ -669,7 +690,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
       ? { ids: rows.slice(index, index + 10).map(listRowId), offset: top % ROW_HEIGHT }
       : null;
   }, []);
-  const { page, loading, error, key, more, refresh, flushDeferredRefresh } = useMessages(scope, messageRevision, openedUnreadIds, captureScroll, { grouped, isScrollingRef: scrolling });
+  const { page, loading, error, key, more, refresh, flushDeferredRefresh } = useMessages(scope, messageRevision, openedUnreadIds, captureScroll, { grouped, isScrollingRef: scrolling, getScrollTop });
   const activeGroup = readerGroup?.listKey === key && readerGroup.message.id === selectedMessageId ? readerGroup : null;
   const group = activeGroup?.group;
   const activeGroupId = group ? messageGroupId(group) : null;
@@ -723,6 +744,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
     return { selectedIds, selectedGroupSizes };
   }, [selection]);
   const selected = useMemo(() => {
+    if (!selection.length) return selection;
     const latest = new Map<string, MessageSummary>();
     for (const row of page.rows) if (selectedIds.has(row.id)) latest.set(row.id, row);
     for (const row of memberRows) if (selectedIds.has(row.id)) latest.set(row.id, row);

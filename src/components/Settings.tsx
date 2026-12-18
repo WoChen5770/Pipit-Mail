@@ -27,8 +27,8 @@ const groups: { label: MessageKey; tabs: { id: Tab; label: MessageKey; icon: typ
   ] },
 ];
 const themes: { value: UiStyle; name: MessageKey; description: MessageKey; default?: boolean }[] = [
-  { value: "warm_editorial", name: "settings.warmEditorial", description: "settings.warmEditorialDescription", default: true },
-  { value: "quiet_paper", name: "settings.quietPaper", description: "settings.quietPaperDescription" },
+  { value: "quiet_paper", name: "settings.quietPaper", description: "settings.quietPaperDescription", default: true },
+  { value: "warm_editorial", name: "settings.warmEditorial", description: "settings.warmEditorialDescription" },
   { value: "floating_island", name: "settings.floatingIsland", description: "settings.floatingIslandDescription" },
   { value: "obsidian_precision", name: "settings.obsidianPrecision", description: "settings.obsidianPrecisionDescription" },
 ];

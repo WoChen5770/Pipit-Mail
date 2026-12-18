@@ -1,65 +1,162 @@
 <div align="center">
-  <img src="src-tauri/icons/128x128.png" width="80" height="80" alt="">
-  <h1>Pipit Mail</h1>
-  <p>A lightweight, local-first email client for macOS and Windows.</p>
-  <p><a href="#install"><strong>Download</strong></a> · <a href="#development">Build from source</a> · <a href="LICENSE">GPL-3.0</a></p>
+
+<img src="assets/pipit.svg" width="84" height="84" alt="Pipit Mail" />
+
+<h1>Pipit Mail</h1>
+
+<p><strong>A calm, local-first desktop mail client — read your inbox like a daily Mail Digest.</strong></p>
+
+<p>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p>
+  <a href="https://github.com/WoChen5770/pipit-mail/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/pipit-mail/ci.yml?branch=main&style=flat-square&label=CI&color=236455" alt="CI" /></a>
+  <a href="https://github.com/WoChen5770/pipit-mail/stargazers"><img src="https://img.shields.io/github/stars/WoChen5770/pipit-mail?style=flat-square&label=Stars&color=236455" alt="GitHub Stars" /></a>
+  <a href="https://github.com/WoChen5770/pipit-mail/commits/main"><img src="https://img.shields.io/github/last-commit/WoChen5770/pipit-mail?style=flat-square&label=Updated&color=475569" alt="Last Commit" /></a>
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-475569?style=flat-square" alt="Platform: macOS | Windows" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/WoChen5770/pipit-mail?style=flat-square&label=License&color=b85332" alt="GPL-3.0 License" /></a>
+</p>
+
+<p>
+  <a href="#mail-digest">Mail Digest</a> ·
+  <a href="#highlights">Highlights</a> ·
+  <a href="#install">Download</a> ·
+  <a href="#privacy--security">Privacy</a> ·
+  <a href="#development">Development</a> ·
+  <a href="https://pipit.jaycq.com/">Website</a>
+</p>
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/digest-dark.webp" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/digest.webp" />
+  <img src="assets/digest.webp" alt="Pipit Mail's Mail Digest workspace with categorized Daily Mail Digest overview and actionable summary cards" width="100%" />
+</picture>
+
 </div>
 
-<img src="assets/workspace.webp" alt="Pipit Mail's three-pane workspace with two accounts, a unified inbox, and a message open in the reader">
+<br />
 
-## A unified inbox, backed by a local archive
+## Mail Digest
 
-- **Multiple accounts.** Bring Gmail, Outlook, QQ Mail, and other IMAP/SMTP accounts into one inbox. Manage folders and find attachments across accounts.
-- **Offline search.** Search synced mail locally, including Chinese text, and export original messages as standard `.eml` files.
-- **Desktop workflows.** Compose rich-text mail, save drafts and signatures, automate inbox actions with rules, and get native notifications.
-- **Optional translation and summaries.** Translate open messages with Microsoft, Yandex, Azure Translator, DeepL, or an OpenAI-compatible model. Use an OpenAI-compatible model to summarize.
+Stop triaging dozens of threads one by one. **Mail Digest** is Pipit Mail's flagship workspace—distilling your inbox into a structured briefing you can scan in seconds.
+
+- **Structured daily briefings** — Filter by *Today*, *Past 3 Days*, *Past 7 Days*, or a custom date range, then generate a categorized **Daily Mail Digest** across *Important*, *Personal*, *Notifications*, and *Newsletters*.
+- **One-click action** — Extract deadlines automatically, turn any digest card into a tracked **Todo** with reminders, jump straight to the original email, or bulk-mark categories as read.
+- **On-demand & privacy-first** — Works with any OpenAI-compatible model (cloud or local). **Privacy Mode** is enabled by default to redact sensitive fields locally before requests leave your device, and restores them locally on arrival.
+
+<br />
+
+## Highlights
+
+| | |
+| --- | --- |
+| **Unified Multi-Account Inbox**<br/>Bring Gmail, Google Workspace, Outlook.com, Microsoft 365, QQ Mail, NetEase, iCloud, Yahoo, and custom IMAP/SMTP accounts into one workspace with automatic DNS server discovery and alias support. | **Offline Full-Text Search**<br/>Synced mail and indexes live locally in SQLite + Zstd and Tantivy with Chinese & English tokenization (`jieba-rs`). Search instantly offline and export any message as standard `.eml`. |
+| **Thoughtful Desktop Workflows**<br/>Rich-text composer with autosave drafts, per-account signatures, **Undo Send**, pre-send safety checks, inbox automation rules, built-in **Todos**, **Contacts**, and a unified **Attachments Hub**. | **Crafted Interface & Translation**<br/>Four distinct visual themes (*Quiet Paper*, *Warm Editorial*, *Floating Island*, *Obsidian Precision*), instant English/Chinese UI switching, and on-demand translation via Microsoft, Yandex, Azure, DeepL, or an AI model. |
+
+<br />
+
+<img src="assets/workspace.webp" alt="Pipit Mail three-pane workspace showing unified inbox, accounts, and message reader" width="100%" />
+
+<br />
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/workspace-dark.webp" alt="Obsidian Precision dark theme" />
+      <br />
+      <sub><strong>Obsidian Precision</strong> — Low-glare dark workspace</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/themes.webp" alt="Four curated themes and bilingual interface settings" />
+      <br />
+      <sub><strong>Four Curated Themes</strong> — Instant theme & language switching</sub>
+    </td>
+  </tr>
+</table>
+
+<br />
 
 ## Install
 
-Open the latest successful [CI run](https://github.com/WoChen5770/pipit-mail/actions/workflows/ci.yml?query=branch%3Amain), then download and unzip the artifact for your device.
+Download the installer from the latest successful [CI workflow run](https://github.com/WoChen5770/pipit-mail/actions/workflows/ci.yml?query=branch%3Amain) under **Artifacts** and unzip the archive for your platform.
 
-| Platform | Artifact | Installer |
+| Platform | Artifact | Package |
 | --- | --- | --- |
-| macOS · Apple silicon | `pipit-mail-macos-arm64` | `.dmg` |
+| macOS · Apple Silicon | `pipit-mail-macos-arm64` | `.dmg` |
 | macOS · Intel | `pipit-mail-macos-x64` | `.dmg` |
 | Windows · x64 | `pipit-mail-windows-x64` | `.exe` |
 
-CI builds are ad-hoc signed on macOS and unsigned on Windows.
+> [!NOTE]
+> CI builds are ad-hoc signed on macOS and unsigned on Windows. GitHub requires signing in to download Actions artifacts.
 
 <details>
-<summary>Connect a mail account</summary>
+<summary><strong>Account setup guide (Gmail, Outlook, QQ, NetEase, iCloud, Custom IMAP)</strong></summary>
 
-1. Choose **添加邮箱** (Add Email) in the sidebar, empty mailbox, or Settings. Enter your email address and choose **继续** (Continue).
-2. Review the IMAP and SMTP settings and choose a sign-in method. You can leave the display name blank to use the full address. Pipit Mail saves the account after both logins pass verification.
+<br />
 
-For a custom domain, Pipit Mail tries DNS service records and common mail server names. Choose **手动设置** (Manual setup) to skip discovery. You can edit any suggested settings in the details step. Enter the IMAP and SMTP hostnames, ports, and TLS or STARTTLS for each, plus a login name if your provider uses a different one. Confirm any server suggested outside your email domain before using it. If your organization uses Google Workspace or Microsoft 365, choose it under **选择服务商** (Select provider).
+1. Click **Add Account** in the sidebar or Settings, enter your email address, and choose **Continue**.
+2. Review the detected IMAP/SMTP settings and sign-in method. Pipit Mail verifies both connections before saving the account.
 
-- **QQ Mail** uses an IMAP/SMTP authorization code. Enable IMAP/SMTP in QQ Mail and generate the code there. **NetEase Mail** uses a client authorization code from the webmail POP/SMTP/IMAP settings. [QQ Mail setup](https://service.mail.qq.com/detail/123/141) · [NetEase authorization codes](https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2f4d4bd43fa3aaee0)
-- **Gmail and Google Workspace** use browser OAuth by default. You can choose an app password if 2-Step Verification is enabled and your account and organization allow app passwords. For Workspace, your administrator can control IMAP and OAuth app access. [Google app passwords](https://support.google.com/accounts/answer/185833?hl=en) · [Workspace IMAP settings](https://support.google.com/a/answer/105694?hl=en)
-- **Personal Outlook.com**, including Hotmail, Live, and MSN, and **Microsoft 365 work or school** use browser OAuth. Enable IMAP in Outlook.com settings for personal accounts. For work or school accounts, the administrator must allow IMAP and authenticated SMTP for the mailbox. Microsoft Entra security defaults disable SMTP AUTH in Exchange Online. [Outlook.com settings](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com) · [Microsoft 365 SMTP AUTH](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission)
-- **iCloud Mail and Yahoo Mail** use app passwords. If an iCloud alias fails, try your primary iCloud address as the login name. [iCloud Mail settings](https://support.apple.com/en-us/102525) · [Yahoo app passwords](https://help.yahoo.com/kb/SLN15241.html)
+For custom domains, Pipit Mail probes DNS SRV records and standard mail hostnames automatically (or choose **Manual Setup** to enter hostnames, ports, TLS/STARTTLS, and custom login names directly). Confirm any discovered server outside your domain before proceeding.
 
-Pipit Mail supplies default OAuth Client IDs. To use your own, open **高级设置** (Advanced settings) in the account dialog. Google desktop clients may also require the Client Secret. A Microsoft Entra public client needs a `http://127.0.0.1/callback` loopback redirect, delegated Exchange Online IMAP and SMTP permissions, and an app registration whose supported account types include the mailbox you are connecting. [Google desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Microsoft redirect setup](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url#prefer-127001-over-localhost) · [Exchange OAuth permissions](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth) · [Microsoft account types](https://learn.microsoft.com/en-us/entra/identity-platform/v2-supported-account-types)
+- **Gmail & Google Workspace** — Browser OAuth by default, or an App Password when 2-Step Verification is enabled. Workspace admins control IMAP and OAuth access. ([App Passwords](https://support.google.com/accounts/answer/185833?hl=en) · [Workspace IMAP](https://support.google.com/a/answer/105694?hl=en))
+- **Outlook.com & Microsoft 365** — Browser OAuth. Enable IMAP in Outlook.com settings for personal accounts; Microsoft 365 work/school mailboxes require administrator-enabled IMAP and authenticated SMTP. ([Outlook.com IMAP](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com) · [Exchange SMTP AUTH](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission))
+- **QQ Mail & NetEase Mail** — Use an IMAP/SMTP client authorization code generated in webmail settings. ([QQ Mail](https://service.mail.qq.com/detail/123/141) · [NetEase Mail](https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2f4d4bd43fa3aaee0))
+- **iCloud Mail & Yahoo Mail** — Use an app-specific password. For iCloud aliases, use your primary iCloud address as the login name if needed. ([iCloud](https://support.apple.com/en-us/102525) · [Yahoo](https://help.yahoo.com/kb/SLN15241.html))
+
+**Custom OAuth Client IDs:** Default Client IDs are bundled. To bring your own, open **Advanced** in the account dialog. Microsoft Entra public clients require a `http://127.0.0.1/callback` loopback redirect and delegated Exchange Online IMAP/SMTP permissions. ([Google Native OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Entra Redirect URI](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url#prefer-127001-over-localhost) · [Exchange OAuth](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth))
 
 </details>
 
-## Data & privacy
+<br />
 
-Synced mail and the search index live on your device. Passwords, OAuth tokens, and API keys are stored in macOS Keychain or Windows Credential Manager. The reader blocks remote images by default.
+## Privacy & Security
 
-Translation and summaries start disabled. In **Settings → 邮件翻译**, choose a translation service and enable translation. Configure Azure Translator or DeepL on that page using your own API Key. **测试连接** sends a fixed sample. Select an OpenAI-compatible model in **模型配置** to use it for translation or enable summaries in **邮件总结**. Invoking an action sends the open message's subject and readable body to the selected service. Attachments and separate address fields are excluded.
+- **Local-first storage** — Synced messages, attachments, and the search index stay strictly on your machine.
+- **OS-level secret storage** — Passwords, OAuth tokens, and API keys are stored in **macOS Keychain** or **Windows Credential Manager**.
+- **Safe reader defaults** — Remote tracking images are blocked by default and HTML bodies are sanitized locally.
+- **Opt-in AI with local redaction** — Translation and **Mail Digest** start disabled. When invoked, only the message subject and readable text are sent (never attachments or separate address headers), and **Privacy Mode** masks sensitive entities (emails, phone numbers, IDs, cards, IPs, custom rules) locally before transmission.
+
+<br />
 
 ## Development
 
-Install Node.js 22.12 or later, stable Rust, and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/).
+Requires **Node.js 22.12+**, **stable Rust**, and the [Tauri v2 platform prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
 npm ci
 npm run tauri dev
 ```
 
-The desktop shell uses [Tauri](src-tauri), the interface uses [React](src), and the [Rust mail engine](crates/pipit-core) handles sync, storage, search, and rules. Run `npm run test:email-ai` and `cargo test -p pipit-core` for the application tests.
+| Layer | Directory | Stack |
+| --- | --- | --- |
+| Desktop Shell | [`src-tauri`](src-tauri) | Tauri v2, Native Keychain / Tray / Notifications |
+| User Interface | [`src`](src) | React 19, TypeScript, Tailwind CSS v4, TipTap, Zustand |
+| Mail Engine | [`crates/pipit-core`](crates/pipit-core) | Rust, `async-imap`, `lettre`, SQLite + Zstd, Tantivy + `jieba-rs` |
 
-## License
+Run test suites with `npm run test:email-ai` and `cargo test -p pipit-core`.
 
-Pipit Mail is available under the [GNU General Public License v3.0](LICENSE).
+<br />
+
+## Star History
+
+<a href="https://www.star-history.com/#WoChen5770/pipit-mail&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WoChen5770/pipit-mail&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=WoChen5770/pipit-mail&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=WoChen5770/pipit-mail&type=Date" width="100%" />
+  </picture>
+</a>
+
+<br />
+
+## Contributors & License
+
+<a href="https://github.com/WoChen5770/pipit-mail/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=WoChen5770/pipit-mail" alt="Contributors" />
+</a>
+
+Pipit Mail is open-source software licensed under the [GNU General Public License v3.0](LICENSE).

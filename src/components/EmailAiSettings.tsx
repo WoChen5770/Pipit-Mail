@@ -168,15 +168,12 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
   };
 
   return <section className="settings-section email-ai-settings">
-    <header className="settings-section-heading">
+    {page !== "models" && <header className="settings-section-heading">
       <div>
         <h2>{title}</h2>
-        <p id={page === "models" ? `${hintId}-selection-help` : undefined}>{description}</p>
+        <p>{description}</p>
       </div>
-      {page === "models" && <Button type="button" ref={addButton} size="sm" disabled={disabled} onClick={(event) => openEditor("new", event.currentTarget)}>
-        <Plus aria-hidden="true" />{t("emailAi.addProvider")}
-      </Button>}
-    </header>
+    </header>}
     {!loaded && <p role="status" className="settings-help">{t("emailAi.readingSettings")}</p>}
     {loadError && <div className="settings-card settings-card-padded">
       <p role="alert" className="email-ai-notice">{loadError}</p>
@@ -279,7 +276,15 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
         </div>
         {feedback("scheduling")}
       </section>
-      <h3 className="text-sm font-semibold">{t("emailAi.providers")}</h3>
+      <div className="settings-section-heading email-ai-provider-heading">
+        <div>
+          <h2>{t("emailAi.providers")}</h2>
+          <p id={`${hintId}-selection-help`}>{t("emailAi.modelsDescription")}</p>
+        </div>
+        <Button type="button" ref={addButton} size="sm" disabled={disabled} onClick={(event) => openEditor("new", event.currentTarget)}>
+          <Plus aria-hidden="true" />{t("emailAi.addProvider")}
+        </Button>
+      </div>
       {feedback("providers")}
       {ready && !providers.length && <div className="settings-card settings-card-padded">
         <p className="settings-help">{t("emailAi.emptyProviders")}</p>

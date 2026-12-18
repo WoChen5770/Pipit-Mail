@@ -72,6 +72,7 @@ export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
     let live = true;
     let timer: number | undefined;
     let release: (() => void) | undefined;
+    void refresh();
     void onCoreEvent((event) => {
       if (!live) return;
       if (event.type === "email_ai_digest_cache_cleared") {
@@ -84,11 +85,9 @@ export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
         timer = window.setTimeout(() => void refresh(), 40);
       }
     }).then((stop) => {
-      if (live) { release = stop; void refresh(); }
+      if (live) release = stop;
       else stop();
-    }).catch(() => {
-      if (live) void refresh();
-    });
+    }).catch(() => {});
     return () => {
       live = false;
       ++queryVersion.current;
@@ -97,24 +96,24 @@ export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
     };
   }, [refresh, visible]);
 
-  const changeItems = (change: (items: SummaryItem[]) => SummaryItem[]) => {
+  const changeItems = useCallback((change: (items: SummaryItem[]) => SummaryItem[]) => {
     ++queryVersion.current;
     if (!snapshot.current) return;
     snapshot.current = change(snapshot.current);
     setItems(snapshot.current);
-  };
-  const setFailure = (messageId: string, error?: string) => {
+  }, []);
+  const setFailure = useCallback((messageId: string, error?: string) => {
     setFailures((state) => {
       const next = new Map(state);
       if (error) next.set(messageId, error);
       else next.delete(messageId);
       return next;
     });
-  };
-  const applyDigest = (messageId: string, digest: EmailSummary) => {
+  }, []);
+  const applyDigest = useCallback((messageId: string, digest: EmailSummary) => {
     changeItems((rows) => rows.map((item) => item.message_id === messageId ? { ...item, digest } : item));
     setFailure(messageId);
-  };
+  }, [changeItems, setFailure]);
 
   const generateOverview = async () => {
     if (overviewRun.current || !mounted.current) return;
@@ -181,7 +180,7 @@ export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
     setProgress((state) => state ? { ...state, cancelled: true } : state);
   };
 
-  const regenerateItem = async (messageId: string) => {
+  const regenerateItem = useCallback(async (messageId: string) => {
     if (pendingItems.current.has(messageId)) return;
     pendingItems.current.add(messageId);
     setRegenerating(new Set(pendingItems.current));
@@ -199,7 +198,7 @@ export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
       pendingItems.current.delete(messageId);
       if (mounted.current) setRegenerating(new Set(pendingItems.current));
     }
-  };
+  }, [applyDigest, refresh, setFailure]);
 
   const currentOverviewInput = useMemo(() => overviewInput(items), [items]);
   return {

@@ -1,6 +1,6 @@
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/i18n/types";
-import { memo, useEffect, useId, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { CircleAlert, ChevronRight, Feather, FileText, Folder as FolderIcon, Newspaper, PenSquare, Plus, RefreshCw, Settings } from "lucide-react";
@@ -54,7 +54,7 @@ function folderTree(folders: Folder[]) {
   return root;
 }
 
-function FolderBranch({ node, depth, mode, countFor, primaryDraftId, onEdit }: {
+const FolderBranch = memo(function FolderBranch({ node, depth, mode, countFor, primaryDraftId, onEdit }: {
   node: Node; depth: number; mode: SidebarCountMode; countFor: FolderCount; primaryDraftId?: string; onEdit?: (edit: FolderEdit) => void;
 }) {
   const { t, language } = useI18n();
@@ -84,9 +84,9 @@ function FolderBranch({ node, depth, mode, countFor, primaryDraftId, onEdit }: {
     </FolderContextMenu>
     {children.length > 0 && <div className="tree-collapse" data-open={open ? "true" : "false"} aria-hidden={!open}><div className="tree-collapse-inner">{children.map((child) => <FolderBranch key={child.key} node={child} depth={depth + 1} mode={mode} countFor={countFor} primaryDraftId={primaryDraftId} onEdit={onEdit} />)}</div></div>}
   </div>;
-}
+});
 
-function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMailbox, draftCatalogReady, onEdit }: {
+const AccountBranch = memo(function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMailbox, draftCatalogReady, onEdit }: {
   account: Account; folders: Folder[]; inboxCount: number; mode: SidebarCountMode; countFor: FolderCount;
   draftMailbox?: DraftMailbox; draftCatalogReady: boolean;
   onEdit: (account: Account, edit: FolderEdit) => void;
@@ -144,7 +144,7 @@ function AccountBranch({ account, folders, inboxCount, mode, countFor, draftMail
         : <p className="px-4 py-2 text-xs text-muted-foreground">{phase === "syncing" ? t("sidebar.syncingFolders") : t("sidebar.noFolders")}</p>}
     </div></div></div>
   </section>;
-}
+});
 
 const calendarMonths = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] as const;
 
@@ -235,10 +235,41 @@ function SidebarGazetteBar({ showSummary, summaryActive, onOpenSummary, onCompos
   </Tooltip.Provider>;
 }
 
+const EMPTY_FOLDERS: Folder[] = [];
+
+const SidebarSyncFooter = memo(function SidebarSyncFooter({ accounts, onOpenSettings, onError }: {
+  accounts: Account[]; onOpenSettings: () => void; onError: (message: string) => void;
+}) {
+  const { t, formatNumber, plural } = useI18n();
+  const syncStatus = useWorkspace((state) => state.syncStatus);
+  const syncStatusId = useId();
+  const enabledAccounts = accounts.filter((account) => account.enabled);
+  const syncing = enabledAccounts.some((account) => syncStatus[account.id]?.phase === "syncing");
+  const attention = enabledAccounts.filter((account) =>
+    account.auth_state === "reauth_required" || ["offline", "reauth_required"].includes(syncStatus[account.id]?.phase)
+  ).length;
+  const active = enabledAccounts.length > 0;
+  const online = active && enabledAccounts.every((account) => syncStatus[account.id]?.phase === "online");
+  const phase = attention ? "offline" : syncing ? "syncing" : online ? "online" : "idle";
+  const status = attention ? plural(attention, "sidebar.attentionOne", "sidebar.attention", { count: formatNumber(attention) }) : syncing ? t("sidebar.syncing")
+    : online ? t("sidebar.allConnected") : active ? t("sidebar.waiting") : accounts.length ? t("sidebar.syncPaused") : t("sidebar.noAccounts");
+  return <footer className="sidebar-footer">
+    <button type="button" className="nav-item sidebar-settings" aria-label={t("settings.title")} title={t("settings.title")} onClick={onOpenSettings}><Settings size={15.5} aria-hidden="true" /></button>
+    <span className="sync-status" role="status" title={status} id={syncStatusId}>
+      <span className="status-dot" data-phase={phase} aria-hidden="true" />
+      <span className="sr-only">{status}</span>
+    </span>
+    <Button type="button" size="icon" variant="ghost" className="sync-refresh-btn" aria-label={t("sidebar.syncMail")} aria-describedby={syncStatusId}
+      title={t("sidebar.syncMail")} disabled={!native || !active} onClick={() => void command("sync_mailboxes", {}).catch((error: Error) => onError(error.message))}>
+      <RefreshCw className={syncing ? "motion-safe:animate-spin" : ""} />
+    </Button>
+  </footer>;
+});
+
 export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompose }: {
   width: number; pendingTodoCount: number | null; onCompose: () => void;
 }) {
-  const { t, language, formatNumber, plural } = useI18n();
+  const { t, language, formatNumber } = useI18n();
   const { accounts, preferences, setAccountForm, setSettingsOpen, setError } = useAppStore(useShallow((state) => ({
     accounts: state.accounts,
     preferences: state.preferences,
@@ -246,17 +277,15 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
     setSettingsOpen: state.setSettingsOpen,
     setError: state.setError,
   })));
-  const { view, setView, folders, syncStatus, revision, draftScope, draftMailboxes, setDraftMailboxes } = useWorkspace(useShallow((state) => ({
+  const { view, setView, folders, revision, draftScope, draftMailboxes, setDraftMailboxes } = useWorkspace(useShallow((state) => ({
     view: state.view,
     setView: state.setView,
     folders: state.folders,
-    syncStatus: state.syncStatus,
     revision: state.revision,
     draftScope: state.draftScope,
     draftMailboxes: state.draftMailboxes,
     setDraftMailboxes: state.setDraftMailboxes,
   })));
-  const syncStatusId = useId();
   const mode = preferences.sidebar_count_mode;
   const [folderEdit, setFolderEdit] = useState<{ account: Account; edit: FolderEdit } | null>(null);
   const [totals, setTotals] = useState<SidebarTotals | null>(null);
@@ -295,23 +324,27 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
     ? folders.outbox_count > 0 : id !== "ai-summary" && !preferences.hidden_unified_views.includes(id));
   const showUnifiedViews = visibleViews.some(({ id }) => id !== "outbox");
   const inboxCount = mode === "all" ? totals?.inbox ?? 0 : folders.inbox_unread;
-  const draftByAccount = new Map(draftMailboxes?.map((mailbox) => [mailbox.account_id, mailbox]));
-  const countFor = (folder: Folder) => {
+  const draftByAccount = useMemo(() => new Map(draftMailboxes?.map((mailbox) => [mailbox.account_id, mailbox])), [draftMailboxes]);
+  const foldersByAccount = useMemo(() => {
+    const map = new Map<string, Folder[]>();
+    for (const folder of folders.folders) {
+      const list = map.get(folder.account_id);
+      if (list) list.push(folder);
+      else map.set(folder.account_id, [folder]);
+    }
+    return map;
+  }, [folders.folders]);
+  const countFor = useCallback((folder: Folder) => {
     const primary = draftByAccount.get(folder.account_id);
     if (primary?.folder_id === folder.id) return primary.total;
     if (folder.role === "drafts") return draftFolderTotals[folder.id] ?? 0;
     return mode === "all" ? totals?.folders[folder.id] ?? 0 : folder.unread_count;
-  };
-  const enabledAccounts = accounts.filter((account) => account.enabled);
-  const syncing = enabledAccounts.some((account) => syncStatus[account.id]?.phase === "syncing");
-  const attention = enabledAccounts.filter((account) =>
-    account.auth_state === "reauth_required" || ["offline", "reauth_required"].includes(syncStatus[account.id]?.phase)
-  ).length;
-  const active = enabledAccounts.length > 0;
-  const online = active && enabledAccounts.every((account) => syncStatus[account.id]?.phase === "online");
-  const phase = attention ? "offline" : syncing ? "syncing" : online ? "online" : "idle";
-  const status = attention ? plural(attention, "sidebar.attentionOne", "sidebar.attention", { count: formatNumber(attention) }) : syncing ? t("sidebar.syncing")
-    : online ? t("sidebar.allConnected") : active ? t("sidebar.waiting") : accounts.length ? t("sidebar.syncPaused") : t("sidebar.noAccounts");
+  }, [draftByAccount, draftFolderTotals, mode, totals]);
+  const handleEditFolder = useCallback((target: Account, request: FolderEdit) => {
+    setFolderEdit({ account: target, edit: request });
+  }, []);
+  const handleOpenSettings = useCallback(() => setSettingsOpen(true), [setSettingsOpen]);
+  const handleOpenSummary = useCallback(() => setView("ai-summary", undefined, true), [setView]);
   return <aside className="sidebar" style={{ width }}>
     <header className="app-brand" data-tauri-drag-region>
       <div className="brand-heading">
@@ -321,7 +354,7 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
       <p className="brand-tagline">{t("sidebar.tagline")}</p>
     </header>
     <SidebarGazetteBar showSummary={showTopSummary} summaryActive={summaryActive}
-      onOpenSummary={() => setView("ai-summary", undefined, true)} onCompose={onCompose} />
+      onOpenSummary={handleOpenSummary} onCompose={onCompose} />
     <div className="sidebar-scroll" data-crossfade-surface="sidebar">
       {showUnifiedViews && <div className="section-label">{t("settings.unifiedViews")}</div>}
       {visibleViews.length > 0 && <nav className="space-y-0.5" aria-label={showUnifiedViews ? t("settings.unifiedViews") : viewLabel("outbox", language)}>
@@ -338,25 +371,15 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
       </nav>}
       <div className={visibleViews.length > 0 ? "section-label mt-5" : "section-label"}>{t("settings.accounts")}</div>
       {accounts.map((account) => {
-        const accountFolders = folders.folders.filter((folder) => folder.account_id === account.id);
+        const accountFolders = foldersByAccount.get(account.id) ?? EMPTY_FOLDERS;
         const accountInbox = mode === "all" ? totals?.account_inboxes[account.id] ?? 0
           : accountFolders.reduce((sum, folder) => sum + (folder.role === "inbox" ? folder.unread_count : 0), 0);
         return <AccountBranch key={account.id} account={account} folders={accountFolders} inboxCount={accountInbox} mode={mode} countFor={countFor}
-          draftMailbox={draftByAccount.get(account.id)} draftCatalogReady={draftMailboxes !== null} onEdit={(target, request) => setFolderEdit({ account: target, edit: request })} />;
+          draftMailbox={draftByAccount.get(account.id)} draftCatalogReady={draftMailboxes !== null} onEdit={handleEditFolder} />;
       })}
       <button className="nav-item add-account" onClick={() => setAccountForm("new")}><Plus size={15} />{t("sidebar.addAccount")}</button>
     </div>
-    <footer className="sidebar-footer">
-      <button type="button" className="nav-item sidebar-settings" aria-label={t("settings.title")} title={t("settings.title")} onClick={() => setSettingsOpen(true)}><Settings size={15.5} aria-hidden="true" /></button>
-      <span className="sync-status" role="status" title={status} id={syncStatusId}>
-        <span className="status-dot" data-phase={phase} aria-hidden="true" />
-        <span className="sr-only">{status}</span>
-      </span>
-      <Button type="button" size="icon" variant="ghost" className="sync-refresh-btn" aria-label={t("sidebar.syncMail")} aria-describedby={syncStatusId}
-        title={t("sidebar.syncMail")} disabled={!native || !active} onClick={() => void command("sync_mailboxes", {}).catch((error: Error) => setError(error.message))}>
-        <RefreshCw className={syncing ? "motion-safe:animate-spin" : ""} />
-      </Button>
-    </footer>
+    <SidebarSyncFooter accounts={accounts} onOpenSettings={handleOpenSettings} onError={setError} />
     {folderEdit && <FolderEditor {...folderEdit} onClose={() => setFolderEdit(null)} />}
   </aside>;
 });

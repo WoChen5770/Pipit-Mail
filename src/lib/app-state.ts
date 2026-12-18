@@ -7,7 +7,7 @@ import { useEmailAiStore } from "./email-ai-store";
 import { documentLanguages } from "./i18n/types";
 
 const defaultPreferences: Preferences = {
-  ui_style: "warm_editorial",
+  ui_style: "quiet_paper",
   ui_language: "zh_cn",
   show_list_avatars: true,
   hidden_unified_views: [],
@@ -129,7 +129,7 @@ export function useAppLifecycle() {
     const fail = (error: unknown) => { if (!disposed) useAppStore.getState().setError((error as Error).message); };
     const refreshAccounts = () => { void useAppStore.getState().refreshAccounts().catch(fail); };
     if (native) {
-      void refresh();
+      if (!bootstrapLoaded) void refresh();
       refreshAccounts();
       void useEmailAiStore.getState().refresh();
       void onCoreEvent((event) => {

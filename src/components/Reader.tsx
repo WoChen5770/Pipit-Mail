@@ -1,6 +1,7 @@
 import scrollbarStyles from "../scrollbars.css?raw";
 import { t as translate, useI18n } from "../lib/i18n";
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Archive, Forward, Languages, LoaderCircle, Mail, MailOpen, Reply, ReplyAll, Shield, Sparkles, Star, Sun, Trash2 } from "lucide-react";
 import { installAutoHideScrollbars } from "../lib/auto-hide-scrollbars";
 import { useAppStore } from "../lib/app-state";
@@ -116,8 +117,11 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
   const setAppError = useAppStore((state) => state.setError);
   const view = useWorkspace((state) => state.view);
   const folderId = useWorkspace((state) => effectiveFolderId ?? state.folderId);
-  const folders = useWorkspace((state) => state.folders.folders);
-  const archived = folders.some((folder) => folder.id === folderId && (folder.role === "archive" || folder.role === "all"));
+  const currentFolderMeta = useWorkspace(useShallow((state) => {
+    const match = folderId ? state.folders.folders.find((folder) => folder.id === folderId) : undefined;
+    return match ? { name: match.name, role: match.role } : null;
+  }));
+  const archived = currentFolderMeta?.role === "archive" || currentFolderMeta?.role === "all";
 
   async function refresh(id: string, allowImages: boolean, generation: number, markRead = false) {
     setLoading(true);
@@ -125,16 +129,16 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
     try {
       const result = await command("read_message", { id, loadImages: allowImages });
       if (generation !== token.current) return;
-      setMessage(result);
+      const shouldMarkRead = markRead && markReadOnOpen.current && !result.headers.is_read;
+      if (markRead) markReadOnOpen.current = false;
+      const nextMessage = shouldMarkRead ? { ...result, headers: { ...result.headers, is_read: true } } : result;
+      setMessage(nextMessage);
       if (pendingReply.current) {
         const mode = pendingReply.current;
         pendingReply.current = null;
-        onReply(mode, result);
+        onReply(mode, nextMessage);
       }
-      const shouldMarkRead = markRead && markReadOnOpen.current && !result.headers.is_read;
-      if (markRead) markReadOnOpen.current = false;
       if (shouldMarkRead) {
-        setMessage({ ...result, headers: { ...result.headers, is_read: true } });
         void command("mutate_messages", { ids: [id], action: { type: "read", value: true } }).catch((reason: Error) => {
           setAppError(reason.message);
           setMessage((current) => current?.headers.id === id ? { ...current, headers: { ...current.headers, is_read: false } } : current);
@@ -171,8 +175,13 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
   const aliasAddresses = useMemo(() => JSON.stringify(
     aliases.filter((alias) => alias.account_id === activeAccountId).map(({ id, email }) => [id, email]),
   ), [aliases, activeAccountId]);
+  const lastAliasSnapshot = useRef<{ id: string; accountId: string; aliases: string } | null>(null);
   useEffect(() => {
     if (!id || !activeAccountId || !native) return;
+    const previous = lastAliasSnapshot.current;
+    lastAliasSnapshot.current = { id, accountId: activeAccountId, aliases: aliasAddresses };
+    // read_message already returns matched_aliases; only re-query if account aliases changed while viewing the same message.
+    if (!previous || previous.id !== id || previous.accountId !== activeAccountId || previous.aliases === aliasAddresses) return;
     let live = true;
     void command("get_recipient_matches", { id }).then((matches) => {
       if (live) setMessage((current) => current?.headers.id === id
@@ -202,22 +211,27 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
   const translationNotice = translation?.status === "success" && !completedTranslation
     ? { ...translation, status: "error" as const, error: t("reader.translationLayoutError"), retryable: true }
     : translation;
+  const hasActive = Boolean(active);
+  const keyActionRef = useRef({ active, onReply, archived });
+  keyActionRef.current = { active, onReply, archived };
   useEffect(() => {
-    if (!active) return;
+    if (!hasActive) return;
     const reply = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[role="dialog"]') ||
+      const currentActive = keyActionRef.current.active;
+      if (!currentActive || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[role="dialog"]') ||
           (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable]"))) return;
-      if (event.key.toLowerCase() === "r") {
+      const key = event.key.toLowerCase();
+      if (key === "r") {
         event.preventDefault();
         const mode = event.shiftKey ? "reply_all" : "reply";
-        onReply(mode, active);
+        keyActionRef.current.onReply(mode, currentActive);
       }
-      if (event.key.toLowerCase() === "e" && !archived) { event.preventDefault(); void changeMail([active.headers.id], { type: "archive" }); }
-      if (event.key.toLowerCase() === "s") { event.preventDefault(); const targetId = active.headers.id; const action = { type: "star" as const, value: !active.headers.is_starred }; void changeMail([targetId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === targetId ? { ...current, headers: { ...current.headers, is_starred: action.value } } : current); }); }
+      if (key === "e" && !keyActionRef.current.archived) { event.preventDefault(); void changeMail([currentActive.headers.id], { type: "archive" }); }
+      if (key === "s") { event.preventDefault(); const targetId = currentActive.headers.id; const action = { type: "star" as const, value: !currentActive.headers.is_starred }; void changeMail([targetId], action).then((applied) => { if (applied) setMessage((current) => current?.headers.id === targetId ? { ...current, headers: { ...current.headers, is_starred: action.value } } : current); }); }
     };
     window.addEventListener("keydown", reply);
     return () => window.removeEventListener("keydown", reply);
-  }, [active, onReply, archived]);
+  }, [hasActive]);
 
   const headers = active?.headers ?? (groupPreview?.id === id ? groupPreview : null);
 
@@ -241,7 +255,6 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
     return () => window.clearTimeout(timer);
   }, [awaitingBody, id]);
   const account = accounts.find((entry) => entry.id === headers?.account_id);
-  const currentFolder = folders.find((entry) => entry.id === folderId);
   const loadImages = (trust: boolean) => {
     if (!id) return;
     const generation = ++token.current;
@@ -267,7 +280,7 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
   const matchedAliases = active?.headers.matched_aliases?.map((alias) => alias.email).join(language === "en" ? ", " : "、");
   const sender = headers?.sender_name || headers?.sender_address || t("mail.unknownSender");
   const timestamp = headers ? new Date(headers.date * 1000) : null;
-  const locationLabel = currentFolder && (view === "folder" || view === "correspondence" || view === "todos" || view === "ai-summary") ? folderLabel(currentFolder, language) : viewLabel(view, language);
+  const locationLabel = currentFolderMeta && (view === "folder" || view === "correspondence" || view === "todos" || view === "ai-summary") ? folderLabel(currentFolderMeta as import("../lib/types").Folder, language) : viewLabel(view, language);
   const tagText = account ? `${account.display_name} · ${locationLabel}` : null;
   const toolbarMeta = active?.headers ?? headers;
   const toolbarId = toolbarMeta?.id ?? id;
