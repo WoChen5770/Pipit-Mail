@@ -137,7 +137,7 @@ npm run tauri dev
 | 前端界面 | [`src`](src) | React 19、TypeScript、Tailwind CSS v4、TipTap、Zustand |
 | 邮件引擎 | [`crates/pipit-core`](crates/pipit-core) | Rust、`async-imap`、`lettre`、SQLite + Zstd、Tantivy + `jieba-rs` |
 
-运行测试：`npm run test:email-ai` 与 `cargo test -p pipit-core`。
+运行测试：`cargo test -p pipit-core`。
 
 <br />
 

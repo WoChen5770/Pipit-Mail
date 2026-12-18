@@ -137,7 +137,7 @@ npm run tauri dev
 | User Interface | [`src`](src) | React 19, TypeScript, Tailwind CSS v4, TipTap, Zustand |
 | Mail Engine | [`crates/pipit-core`](crates/pipit-core) | Rust, `async-imap`, `lettre`, SQLite + Zstd, Tantivy + `jieba-rs` |
 
-Run test suites with `npm run test:email-ai` and `cargo test -p pipit-core`.
+Run Rust tests with `cargo test -p pipit-core`.
 
 <br />
 

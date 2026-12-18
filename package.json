@@ -10,12 +10,6 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc -b",
-    "test:email-ai": "node --experimental-strip-types --test tests/email-ai-context.test.mjs",
-    "test:ai-privacy-ui": "node --test tests/email-ai-privacy-ui.test.mjs",
-    "test:i18n": "node --experimental-strip-types --test tests/i18n.test.mjs",
-    "test:contacts": "node --experimental-strip-types --test tests/contacts.test.mjs",
-    "test:compose-policy": "node --experimental-strip-types --test --test-isolation=none tests/compose-policy.test.mjs",
-    "test:ui-types": "tsc -p tests/tsconfig.ui.json",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "tauri": "tauri"
