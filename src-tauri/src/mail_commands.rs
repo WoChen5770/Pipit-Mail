@@ -220,16 +220,29 @@ pub async fn read_message(
 }
 
 #[tauri::command]
-pub fn get_recipient_matches(
+pub async fn get_recipient_matches(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<RecipientMatches, IpcError> {
-    Ok(mailbox::recipient_matches(&state.database, &id)?)
+    query_db(&state, move |db| mailbox::recipient_matches(db, &id)).await
 }
 
 #[tauri::command]
-pub fn trust_sender(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
-    Ok(state.mail.trust_sender(&id)?)
+pub async fn trust_sender(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
+    let mail = state.mail.clone();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || mail.trust_sender(&id))
+            .await
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "无法更新发件人信任状态，请重试",
+                        "Could not update trusted sender. Try again.",
+                    )
+                    .into(),
+                )
+            })??,
+    )
 }
 
 #[tauri::command]
@@ -238,7 +251,8 @@ pub async fn export_message(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, IpcError> {
-    let headers = mailbox::headers(&state.database, &id)?;
+    let header_id = id.clone();
+    let headers = query_db(&state, move |db| mailbox::headers(db, &header_id)).await?;
     let title = safe_filename(&headers.summary.subject, "message");
     let dialog_app = app.clone();
     let Some(destination) = tauri::async_runtime::spawn_blocking(move || {
@@ -259,10 +273,37 @@ pub async fn export_message(
     let destination = destination.into_path().map_err(|_| {
         CoreError::InvalidInput(i18n::pick("请选择本地文件路径", "Choose a local file path").into())
     })?;
-    if state.mail.cached_path(&id).is_err() {
-        state.mail.raw_message(&id).await?;
-    }
-    let path = state.mail.cached_path(&id)?;
+    let mail = state.mail.clone();
+    let check_id = id.clone();
+    let cached = tauri::async_runtime::spawn_blocking(move || mail.cached_path(&check_id))
+        .await
+        .map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "无法检查邮件缓存，请重试",
+                    "Could not check message cache. Try again.",
+                )
+                .into(),
+            )
+        })?;
+    let path = match cached {
+        Ok(path) => path,
+        Err(_) => {
+            state.mail.raw_message(&id).await?;
+            let mail = state.mail.clone();
+            tauri::async_runtime::spawn_blocking(move || mail.cached_path(&id))
+                .await
+                .map_err(|_| {
+                    CoreError::Internal(
+                        i18n::pick(
+                            "无法读取邮件缓存，请重试",
+                            "Could not read message cache. Try again.",
+                        )
+                        .into(),
+                    )
+                })??
+        }
+    };
     let blobs = state.mail.blobs.clone();
     tauri::async_runtime::spawn_blocking(move || blobs.export_eml(&path, &destination))
         .await

@@ -1,6 +1,7 @@
 import type { MessageKey } from "../lib/i18n/types";
 import { useI18n } from "../lib/i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Download, ExternalLink, File, FileImage, FileText, FolderOpen, Paperclip, RotateCcw, Search, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native, onCoreEvent } from "../lib/ipc";
@@ -95,6 +96,15 @@ export function AttachmentCenter() {
   const [active, setActive] = useState<AttachmentEntry | null>(null);
   const [loading, setLoading] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const itemKey = useCallback((index: number) => rows[index].id, [rows]);
+  const virtual = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scroller.current,
+    estimateSize: () => 68,
+    overscan: 8,
+    getItemKey: itemKey,
+  });
   const filtered = !!query.trim() || !!account || category !== "all" || sort !== "newest";
   const reset = () => { setPage(0); setQuery(""); setAccount(""); setCategory("all"); setSort("newest"); };
   useEffect(() => {
@@ -134,24 +144,29 @@ export function AttachmentCenter() {
       </div>
     </div>
     {!rows.length && <div className="empty-state"><Paperclip size={28} strokeWidth={1.4} /><p role={error ? "alert" : "status"}>{error || (loading ? t("attachments.loading") : t("attachments.none"))}</p></div>}
-    {rows.length > 0 && <div className="utility-scroll space-y-2">
-      {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-      {rows.map((entry) => {
-        const Icon = images.has(entry.mime_type) ? FileImage : entry.mime_type === "application/pdf" ? FileText : File;
-        const account = accountById.get(entry.account_id);
-        return <article className="utility-card" key={entry.id}>
-          <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => setActive(entry)}>
-            <Icon size={22} className="shrink-0 text-primary" />
-            <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{entry.filename}</span>
-              <span className="block truncate text-xs text-muted-foreground">{entry.sender_name || entry.sender_address} · {entry.subject || t("common.noSubject")}</span></span>
-            <span className="hidden text-xs text-muted-foreground lg:inline">{account?.display_name}</span>
-            <time className="text-xs text-muted-foreground">{formatDate(entry.date * 1000)}</time>
-            <span className="min-w-14 text-right text-xs tabular-nums text-muted-foreground">{formatBytes(entry.size)}</span>
-          </button>
-          <Button variant="ghost" size="icon" aria-label={t("attachments.openMail")} title={t("attachments.openMail")} onClick={() => openMessage(entry.message_id, true)}><ExternalLink /></Button>
-        </article>;
-      })}
-      {more && <Button className="mx-auto block" variant="outline" size="sm" disabled={loading} onClick={() => setPage(page + 1)}>{loading ? t("drafts.loadingMore") : t("attachments.more")}</Button>}
+    {rows.length > 0 && <div ref={scroller} className="utility-scroll">
+      {error && <p className="mb-2 text-sm text-destructive" role="alert">{error}</p>}
+      <div className="relative w-full" style={{ height: virtual.getTotalSize() }}>
+        {virtual.getVirtualItems().map((item) => {
+          const entry = rows[item.index];
+          const Icon = images.has(entry.mime_type) ? FileImage : entry.mime_type === "application/pdf" ? FileText : File;
+          const account = accountById.get(entry.account_id);
+          return <div key={entry.id} data-index={item.index} ref={virtual.measureElement} className="virtual-row pb-2" style={{ transform: "translateY(" + item.start + "px)" }}>
+            <article className="utility-card">
+              <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => setActive(entry)}>
+                <Icon size={22} className="shrink-0 text-primary" />
+                <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{entry.filename}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{entry.sender_name || entry.sender_address} · {entry.subject || t("common.noSubject")}</span></span>
+                <span className="hidden text-xs text-muted-foreground lg:inline">{account?.display_name}</span>
+                <time className="text-xs text-muted-foreground">{formatDate(entry.date * 1000)}</time>
+                <span className="min-w-14 text-right text-xs tabular-nums text-muted-foreground">{formatBytes(entry.size)}</span>
+              </button>
+              <Button variant="ghost" size="icon" aria-label={t("attachments.openMail")} title={t("attachments.openMail")} onClick={() => openMessage(entry.message_id, true)}><ExternalLink /></Button>
+            </article>
+          </div>;
+        })}
+      </div>
+      {more && <Button className="mx-auto mt-2 block" variant="outline" size="sm" disabled={loading} onClick={() => setPage(page + 1)}>{loading ? t("drafts.loadingMore") : t("attachments.more")}</Button>}
     </div>}
     {active && <AttachmentDialog key={active.id} entry={active} close={() => setActive(null)} jump={() => openMessage(active.message_id, true)} />}
   </main>;

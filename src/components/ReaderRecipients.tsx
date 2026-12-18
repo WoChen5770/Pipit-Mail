@@ -63,6 +63,7 @@ function RecipientRow({
     const measure = measureRef.current;
     if (!row || !measure) return;
     let live = true;
+    let frame: number | null = null;
     const update = () => {
       if (!live) return;
       const maxWidth = row.clientWidth;
@@ -70,29 +71,41 @@ function RecipientRow({
       const labelNode = measure.querySelector<HTMLElement>("[data-measure-label]");
       const listNode = measure.querySelector<HTMLElement>("[data-measure-list]");
       const moreNode = measure.querySelector<HTMLElement>("[data-measure-more]");
-      const chips = [...measure.querySelectorAll<HTMLElement>("[data-measure-item]")];
+      const chips = measure.querySelectorAll<HTMLElement>("[data-measure-item]");
       if (!labelNode || !listNode || !moreNode || chips.length !== items.length || chips.length === 0) return;
       const labelWidth = labelNode.getBoundingClientRect().width;
       const listLeft = listNode.getBoundingClientRect().left;
-      const moreWidth = moreNode.getBoundingClientRect().width;
-      const rightEdges = chips.map((chip) => chip.getBoundingClientRect().right - listLeft);
-      if (labelWidth + rightEdges[rightEdges.length - 1] <= maxWidth + 0.5) {
+      const lastRight = chips[chips.length - 1].getBoundingClientRect().right - listLeft;
+      if (labelWidth + lastRight <= maxWidth + 0.5) {
         setVisibleCount(items.length);
         return;
       }
+      const moreWidth = moreNode.getBoundingClientRect().width;
+      const budget = maxWidth + 0.5 - labelWidth - moreWidth;
       let fit = 0;
-      for (let index = 0; index < rightEdges.length; index++) {
-        if (labelWidth + rightEdges[index] + moreWidth <= maxWidth + 0.5) fit = index + 1;
+      for (let index = 0; index < chips.length; index++) {
+        if (chips[index].getBoundingClientRect().right - listLeft <= budget) fit = index + 1;
         else break;
       }
       setVisibleCount(fit);
     };
+    const scheduleUpdate = () => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
     update();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleUpdate);
     observer?.observe(row);
     const fonts = typeof document === "undefined" ? undefined : document.fonts;
-    void fonts?.ready.then(() => { if (live) update(); });
-    return () => { live = false; observer?.disconnect(); };
+    void fonts?.ready.then(() => { if (live) scheduleUpdate(); });
+    return () => {
+      live = false;
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
   }, [expanded, label, separator, signature, items.length]);
 
   const overflowing = !expanded && visibleCount < items.length;
@@ -109,7 +122,7 @@ function RecipientRow({
       {showCollapse && <button ref={collapseRef} type="button" className="reader-recipient-collapse" onClick={onCollapse}>{collapseLabel}</button>}
     </span>
     {overflowing && <button type="button" className="reader-recipient-more" aria-label={moreLabel} aria-expanded={false} aria-controls={controls} onClick={onExpand}>…</button>}
-    <div className="reader-recipient-measure" aria-hidden="true" ref={measureRef}>
+    {!expanded && <div className="reader-recipient-measure" aria-hidden="true" ref={measureRef}>
       <span className="reader-recipient-label" data-measure-label>{label}</span>
       <span className="reader-recipient-list" data-measure-list>
         {items.map((entry, index) => <Fragment key={`${entry.address}\u0000${index}`}>
@@ -118,7 +131,7 @@ function RecipientRow({
         </Fragment>)}
       </span>
       <span className="reader-recipient-more" data-measure-more>…</span>
-    </div>
+    </div>}
   </div>;
 }
 

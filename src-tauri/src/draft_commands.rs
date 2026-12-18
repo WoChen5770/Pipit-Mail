@@ -90,9 +90,21 @@ pub async fn delete_draft_item(
     folder_id: Option<String>,
     remote: bool,
 ) -> Result<(), IpcError> {
-    state
-        .mail
-        .delete_draft_item(&id, &account_id, folder_id.as_deref(), remote)?;
+    let mail = state.mail.clone();
+    let delete_account = account_id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        mail.delete_draft_item(&id, &delete_account, folder_id.as_deref(), remote)
+    })
+    .await
+    .map_err(|_| {
+        pipit_core::CoreError::Internal(
+            i18n::pick(
+                "无法删除草稿，请重试",
+                "Could not delete the draft. Try again.",
+            )
+            .into(),
+        )
+    })??;
     state.mail.wake(Some(&account_id)).await;
     Ok(())
 }

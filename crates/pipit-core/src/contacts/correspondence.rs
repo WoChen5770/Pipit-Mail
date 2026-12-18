@@ -237,15 +237,19 @@ pub(super) fn matching_address() -> String {
 }
 
 fn matching_mail(scoped: &str) -> String {
+    matching_mail_for(scoped, "scoped_contacts")
+}
+
+fn matching_mail_for(scoped: &str, contacts_cte: &str) -> String {
     let folder = visible_folder();
     format!(
         "{scoped}, address_matches AS (
             SELECT c.id AS contact_id,d.message_id,d.sender_key,d.direction
-            FROM scoped_contacts c JOIN message_correspondence d
+            FROM {contacts_cte} c JOIN message_correspondence d
               ON d.sender_key=c.email_key AND d.direction='received'
             UNION ALL
             SELECT c.id,d.message_id,d.sender_key,d.direction
-            FROM scoped_contacts c JOIN message_recipients r
+            FROM {contacts_cte} c JOIN message_recipients r
               ON r.address_key=c.email_key AND r.visible=1
             JOIN message_correspondence d ON d.message_id=r.message_id AND d.direction='sent'
          ), located AS MATERIALIZED (
@@ -293,6 +297,30 @@ fn directory_sql(scoped: &str) -> String {
                 COALESCE(t.unread_count,0) AS unread_count,t.last_date,c.is_starred,
                 (SELECT COUNT(*) FROM scoped_contacts) AS total
          FROM scoped_contacts c LEFT JOIN totals t ON t.contact_id=c.id"
+    )
+}
+
+fn paged_directory_sql(scoped: &str, ordering: &str) -> String {
+    let paged = format!(
+        "{scoped}, paged_contacts AS MATERIALIZED (
+            SELECT * FROM scoped_contacts c ORDER BY {ordering} LIMIT ?2 OFFSET ?3
+        )"
+    );
+    let matching = matching_mail_for(&paged, "paged_contacts");
+    format!(
+        "{matching}, totals AS (
+            SELECT contact_id, SUM(direction='received') AS received_count,
+                   SUM(direction='sent') AS sent_count,
+                   SUM(direction='received' AND is_read=0) AS unread_count, MAX(date) AS last_date
+            FROM correspondence GROUP BY contact_id
+         )
+         SELECT c.id,c.email,c.display_name,c.source,c.created_at,
+                COALESCE(t.received_count,0) AS received_count,
+                COALESCE(t.sent_count,0) AS sent_count,
+                COALESCE(t.unread_count,0) AS unread_count,t.last_date,c.is_starred,
+                (SELECT COUNT(*) FROM scoped_contacts) AS total
+         FROM paged_contacts c LEFT JOIN totals t ON t.contact_id=c.id
+         ORDER BY {ordering}"
     )
 }
 
@@ -344,10 +372,15 @@ pub fn directory(database: &Database, request: &DirectoryQuery) -> Result<Direct
             format!("(received_count+sent_count) {order},c.created_at DESC,c.email_key")
         }
     };
+    let page_first = matches!(request.sort, SortField::Added | SortField::Name);
     database.with_connection(|db| {
-        let sql = directory_sql(&scoped);
-        let mut statement =
-            db.prepare_cached(&format!("{sql} ORDER BY {ordering} LIMIT ?2 OFFSET ?3"))?;
+        let query_sql = if page_first {
+            paged_directory_sql(&scoped, &ordering)
+        } else {
+            let sql = directory_sql(&scoped);
+            format!("{sql} ORDER BY {ordering} LIMIT ?2 OFFSET ?3")
+        };
+        let mut statement = db.prepare_cached(&query_sql)?;
         let mut rows = statement.query(params![term, limit, offset])?;
         let mut total = 0;
         let mut contacts = Vec::new();

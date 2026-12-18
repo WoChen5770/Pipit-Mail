@@ -80,9 +80,10 @@ export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
         snapshot.current = snapshot.current?.map((item) => ({ ...item, digest: null })) ?? null;
         setItems(snapshot.current);
       }
+      if (event.type === "email_ai_digest_changed" && batchRun.current) return;
       if (["mail_changed", "accounts_changed", "todos_changed", "email_ai_digest_changed", "email_ai_digest_cache_cleared"].includes(event.type)) {
         window.clearTimeout(timer);
-        timer = window.setTimeout(() => void refresh(), 40);
+        timer = window.setTimeout(() => void refresh(), 150);
       }
     }).then((stop) => {
       if (live) release = stop;

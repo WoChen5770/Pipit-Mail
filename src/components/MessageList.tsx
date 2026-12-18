@@ -502,22 +502,6 @@ const MessageListScroller = memo(function MessageListScroller({
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
   }, [listKey, scrollAnchorRef, scrollerRef, scrollingRef]);
 
-  useLayoutEffect(() => {
-    const anchor = scrollAnchorRef.current;
-    scrollAnchorRef.current = null;
-    if (!anchor || !scrollerRef.current) return;
-    for (const id of anchor.ids) {
-      const index = rows.findIndex((row) => listRowId(row) === id);
-      if (index === -1) continue;
-      scrollerRef.current.scrollTop = index * ROW_HEIGHT + anchor.offset;
-      break;
-    }
-  }, [rows, scrollAnchorRef, scrollerRef]);
-
-  useEffect(() => {
-    if (atEnd && hasMore && !loading && !error) onLoadMore();
-  }, [atEnd, hasMore, loading, error, onLoadMore]);
-
   const rowIndexById = useMemo(() => {
     const map = new Map<string, number>();
     for (let i = 0; i < rows.length; i++) {
@@ -527,6 +511,23 @@ const MessageListScroller = memo(function MessageListScroller({
     }
     return map;
   }, [rows]);
+
+  useLayoutEffect(() => {
+    const anchor = scrollAnchorRef.current;
+    scrollAnchorRef.current = null;
+    if (!anchor || !scrollerRef.current) return;
+    for (const id of anchor.ids) {
+      const index = rowIndexById.get(id);
+      if (index === undefined) continue;
+      scrollerRef.current.scrollTop = index * ROW_HEIGHT + anchor.offset;
+      break;
+    }
+  }, [rowIndexById, scrollAnchorRef, scrollerRef]);
+
+  useEffect(() => {
+    if (atEnd && hasMore && !loading && !error) onLoadMore();
+  }, [atEnd, hasMore, loading, error, onLoadMore]);
+
   const keyNavRef = useRef({ rows, rowIndexById, activeGroupId, selectedMessageId, onOpenRow, virtual });
   keyNavRef.current = { rows, rowIndexById, activeGroupId, selectedMessageId, onOpenRow, virtual };
 
@@ -549,8 +550,9 @@ const MessageListScroller = memo(function MessageListScroller({
     return () => window.removeEventListener("keydown", handle);
   }, [scrollerRef]);
 
+  const contextMenuIndex = contextMenu ? rowIndexById.get(contextMenu.row.id) : undefined;
   const contextMenuRow = contextMenu
-    ? (rows.find((entry) => !entry.group && entry.id === contextMenu.row.id) ?? contextMenu.row)
+    ? ((contextMenuIndex !== undefined && !rows[contextMenuIndex]?.group ? rows[contextMenuIndex] : null) ?? contextMenu.row)
     : null;
 
   return <div ref={scrollerRef} className="message-scroll" hidden={rows.length === 0} tabIndex={0} aria-label={t("mail.list")} onScroll={handleScroll}>
@@ -623,7 +625,7 @@ const MessageListScroller = memo(function MessageListScroller({
   </div>;
 });
 
-export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle, onReply, onCompose }: {
+export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle, onReply, onCompose }: {
   view: MailScope["view"];
   width: number;
   searchInput: RefObject<HTMLInputElement | null>;
@@ -712,13 +714,15 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
     if (useWorkspace.getState().selectedMessageId === row.id) update();
     else crossfadeSurface("reader", update, "mail");
   }, [filter, openedUnreadIds, selectMessage]);
+  const activeGroupIdRef = useRef(activeGroupId);
+  activeGroupIdRef.current = activeGroupId;
   const openListRow = useCallback((row: GroupedMessage) => {
-    if (row.group && listRowId(row) === activeGroupId) {
+    if (row.group && listRowId(row) === activeGroupIdRef.current) {
       cancelPendingCrossfade("reader");
       return;
     }
     openRow(row, row.group ? { listKey: key, group: row.group, message: row } : null);
-  }, [activeGroupId, key, openRow]);
+  }, [key, openRow]);
   const openMember = useCallback((row: MessageSummary) => {
     if (!activeGroup) return;
     openRow(row, { ...activeGroup, message: row });
@@ -832,7 +836,7 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
   const contact = history?.contact;
   const contactName = contact?.display_name || contact?.email;
   const title = contactName ? t("mail.withContact", { name: contactName }) : view === "folder" && folder ? folderLabel(folder, language) : viewLabel(view, language);
-  return <><section className={"message-list-pane" + (selection.length || selecting ? " has-mail-selection" : "")} data-crossfade-surface="message-list" style={{ width }} aria-label={title}>
+  return <><section className={"message-list-pane" + (selection.length || selecting ? " has-mail-selection" : "")} data-crossfade-surface="message-list" style={{ width: `var(--drag-list-width, ${width}px)` }} aria-label={title}>
     {correspondence ? <header className="pane-header correspondence-header" data-tauri-drag-region>
       <button type="button" className="correspondence-back" aria-label={t("mail.backToContacts")} onClick={() => setView("contacts", undefined, true)}><ArrowLeft size={14} aria-hidden="true" />{t("navigation.contacts")}</button>
       <h1 className="truncate" title={title}>{title}</h1>
@@ -925,4 +929,4 @@ export function MailboxPanes({ view, width, searchInput, extra, divider, uiStyle
     groupNavigation={groupNavigation}
   />
   </>;
-}
+});

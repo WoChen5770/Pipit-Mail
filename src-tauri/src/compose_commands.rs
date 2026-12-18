@@ -13,42 +13,62 @@ use std::{fs::File, io::Read};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
-#[tauri::command]
-pub fn list_account_signatures(
-    state: State<'_, AppState>,
-) -> Result<Vec<AccountSignature>, IpcError> {
-    Ok(signatures::list_dedicated(&state.database)?)
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> pipit_core::Result<T> + Send + 'static,
+) -> Result<T, IpcError> {
+    Ok(tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| {
+            CoreError::Internal(
+                i18n::pick(
+                    "写信数据操作异常中断，请重试",
+                    "Could not complete the compose operation. Try again.",
+                )
+                .into(),
+            )
+        })??)
 }
 
 #[tauri::command]
-pub fn save_account_signature(
+pub async fn list_account_signatures(
+    state: State<'_, AppState>,
+) -> Result<Vec<AccountSignature>, IpcError> {
+    let db = state.database.clone();
+    run_blocking(move || signatures::list_dedicated(&db)).await
+}
+
+#[tauri::command]
+pub async fn save_account_signature(
     state: State<'_, AppState>,
     account_id: String,
     html: String,
 ) -> Result<Option<AccountSignature>, IpcError> {
-    Ok(signatures::save_dedicated(
-        &state.database,
-        &account_id,
-        html,
-    )?)
+    let db = state.database.clone();
+    run_blocking(move || signatures::save_dedicated(&db, &account_id, html)).await
 }
 
 #[tauri::command]
-pub fn get_global_signature(state: State<'_, AppState>) -> Result<String, IpcError> {
-    Ok(signatures::global(&state.database)?)
+pub async fn get_global_signature(state: State<'_, AppState>) -> Result<String, IpcError> {
+    let db = state.database.clone();
+    run_blocking(move || signatures::global(&db)).await
 }
 
 #[tauri::command]
-pub fn save_global_signature(state: State<'_, AppState>, html: String) -> Result<String, IpcError> {
-    Ok(signatures::save_global(&state.database, html)?)
+pub async fn save_global_signature(
+    state: State<'_, AppState>,
+    html: String,
+) -> Result<String, IpcError> {
+    let db = state.database.clone();
+    run_blocking(move || signatures::save_global(&db, html)).await
 }
 
 #[tauri::command]
-pub fn list_drafts(
+pub async fn list_drafts(
     state: State<'_, AppState>,
     account_id: Option<String>,
 ) -> Result<Vec<Draft>, IpcError> {
-    Ok(state.mail.drafts(account_id.as_deref())?)
+    let mail = state.mail.clone();
+    run_blocking(move || mail.drafts(account_id.as_deref())).await
 }
 
 #[tauri::command]
@@ -58,61 +78,67 @@ pub async fn save_draft(
     immediate: bool,
     session_id: String,
 ) -> Result<(), IpcError> {
-    state
-        .mail
-        .save_session_draft(&draft, &session_id, immediate)?;
+    let mail = state.mail.clone();
+    let account_id = draft.account_id.clone();
+    run_blocking(move || mail.save_session_draft(&draft, &session_id, immediate)).await?;
     if immediate {
-        state.mail.wake(Some(&draft.account_id)).await;
+        state.mail.wake(Some(&account_id)).await;
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn delete_draft(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
-    Ok(state.mail.delete_draft(&id)?)
+pub async fn delete_draft(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
+    let mail = state.mail.clone();
+    run_blocking(move || mail.delete_draft(&id)).await
 }
 
 #[tauri::command]
-pub fn begin_draft_edit(
+pub async fn begin_draft_edit(
     state: State<'_, AppState>,
     draft: Draft,
 ) -> Result<DraftEditSession, IpcError> {
-    Ok(state.mail.begin_draft_edit(&draft)?)
+    let mail = state.mail.clone();
+    run_blocking(move || mail.begin_draft_edit(&draft)).await
 }
 
 #[tauri::command]
-pub fn finish_draft_edit(
+pub async fn finish_draft_edit(
     state: State<'_, AppState>,
     id: String,
     session_id: String,
 ) -> Result<(), IpcError> {
-    Ok(state.mail.finish_draft_edit_session(&id, &session_id)?)
+    let mail = state.mail.clone();
+    run_blocking(move || mail.finish_draft_edit_session(&id, &session_id)).await
 }
 
 #[tauri::command]
-pub fn accept_draft_edit(
+pub async fn accept_draft_edit(
     state: State<'_, AppState>,
     draft: Draft,
     session_id: String,
 ) -> Result<(), IpcError> {
-    Ok(state.mail.accept_draft_edit(&draft, &session_id)?)
+    let mail = state.mail.clone();
+    run_blocking(move || mail.accept_draft_edit(&draft, &session_id)).await
 }
 
 #[tauri::command]
-pub fn discard_draft_edit(
+pub async fn discard_draft_edit(
     state: State<'_, AppState>,
     id: String,
     session_id: String,
 ) -> Result<(), IpcError> {
-    Ok(state.mail.discard_draft_edit(&id, &session_id)?)
+    let mail = state.mail.clone();
+    run_blocking(move || mail.discard_draft_edit(&id, &session_id)).await
 }
 
 #[tauri::command]
-pub fn list_compose_assets(
+pub async fn list_compose_assets(
     state: State<'_, AppState>,
     compose_id: String,
 ) -> Result<Vec<ComposeAsset>, IpcError> {
-    Ok(state.mail.compose_assets(&compose_id)?)
+    let mail = state.mail.clone();
+    run_blocking(move || mail.compose_assets(&compose_id)).await
 }
 
 #[tauri::command]
@@ -267,16 +293,19 @@ pub fn revert_all_held_to_drafts(state: State<'_, AppState>) -> Result<usize, Ip
 }
 
 #[tauri::command]
-pub fn list_outbox(state: State<'_, AppState>) -> Result<Vec<Outgoing>, IpcError> {
-    Ok(state.mail.outbox()?)
+pub async fn list_outbox(state: State<'_, AppState>) -> Result<Vec<Outgoing>, IpcError> {
+    let mail = state.mail.clone();
+    run_blocking(move || mail.outbox()).await
 }
 
 #[tauri::command]
-pub fn retry_outbox(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
-    Ok(state.mail.retry_outgoing(&id)?)
+pub async fn retry_outbox(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
+    let mail = state.mail.clone();
+    run_blocking(move || mail.retry_outgoing(&id)).await
 }
 
 #[tauri::command]
-pub fn edit_outbox(state: State<'_, AppState>, id: String) -> Result<DraftEditor, IpcError> {
-    Ok(state.mail.draft_editor(state.mail.edit_outgoing(&id)?)?)
+pub async fn edit_outbox(state: State<'_, AppState>, id: String) -> Result<DraftEditor, IpcError> {
+    let mail = state.mail.clone();
+    run_blocking(move || mail.draft_editor(mail.edit_outgoing(&id)?)).await
 }

@@ -201,10 +201,17 @@ export function Contacts({ searchInput, onCompose }: {
   const loading = busy && !page;
   const error = editorError || (current?.refreshKey === refreshKey ? current.error : "");
   const more = useRef<() => void>(null);
+  const lastTriggerRef = useRef({ filters, contactRevision, retry, mailRevision });
   const readCurrentResult = useEffectEvent(() => current);
 
   useEffect(() => {
     if (!native) return;
+    const prevTrigger = lastTriggerRef.current;
+    const onlyMailSyncChanged = prevTrigger.filters === filters
+      && prevTrigger.contactRevision === contactRevision
+      && prevTrigger.retry === retry
+      && prevTrigger.mailRevision !== mailRevision;
+    lastTriggerRef.current = { filters, contactRevision, retry, mailRevision };
     const previous = readCurrentResult();
     let live = true;
     let busy = false;
@@ -244,9 +251,10 @@ export function Contacts({ searchInput, onCompose }: {
     const loadingMore = previous?.pending === "more";
     const loadedCount = Math.max(PAGE_SIZE, loaded?.contacts.length ?? 0);
     const end = loadedCount + (loadingMore ? PAGE_SIZE : 0);
-    const timer = window.setTimeout(() => void load(0, end, loadingMore ? "more" : "refresh"), 130);
+    const delayMs = onlyMailSyncChanged ? 300 : 130;
+    const timer = window.setTimeout(() => void load(0, end, loadingMore ? "more" : "refresh"), delayMs);
     return () => { live = false; more.current = null; window.clearTimeout(timer); };
-  }, [filters, refreshKey]);
+  }, [filters, refreshKey, contactRevision, retry, mailRevision]);
 
   useEffect(() => {
     setActive(null);

@@ -108,14 +108,15 @@ const AccountBranch = memo(function AccountBranch({ account, folders, inboxCount
   const detail = (status?.phase === phase && (!status.language || status.language === language) ? status.message : null)
     ?? t(syncLabels[phase] ?? "sidebar.waiting");
   const needsAttention = phase === "offline" || phase === "reauth_required";
-  const edit = native && account.enabled ? (request: FolderEdit) => {
+  const editCallback = useCallback((request: FolderEdit) => {
     setOpen(true);
     onEdit(account, request);
-  } : undefined;
-  const retry = () => {
+  }, [account, onEdit]);
+  const edit = native && account.enabled ? editCallback : undefined;
+  const retry = useCallback(() => {
     void command("sync_mailboxes", { accountId: account.id })
       .catch((error: Error) => setError(error.message));
-  };
+  }, [account.id, setError]);
   return <section className="account-branch" aria-label={account.display_name}>
     <FolderContextMenu className="account-heading" label={t("sidebar.accountActions", { name: account.display_name })} onEdit={edit}>
       <button type="button" aria-expanded={open} onClick={() => crossfadeSurface("sidebar", () => setOpen(!open))} className="nav-item account-toggle" title={account.email}>
@@ -294,29 +295,37 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
   useEffect(() => {
     if (!native || mode !== "all") return;
     let current = true;
-    void command("get_sidebar_totals")
-      .then((result) => { if (current) setTotals(result); })
-      .catch((error: Error) => { if (current) setError(error.message); });
-    return () => { current = false; };
+    const timer = window.setTimeout(() => {
+      void command("get_sidebar_totals")
+        .then((result) => { if (current) setTotals(result); })
+        .catch((error: Error) => { if (current) setError(error.message); });
+    }, revision > 0 ? 120 : 0);
+    return () => { current = false; window.clearTimeout(timer); };
   }, [mode, revision, setError]);
   useEffect(() => {
     if (!native || !accounts.length) return;
     let current = true;
-    void command("list_draft_items", { request: { limit: 1 } })
-      .then(({ total }) => { if (current) setUnifiedDraftTotal(total); }, () => {});
-    void command("get_draft_mailboxes").then(async (mailboxes) => {
-      if (!current) return;
-      setDraftMailboxes(mailboxes);
-      // The mailbox catalog counts the primary scope. Other Drafts folders have exact-folder totals.
-      const primaryIds = new Set(mailboxes.map(({ folder_id }) => folder_id));
-      const additional = folders.folders.filter((folder) => folder.selectable && folder.role === "drafts" && !primaryIds.has(folder.id));
-      const results = await Promise.allSettled(additional.map(async ({ id, account_id }) => {
-        const { total } = await command("list_draft_items", { request: { account_id, folder_id: id, limit: 1 } });
-        return [id, total] as const;
-      }));
-      if (current) setDraftFolderTotals(Object.fromEntries(results.flatMap((result) => result.status === "fulfilled" ? [result.value] : [])));
-    }, () => {});
-    return () => { current = false; };
+    const timer = window.setTimeout(() => {
+      void command("list_draft_items", { request: { limit: 1 } })
+        .then(({ total }) => { if (current) setUnifiedDraftTotal(total); }, () => {});
+      void command("get_draft_mailboxes").then(async (mailboxes) => {
+        if (!current) return;
+        setDraftMailboxes(mailboxes);
+        // The mailbox catalog counts the primary scope. Other Drafts folders have exact-folder totals.
+        const primaryIds = new Set(mailboxes.map(({ folder_id }) => folder_id));
+        const additional = folders.folders.filter((folder) => folder.selectable && folder.role === "drafts" && !primaryIds.has(folder.id));
+        if (!additional.length) {
+          if (current) setDraftFolderTotals((prev) => Object.keys(prev).length ? {} : prev);
+          return;
+        }
+        const results = await Promise.allSettled(additional.map(async ({ id, account_id }) => {
+          const { total } = await command("list_draft_items", { request: { account_id, folder_id: id, limit: 1 } });
+          return [id, total] as const;
+        }));
+        if (current) setDraftFolderTotals(Object.fromEntries(results.flatMap((result) => result.status === "fulfilled" ? [result.value] : [])));
+      }, () => {});
+    }, revision > 0 ? 120 : 0);
+    return () => { current = false; window.clearTimeout(timer); };
   }, [accounts.length, folders.folders, revision, setDraftMailboxes]);
   const showTopSummary = !preferences.hidden_unified_views.includes("ai-summary");
   const summaryActive = view === "ai-summary";
@@ -345,7 +354,7 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
   }, []);
   const handleOpenSettings = useCallback(() => setSettingsOpen(true), [setSettingsOpen]);
   const handleOpenSummary = useCallback(() => setView("ai-summary", undefined, true), [setView]);
-  return <aside className="sidebar" style={{ width }}>
+  return <aside className="sidebar" style={{ width: `var(--drag-sidebar-width, ${width}px)` }}>
     <header className="app-brand" data-tauri-drag-region>
       <div className="brand-heading">
         <span className="brand-icon"><img className="brand-mark-light" src="/pipit.svg" alt="" /><img className="brand-mark-dark" src="/pipit-white.svg" alt="" /></span>

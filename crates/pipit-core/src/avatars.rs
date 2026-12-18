@@ -614,20 +614,24 @@ struct UserInfo {
     picture: Option<String>,
 }
 async fn gmail_picture(token: Secret) -> Result<String> {
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(FETCH_TIMEOUT)
-        .build()
-        .map_err(|_| {
-            CoreError::Internal(
-                i18n::pick(
-                    "无法初始化账户头像客户端",
-                    "Could not initialize the account avatar client",
-                )
-                .into(),
+    static CLIENT: std::sync::LazyLock<std::result::Result<reqwest::Client, ()>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(FETCH_TIMEOUT)
+                .build()
+                .map_err(|_| ())
+        });
+    let client = CLIENT.as_ref().map_err(|_| {
+        CoreError::Internal(
+            i18n::pick(
+                "无法初始化账户头像客户端",
+                "Could not initialize the account avatar client",
             )
-        })?;
+            .into(),
+        )
+    })?;
     let response = client
         .get("https://openidconnect.googleapis.com/v1/userinfo")
         .bearer_auth(token.expose())

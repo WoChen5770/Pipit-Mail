@@ -57,7 +57,7 @@ export function ReaderGroup({
     <div className="reader-group-collapse" data-expanded={expanded ? "true" : "false"} aria-hidden={!expanded}>
       <div className="reader-group-scroll" id={listId} ref={scroller}>
       <div className="relative w-full" style={{ height: virtual.getTotalSize() }}>
-        {virtual.getVirtualItems().map((item) => {
+        {expanded && virtual.getVirtualItems().map((item) => {
           const row = rows[item.index];
           const preview = HTML_FORMAT_NOTICE.test(row.preview) ? "" : row.preview;
           const account = accountById.get(row.account_id);

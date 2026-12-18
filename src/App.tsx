@@ -1,5 +1,5 @@
 import { useI18n } from "./lib/i18n";
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AttachmentCenter, MessageAttachments } from "./components/Attachments";
 import type { ComposeRequest } from "./components/Composer";
@@ -69,6 +69,10 @@ type Pane = "sidebar_width" | "list_width";
 const MIN_SIDEBAR = 176;
 const MIN_LIST = 260;
 const MIN_READER = 350;
+
+function maxListWidth(windowWidth: number, sidebarWidth: number, layoutGaps: number) {
+  return Math.max(MIN_LIST, Math.min(600, windowWidth - sidebarWidth - MIN_READER - layoutGaps));
+}
 
 const ResizeHandle = memo(function ResizeHandle({ pane, width, min, max, onResize, onSave }: {
   pane: Pane;
@@ -260,9 +264,17 @@ export function App() {
   const pendingDraftOpens = useRef(new Set<string>());
   const [openingDrafts, setOpeningDrafts] = useState<ReadonlySet<string>>(() => new Set());
   const searchInput = useRef<HTMLInputElement>(null);
-  const [sidebar, setSidebar] = useState<number | null>(null);
-  const [list, setList] = useState<number | null>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const composeRequestRef = useRef(composeRequest);
+  composeRequestRef.current = composeRequest;
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  const setDragWidth = useCallback((variable: "--drag-sidebar-width" | "--drag-list-width", value: number | null) => {
+    const el = workspaceRef.current;
+    if (!el) return;
+    if (value === null) el.style.removeProperty(variable);
+    else el.style.setProperty(variable, `${Math.round(value)}px`);
+  }, []);
+  const resizeList = useCallback((value: number | null) => setDragWidth("--drag-list-width", value), [setDragWidth]);
   const pruneExpiredHeldSends = useCallback((now: number) => {
     const expired = heldSendsRef.current.some((item) => item.hold_until === null || item.hold_until <= now - 1);
     if (expired) {
@@ -332,9 +344,15 @@ export function App() {
   const layoutGaps = uiStyle === "floating_island" ? 40 : 2;
   const utilityView = view === "outbox" || view === "attachments" || view === "contacts" || view === "todos" || view === "ai-summary";
   const sidebarMax = utilityView ? 340 : Math.max(MIN_SIDEBAR, Math.min(340, windowWidth - MIN_LIST - MIN_READER - layoutGaps));
-  const sidebarWidth = Math.max(MIN_SIDEBAR, Math.min(sidebarMax, sidebar ?? preferences.sidebar_width));
-  const listMax = Math.max(MIN_LIST, Math.min(600, windowWidth - sidebarWidth - MIN_READER - layoutGaps));
-  const listWidth = Math.max(MIN_LIST, Math.min(listMax, list ?? preferences.list_width));
+  const sidebarWidth = Math.max(MIN_SIDEBAR, Math.min(sidebarMax, preferences.sidebar_width));
+  const listMax = maxListWidth(windowWidth, sidebarWidth, layoutGaps);
+  const listWidth = Math.max(MIN_LIST, Math.min(listMax, preferences.list_width));
+  const resizeSidebar = useCallback((value: number | null) => {
+    setDragWidth("--drag-sidebar-width", value);
+    resizeList(value === null ? null : Math.max(MIN_LIST, Math.min(
+      maxListWidth(windowWidth, Math.round(value), layoutGaps), preferences.list_width,
+    )));
+  }, [layoutGaps, preferences.list_width, resizeList, setDragWidth, windowWidth]);
   const saveWidth = useCallback((pane: Pane, width: number) => {
     const settings = useAppStore.getState().preferences;
     const savedWidth = Math.round(width);
@@ -408,10 +426,10 @@ export function App() {
       setHeldActionBusy(false);
     }
   }, [quitHeldPrompt, setError]);
-  const openDraft = async (item: DraftItem, isCurrent: () => boolean) => {
+  const openDraft = useCallback(async (item: DraftItem, isCurrent: () => boolean) => {
     const key = draftItemKey(item);
     const pending = pendingDraftOpens.current;
-    if (pending.has(key) || composeRequest || !isCurrent()) return;
+    if (pending.has(key) || composeRequestRef.current || !isCurrent()) return;
     const version = ++composeVersion.current;
     pending.add(key);
     setOpeningDrafts(new Set(pending));
@@ -428,7 +446,7 @@ export function App() {
       pending.delete(key);
       setOpeningDrafts(new Set(pending));
     }
-  };
+  }, [editing, setError]);
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
       if (event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
@@ -460,9 +478,13 @@ export function App() {
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
   }, [compose]);
-  const workspace = <div className="workspace" data-macos-titlebar={native && navigator.platform.startsWith("Mac") ? "" : undefined}>
+  const listDivider = useMemo(
+    () => <ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={resizeList} onSave={saveListWidth} />,
+    [listMax, listWidth, resizeList, saveListWidth],
+  );
+  const workspace = <div ref={workspaceRef} className="workspace" data-macos-titlebar={native && navigator.platform.startsWith("Mac") ? "" : undefined}>
     <Sidebar width={sidebarWidth} pendingTodoCount={pendingTodoCount} onCompose={openNewComposer} />
-    <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={setSidebar} onSave={saveSidebarWidth} />
+    <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={resizeSidebar} onSave={saveSidebarWidth} />
     <div className="workspace-content" data-crossfade-surface="workspace">
       {(summaryVisible || summaryVisited) && <div className="ai-summary-workspace" hidden={!summaryVisible}>
         <Suspense fallback={null}>
@@ -490,9 +512,9 @@ export function App() {
       </> : view === "outbox" ? <Suspense fallback={null}><Outbox onEdit={editing} onHeldResolved={(id) => setHeldSends((current) => current.filter((item) => item.id !== id))} /></Suspense> : view === "attachments" ? <AttachmentCenter /> : view === "contacts" ?
         <Suspense fallback={null}><Contacts searchInput={searchInput} onCompose={handleCompose} /></Suspense> : view === "drafts" ?
         draftScope && <Suspense fallback={null}><Drafts scope={draftScope} searchInput={searchInput} openingDrafts={openingDrafts} openDraft={openDraft} width={listWidth}
-          divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={saveListWidth} />} /></Suspense> :
+          divider={listDivider} /></Suspense> :
         <MailboxPanes view={view} width={listWidth} searchInput={searchInput} uiStyle={uiStyle} onReply={handleReply} onCompose={handleCompose}
-          divider={<ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={setList} onSave={saveListWidth} />} />}
+          divider={listDivider} />}
     </div>
     {(settingsOpen || settingsVisited) && <Suspense fallback={null}><Settings /></Suspense>}
     {(accountForm !== null || accountDialogVisited) && <Suspense fallback={null}><AccountDialog /></Suspense>}

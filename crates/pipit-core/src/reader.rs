@@ -50,6 +50,13 @@ struct ReaderCacheEntry {
     message_id: String,
     path: String,
     content: Arc<ReaderContent>,
+    sanitized: Option<Arc<SanitizedBody>>,
+}
+
+impl ReaderCacheEntry {
+    fn bytes(&self) -> usize {
+        self.content.cache_bytes + self.sanitized.as_ref().map_or(0, |body| body.bytes())
+    }
 }
 
 impl ReaderCache {
@@ -76,18 +83,37 @@ impl ReaderCache {
             message_id: id.to_owned(),
             path,
             content,
+            sanitized: None,
         });
-        let mut bytes = entries
-            .iter()
-            .map(|entry| entry.content.cache_bytes)
-            .sum::<usize>();
+        Self::trim(&mut entries);
+    }
+
+    fn trim(entries: &mut VecDeque<ReaderCacheEntry>) {
+        let mut bytes = entries.iter().map(ReaderCacheEntry::bytes).sum::<usize>();
         while entries.len() > READER_CACHE_MESSAGES || bytes > READER_CACHE_BYTES {
-            bytes -= entries.pop_front().unwrap().content.cache_bytes;
+            bytes -= entries.pop_front().unwrap().bytes();
         }
     }
 }
 
 type InlineImage = (String, Vec<u8>);
+
+struct SanitizedBody {
+    allow_remote: bool,
+    cid_base: String,
+    html: String,
+    stylesheet: String,
+    remote_images_blocked: bool,
+}
+
+impl SanitizedBody {
+    fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.html.capacity()
+            + self.stylesheet.capacity()
+            + self.cid_base.capacity()
+    }
+}
 
 struct ReaderContent {
     text: String,
@@ -156,6 +182,58 @@ impl ReaderContent {
     }
 }
 
+impl ReaderCache {
+    fn sanitized(
+        &self,
+        content: &Arc<ReaderContent>,
+        allow_remote: bool,
+        cid_base: &str,
+    ) -> (String, String, bool) {
+        let cached = self.0.lock().ok().and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| Arc::ptr_eq(&entry.content, content))?
+                .sanitized
+                .as_ref()
+                .filter(|body| body.allow_remote == allow_remote && body.cid_base == cid_base)
+                .cloned()
+        });
+        if let Some(body) = cached {
+            return (
+                body.html.clone(),
+                body.stylesheet.clone(),
+                body.remote_images_blocked,
+            );
+        }
+        let (html, stylesheet, remote_images_blocked) = sanitize_with_styles(
+            &content.markup,
+            allow_remote,
+            content.cids.clone(),
+            cid_base.to_owned(),
+        );
+        let bytes = size_of::<SanitizedBody>() + cid_base.len() + html.len() + stylesheet.len();
+        if content.cache_bytes + bytes <= READER_CACHE_BYTES {
+            let body = Arc::new(SanitizedBody {
+                allow_remote,
+                cid_base: cid_base.to_owned(),
+                html: html.clone(),
+                stylesheet: stylesheet.clone(),
+                remote_images_blocked,
+            });
+            if let Ok(mut entries) = self.0.lock() {
+                if let Some(entry) = entries
+                    .iter_mut()
+                    .find(|entry| Arc::ptr_eq(&entry.content, content))
+                {
+                    entry.sanitized = Some(body);
+                    Self::trim(&mut entries);
+                }
+            }
+        }
+        (html, stylesheet, remote_images_blocked)
+    }
+}
+
 impl MailSync {
     pub async fn read_message(
         &self,
@@ -210,12 +288,9 @@ impl MailSync {
         }
         let remote_images_allowed = load_images || trust;
         let cid_base = format!("{cid_origin}/{id}");
-        let (html, stylesheet, remote_images_blocked) = sanitize_with_styles(
-            &content.markup,
-            remote_images_allowed,
-            content.cids.clone(),
-            cid_base,
-        );
+        let (html, stylesheet, remote_images_blocked) =
+            self.reader_cache
+                .sanitized(&content, remote_images_allowed, &cid_base);
         Ok(ReadingMessage {
             headers,
             html,
@@ -702,6 +777,33 @@ mod tests {
         let current = mail.read_message(&id, false, windows_origin).await.unwrap();
         assert!(current.text.contains("New body"));
         assert!(mail.reader_cache.get(&id, &blob.id).is_none());
+    }
+
+    #[test]
+    fn sanitized_body_respects_cache_budget_and_evicts_older_entries() {
+        let cache = ReaderCache::default();
+        let raw = b"Subject: Example\r\n\r\nBody";
+        let content = Arc::new(ReaderContent::parse(raw).unwrap());
+        let older = Arc::new(ReaderContent {
+            cache_bytes: READER_CACHE_BYTES - content.cache_bytes,
+            ..ReaderContent::parse(raw).unwrap()
+        });
+        cache.insert("older", "path".into(), older);
+        cache.insert("new", "path".into(), content.clone());
+        assert_eq!(cache.0.lock().unwrap().len(), 2);
+        let result = cache.sanitized(&content, false, "cid/new");
+        assert!(cache.get("older", "path").is_none());
+        assert!(cache.0.lock().unwrap()[0].sanitized.is_some());
+        assert_eq!(cache.sanitized(&content, false, "cid/new"), result);
+
+        let full = Arc::new(ReaderContent {
+            cache_bytes: READER_CACHE_BYTES,
+            ..ReaderContent::parse(raw).unwrap()
+        });
+        cache.insert("full", "path".into(), full.clone());
+        assert_eq!(cache.sanitized(&full, false, "cid/full"), result);
+        assert!(cache.get("full", "path").is_some());
+        assert!(cache.0.lock().unwrap()[0].sanitized.is_none());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::{
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailAddress {
@@ -543,8 +543,9 @@ fn load_related_sent_for_dialogue(
 
     // Collect normalized (pair, base_subject) and (sender, base_subject) from inbox candidates
     // so we only pull in Sent replies that actually belong to an existing two-party thread in view.
-    let mut inbox_ids = BTreeSet::new();
-    let mut inbox_pairs: BTreeSet<((String, String), String)> = BTreeSet::new();
+    let mut inbox_ids = HashSet::with_capacity(inbox_candidates.len());
+    let mut inbox_pairs: HashSet<((String, String), String)> =
+        HashSet::with_capacity(inbox_candidates.len());
     for candidate in inbox_candidates {
         inbox_ids.insert(candidate.summary.id.clone());
         let (base_subject, _) = strip_reply_prefixes(&candidate.summary.subject);
@@ -608,12 +609,18 @@ fn load_related_sent_for_dialogue(
         .collect())
 }
 
-fn load_grouped_candidates_with_scope_ids(
+struct GroupedCandidates {
+    candidates: Vec<GroupCandidate>,
+    keys: Vec<Option<SenderSubject>>,
+    scope_ids: HashSet<String>,
+}
+
+fn load_grouped_candidates(
     database: &Database,
     scope: &MailListScope,
-) -> Result<(Vec<GroupCandidate>, BTreeSet<String>)> {
+) -> Result<GroupedCandidates> {
     let mut candidates = load_scope_candidates(database, scope)?;
-    let scope_ids: BTreeSet<String> = candidates
+    let scope_ids: HashSet<String> = candidates
         .iter()
         .map(|candidate| candidate.summary.id.clone())
         .collect();
@@ -629,32 +636,38 @@ fn load_grouped_candidates_with_scope_ids(
                 .then_with(|| a.summary.id.cmp(&b.summary.id))
         });
         let keys = assign_group_keys(&candidates);
-        candidates = candidates
-            .into_iter()
-            .zip(keys)
-            .filter_map(|(candidate, key)| {
-                let in_scope = scope_ids.contains(&candidate.summary.id);
-                let is_dialogue = key
-                    .as_ref()
-                    .is_some_and(|k| k.sender_address.starts_with(DIALOGUE_PREFIX));
-                (in_scope || is_dialogue).then_some(candidate)
-            })
-            .collect();
+        let mut filtered_candidates = Vec::with_capacity(candidates.len());
+        let mut filtered_keys = Vec::with_capacity(keys.len());
+        for (candidate, key) in candidates.into_iter().zip(keys) {
+            let in_scope = scope_ids.contains(&candidate.summary.id);
+            let is_dialogue = key
+                .as_ref()
+                .is_some_and(|k| k.sender_address.starts_with(DIALOGUE_PREFIX));
+            if in_scope || is_dialogue {
+                filtered_candidates.push(candidate);
+                filtered_keys.push(key);
+            }
+        }
+        Ok(GroupedCandidates {
+            candidates: filtered_candidates,
+            keys: filtered_keys,
+            scope_ids,
+        })
+    } else {
+        let keys = assign_group_keys(&candidates);
+        Ok(GroupedCandidates {
+            candidates,
+            keys,
+            scope_ids,
+        })
     }
-    Ok((candidates, scope_ids))
-}
-
-fn load_grouped_candidates(
-    database: &Database,
-    scope: &MailListScope,
-) -> Result<Vec<GroupCandidate>> {
-    Ok(load_grouped_candidates_with_scope_ids(database, scope)?.0)
 }
 
 pub fn messages(database: &Database, request: &MailListRequest) -> Result<Vec<MessageSummary>> {
     if let Some(target_group) = request.scope.group.as_ref() {
-        let candidates = load_grouped_candidates(database, &request.scope)?;
-        let keys = assign_group_keys(&candidates);
+        let GroupedCandidates {
+            candidates, keys, ..
+        } = load_grouped_candidates(database, &request.scope)?;
         let limit = request.limit.clamp(1, 250);
         return Ok(candidates
             .into_iter()
@@ -683,8 +696,9 @@ pub fn message_groups(
     database: &Database,
     request: &MailListRequest,
 ) -> Result<Vec<GroupedMessage>> {
-    let candidates = load_grouped_candidates(database, &request.scope)?;
-    let keys = assign_group_keys(&candidates);
+    let GroupedCandidates {
+        candidates, keys, ..
+    } = load_grouped_candidates(database, &request.scope)?;
     let mut totals: HashMap<SenderSubject, (u64, u64)> = HashMap::new();
     for (candidate, key) in candidates.iter().zip(keys.iter()) {
         if let Some(key) = key {
@@ -697,7 +711,7 @@ pub fn message_groups(
     }
 
     let limit = request.limit.clamp(1, 250);
-    let mut seen: HashMap<SenderSubject, ()> = HashMap::new();
+    let mut seen: HashSet<SenderSubject> = HashSet::with_capacity(totals.len());
     let mut grouped = Vec::new();
     for (candidate, key) in candidates.into_iter().zip(keys) {
         if let Some(target) = request.scope.group.as_ref() {
@@ -707,10 +721,9 @@ pub fn message_groups(
         }
         match key {
             Some(key) => {
-                if seen.contains_key(&key) {
+                if !seen.insert(key.clone()) {
                     continue;
                 }
-                seen.insert(key.clone(), ());
                 let (count, unread) = totals.get(&key).copied().unwrap_or((1, 0));
                 let (group, group_key) = if count > 1 {
                     (Some(MessageGroup { key, count, unread }), None)
@@ -743,8 +756,11 @@ pub fn selectable_messages(
     database: &Database,
     scope: &MailListScope,
 ) -> Result<Vec<SelectableMessage>> {
-    let (candidates, scope_ids) = load_grouped_candidates_with_scope_ids(database, scope)?;
-    let keys = assign_group_keys(&candidates);
+    let GroupedCandidates {
+        candidates,
+        keys,
+        scope_ids,
+    } = load_grouped_candidates(database, scope)?;
     Ok(candidates
         .into_iter()
         .zip(keys)

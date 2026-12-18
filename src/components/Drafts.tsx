@@ -157,7 +157,7 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
     else crossfadeSurface("draft", () => setSelectedId(id), "mail");
   };
   const scroll = useRef<HTMLDivElement>(null);
-  const identity = (item: DraftItem) => JSON.stringify([item.account_id, item.logical_id]);
+  const identity = (item: DraftItem) => `${item.account_id}\u0000${item.logical_id}`;
   const items = page?.items ?? [];
   const currentScope = stateKey === scopeKey;
   const selected = currentScope ? items.find((item) => identity(item) === selectedId) ?? null : null;
@@ -192,7 +192,7 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
       if (localId && isCurrent()) {
         // A server draft may now be represented by its imported local identity.
         cancelPendingCrossfade("draft");
-        setSelectedId(JSON.stringify([item.account_id, localId]));
+        setSelectedId(`${item.account_id}\u0000${localId}`);
         refresh();
       }
     } catch (reason) {
@@ -214,7 +214,7 @@ function DraftList({ scope, query, openingDrafts, openDraft, width, divider, hea
     if (isCurrent()) setAction({ kind, item });
   };
   return <>
-    <section className="drafts-pane drafts-list-pane" style={{ width }} aria-label={t("drafts.region")}>
+    <section className="drafts-pane drafts-list-pane" style={{ width: `var(--drag-list-width, ${width}px)` }} aria-label={t("drafts.region")}>
     {header}
     {!items.length ? empty : <>
     {error && <div className="drafts-notice" role="alert">

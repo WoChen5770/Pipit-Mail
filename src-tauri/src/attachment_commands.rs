@@ -37,12 +37,30 @@ pub struct Preview {
     url: String,
 }
 
+async fn load_attachment_entry(state: &AppState, id: &str) -> Result<AttachmentEntry, IpcError> {
+    let mail = state.mail.clone();
+    let id = id.to_owned();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || mail.attachment(&id))
+            .await
+            .map_err(|_| {
+                CoreError::Internal(
+                    i18n::pick(
+                        "无法读取附件信息，请重试",
+                        "Could not load attachment details. Try again.",
+                    )
+                    .into(),
+                )
+            })??,
+    )
+}
+
 #[tauri::command]
 pub async fn preview_attachment(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Preview, IpcError> {
-    let entry = state.mail.attachment(&id)?;
+    let entry = load_attachment_entry(&state, &id).await?;
     let mime = entry
         .preview_type()
         .ok_or_else(|| {
@@ -83,7 +101,7 @@ pub async fn save_attachment(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, IpcError> {
-    let entry = state.mail.attachment(&id)?;
+    let entry = load_attachment_entry(&state, &id).await?;
     let filename = safe_filename(&entry.filename, "attachment");
     let dialog_app = app.clone();
     let Some(destination) = tauri::async_runtime::spawn_blocking(move || {
@@ -197,7 +215,7 @@ pub async fn open_attachment(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), IpcError> {
-    let entry = state.mail.attachment(&id)?;
+    let entry = load_attachment_entry(&state, &id).await?;
     let filename = safe_filename(&entry.filename, "attachment");
     if is_dangerous_executable(&filename) {
         return Err(CoreError::InvalidInput(

@@ -254,7 +254,8 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
     const timer = window.setTimeout(() => setSkeletonFor(id), 70);
     return () => window.clearTimeout(timer);
   }, [awaitingBody, id]);
-  const account = accounts.find((entry) => entry.id === headers?.account_id);
+  const headerAccountId = headers?.account_id;
+  const account = useMemo(() => accounts.find((entry) => entry.id === headerAccountId), [accounts, headerAccountId]);
   const loadImages = (trust: boolean) => {
     if (!id) return;
     const generation = ++token.current;

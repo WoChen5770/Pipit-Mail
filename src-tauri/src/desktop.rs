@@ -668,7 +668,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
     let base = tauri::include_image!("icons/64x64.png");
     let unread = unread_icon(&base);
-    let count = mailbox::folders(&app.state::<AppState>().database)?.inbox_unread;
+    let count = 0u64;
     let text = tray_status_text(count);
     let open = MenuItem::with_id(app, "tray-open", tray_open_text(), true, None::<&str>)?;
     let status = MenuItem::with_id(app, "tray-unread", &text, false, None::<&str>)?;
@@ -676,11 +676,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&open, &status, &separator, &quit])?;
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(if count == 0 {
-            base.clone()
-        } else {
-            unread.clone()
-        })
+        .icon(base.clone())
         .tooltip(format!("Pipit Mail · {text}"))
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -709,6 +705,15 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         base,
         unread,
         count: AtomicU64::new(count),
+    });
+    let init_handle = app.clone();
+    let init_db = app.state::<AppState>().database.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(Ok(list)) =
+            tauri::async_runtime::spawn_blocking(move || mailbox::folders(&init_db)).await
+        {
+            update_tray(&init_handle, list.inbox_unread);
+        }
     });
 
     #[cfg(target_os = "macos")]
@@ -975,11 +980,12 @@ pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> 
                 .ok()
                 .and_then(Result::ok)
                 .unwrap_or_default();
-            batch.retain(|notice| {
-                accounts.iter().any(|entry| {
-                    entry.id == notice.account_id && entry.settings.enabled && !entry.settings.muted
-                })
-            });
+            let active_accounts: HashSet<&str> = accounts
+                .iter()
+                .filter(|entry| entry.settings.enabled && !entry.settings.muted)
+                .map(|entry| entry.id.as_str())
+                .collect();
+            batch.retain(|notice| active_accounts.contains(notice.account_id.as_str()));
             let Some(first) = batch.first() else {
                 continue;
             };
@@ -1105,12 +1111,20 @@ pub fn window_event(window: &Window, event: &WindowEvent) {
         let hint = settings.close_to_tray && !settings.close_to_tray_hint_shown;
         if hint {
             settings.close_to_tray_hint_shown = true;
-            let _ = state.paths.save_preferences(&settings);
         }
         (settings.close_to_tray, hint)
     } else {
         (false, false)
     };
+    if hint {
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<AppState>();
+            if let Ok(settings) = state.preferences.lock() {
+                let _ = state.paths.save_preferences(&settings);
+            };
+        });
+    }
     if hide {
         state.tray_suspend.claim_initial_reveal();
         let _ = window.hide();
@@ -1174,7 +1188,8 @@ fn quit_app(app: &AppHandle) {
         todo_reminders::stop(&state).await;
         state.mail.shutdown().await;
         let _ = state.search.shutdown().await;
-        let _ = state.database.checkpoint();
+        let database = state.database.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || database.checkpoint()).await;
         state.exit.store(EXIT_READY, Ordering::Release);
         handle.exit(0);
     });

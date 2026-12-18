@@ -1,5 +1,5 @@
 import { useI18n } from "../lib/i18n";
-import { useRef, useState, type ReactNode } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { Archive, Download, Ellipsis, FolderInput, Mail, MailOpen, Star, Trash2 } from "lucide-react";
 import { create } from "zustand";
@@ -126,14 +126,14 @@ function MailDeletionDialog({ request }: { request: PendingDeletion }) {
   </Dialog>;
 }
 
-export function MailActions({ ids, isRead, isStarred, accountId, effectiveFolderId, disabled, open, onOpenChange, onChanged, triggerClassName }: Props & {
+export const MailActions = memo(function MailActions({ ids, isRead, isStarred, accountId, effectiveFolderId, disabled, open, onOpenChange, onChanged, triggerClassName }: Props & {
   disabled?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; onChanged?: (action: Mutation) => void; triggerClassName?: string;
 }) {
   const { t, language } = useI18n();
   const folderId = useWorkspace((state) => effectiveFolderId ?? state.folderId);
   const folders = useWorkspace((state) => state.folders.folders);
-  const alreadyArchived = folders.some((folder) => folder.id === folderId && (folder.role === "archive" || folder.role === "all"));
-  const destinations = folders.filter((folder) => folder.account_id === accountId && folder.selectable && folder.id !== folderId);
+  const alreadyArchived = useMemo(() => folders.some((folder) => folder.id === folderId && (folder.role === "archive" || folder.role === "all")), [folders, folderId]);
+  const destinations = useMemo(() => folders.filter((folder) => folder.account_id === accountId && folder.selectable && folder.id !== folderId), [folders, accountId, folderId]);
   const action = (mutation: Mutation) => {
     void changeMail(ids, mutation).then((applied) => { if (applied) onChanged?.(mutation); });
   };
@@ -157,7 +157,7 @@ export function MailActions({ ids, isRead, isStarred, accountId, effectiveFolder
       </Dropdown.Content>
     </Dropdown.Portal>
   </Dropdown.Root>;
-}
+});
 
 export function MailRowContext({ ids, isRead, isStarred, accountId, effectiveFolderId, children }: Props & { children: ReactNode }) {
   const [open, setOpen] = useState(false);

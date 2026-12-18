@@ -241,23 +241,28 @@ fn list_items(db: &Connection, request: &DraftListRequest) -> Result<DraftListPa
         .trim()
         .to_lowercase();
     if query.is_empty() {
-        let total = db
-            .prepare_cached(&format!("{scope} SELECT count(*) FROM items"))?
-            .query_row(params![account, folder], |row| row.get(0))?;
         let mut statement = db.prepare_cached(&format!(
-            "{scope} SELECT {ITEM_FIELDS} FROM items ORDER BY updated_at DESC,id LIMIT ?3 OFFSET ?4"
+            "{scope} SELECT {ITEM_FIELDS}, count(*) OVER () FROM items ORDER BY updated_at DESC,id LIMIT ?3 OFFSET ?4"
         ))?;
-        let rows = statement.query_map(
-            params![
-                account,
-                folder,
-                limit,
-                i64::try_from(offset).unwrap_or(i64::MAX)
-            ],
-            item_from_row,
-        )?;
+        let mut rows = statement.query(params![
+            account,
+            folder,
+            limit,
+            i64::try_from(offset).unwrap_or(i64::MAX)
+        ])?;
+        let mut total = 0u64;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next()? {
+            total = row.get(15)?;
+            items.push(item_from_row(row)?);
+        }
+        if items.is_empty() && offset > 0 {
+            total = db
+                .prepare_cached(&format!("{scope} SELECT count(*) FROM items"))?
+                .query_row(params![account, folder], |row| row.get(0))?;
+        }
         return Ok(DraftListPage {
-            items: rows.collect::<rusqlite::Result<_>>()?,
+            items,
             total,
             matching: total,
         });

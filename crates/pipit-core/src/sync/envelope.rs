@@ -676,10 +676,13 @@ fn fetch_flags(item: &Fetch) -> Flags {
 }
 
 fn update_flags(db: &Connection, message_id: &str, flags: &Flags) -> Result<()> {
-    db.execute("UPDATE messages SET
+    db.prepare_cached(
+        "UPDATE messages SET
         is_read=CASE WHEN NOT EXISTS (SELECT 1 FROM pending_ops WHERE message_id=?1 AND kind='read') THEN ?2 ELSE is_read END,
         is_starred=CASE WHEN NOT EXISTS (SELECT 1 FROM pending_ops WHERE message_id=?1 AND kind='star') THEN ?3 ELSE is_starred END
-        WHERE id=?1 AND (is_read IS NOT ?2 OR is_starred IS NOT ?3)", params![message_id, flags.read, flags.starred])?;
+        WHERE id=?1 AND (is_read IS NOT ?2 OR is_starred IS NOT ?3)",
+    )?
+    .execute(params![message_id, flags.read, flags.starred])?;
     Ok(())
 }
 
@@ -708,30 +711,39 @@ fn import(
     let flags = fetch_flags(item);
     let arrival_at =
         (folder.inbox && unchanged && uid > folder.last_uid).then(|| Utc::now().timestamp_millis());
-    let existing: Option<String> = db.query_row("SELECT id FROM messages m WHERE m.account_id=?1 AND (
+    let existing: Option<String> = db
+        .prepare_cached(
+            "SELECT id FROM messages m WHERE m.account_id=?1 AND (
         (?2 IS NOT NULL AND m.provider_message_id=?2) OR (?3 IS NOT NULL AND m.message_id_header=?3 AND
             (m.move_to=?4 OR (m.date=?5 AND ?6 AND EXISTS (SELECT 1 FROM message_folders mf
                 WHERE mf.message_id=m.id AND mf.folder_id=?4 AND mf.uidvalidity<>?7)))))
         ORDER BY m.provider_message_id IS NULL LIMIT 1",
-        params![account.id, provider_id, metadata.message_id, folder.id, date, reset && !folder.drafts, validity], |row| row.get(0)).optional()?;
+        )?
+        .query_row(
+            params![account.id, provider_id, metadata.message_id, folder.id, date, reset && !folder.drafts, validity],
+            |row| row.get(0),
+        )
+        .optional()?;
     let id = if let Some(id) = existing {
         update_flags(db, &id, &flags)?;
         if let Some(arrived_at) = arrival_at {
-            db.execute(
+            db.prepare_cached(
                 "UPDATE messages SET is_arrival=1,ai_arrived_at=COALESCE(ai_arrived_at,?2)
                 WHERE id=?1 AND rule_evaluated=0 AND move_to IS NULL",
-                params![id, arrived_at],
-            )?;
+            )?
+            .execute(params![id, arrived_at])?;
         }
         id
     } else {
         let id = Uuid::new_v4().to_string();
         let recipients =
             |list: &[MailAddress]| serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
-        db.execute("INSERT INTO messages(id,account_id,provider_message_id,message_id_header,subject,
+        db.prepare_cached(
+            "INSERT INTO messages(id,account_id,provider_message_id,message_id_header,subject,
             sender_name,sender_address,to_json,cc_json,bcc_json,reply_to_json,date,is_read,is_starred,is_arrival,ai_arrived_at)
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
-            params![id, account.id, provider_id, metadata.message_id, metadata.subject,
+        )?
+        .execute(params![id, account.id, provider_id, metadata.message_id, metadata.subject,
                 metadata.sender.name, metadata.sender.address, recipients(&metadata.to),
                 recipients(&metadata.cc), recipients(&metadata.bcc), recipients(&metadata.reply_to),
                 date, flags.read, flags.starred, arrival_at.is_some(), arrival_at])?;
@@ -743,17 +755,19 @@ fn import(
         evidence.headers(headers);
     }
     evidence.store(db, &id)?;
-    db.execute("INSERT INTO message_folders(message_id,folder_id,uid,uidvalidity,flags_json,labels_json)
+    db.prepare_cached(
+        "INSERT INTO message_folders(message_id,folder_id,uid,uidvalidity,flags_json,labels_json)
         VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(message_id,folder_id) DO UPDATE SET
         uid=excluded.uid,uidvalidity=excluded.uidvalidity,flags_json=excluded.flags_json,labels_json=excluded.labels_json",
-        params![id, folder.id, uid, validity, flags.json, serde_json::to_string(&labels).unwrap_or_else(|_| "[]".into())])?;
+    )?
+    .execute(params![id, folder.id, uid, validity, flags.json, serde_json::to_string(&labels).unwrap_or_else(|_| "[]".into())])?;
     if let Some(message_id) = &metadata.message_id {
         // A server can finish an APPEND after the session responsible for it is gone.
-        db.execute(
+        db.prepare_cached(
             "UPDATE draft_mirrors SET cleanup_done=0,attempts=0,next_attempt_at=0
              WHERE message_id=lower(?1) AND account_id=?2 AND folder_id=?3 AND retired=1 AND cleanup_done=1",
-            params![message_id, account.id, folder.id],
-        )?;
+        )?
+        .execute(params![message_id, account.id, folder.id])?;
     }
     if let Some(structure) = item.bodystructure() {
         let mut attachments = Vec::new();
@@ -891,6 +905,16 @@ fn decode_header(data: &[u8]) -> String {
         unfolded.push(data[i]);
         i += 1;
     }
+    if !unfolded.windows(2).any(|window| window == b"=?") {
+        let text = String::from_utf8(unfolded)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+        let trimmed = text.trim();
+        return if trimmed.len() == text.len() {
+            text
+        } else {
+            trimmed.to_owned()
+        };
+    }
     let raw = [b"Subject: ".as_slice(), &unfolded, b"\r\n\r\n"].concat();
     MessageParser::default()
         .parse(&raw)
@@ -975,27 +999,26 @@ fn attachment_parts(structure: &BodyStructure<'_>, prefix: &str, output: &mut Ve
 }
 
 fn store_attachment_parts(db: &Connection, id: &str, attachments: &[AttachmentPart]) -> Result<()> {
-    for attachment in attachments {
-        db.execute(
-            "INSERT INTO attachments(id,message_id,part_id,filename,mime_type,size,content_id)
+    if attachments.is_empty() {
+        return Ok(());
+    }
+    let mut insert = db.prepare_cached(
+        "INSERT INTO attachments(id,message_id,part_id,filename,mime_type,size,content_id)
             VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(message_id,part_id) DO NOTHING",
-            params![
-                Uuid::new_v4().to_string(),
-                id,
-                attachment.part_id,
-                attachment.filename,
-                attachment.mime_type,
-                attachment.size,
-                attachment.content_id
-            ],
-        )?;
+    )?;
+    for attachment in attachments {
+        insert.execute(params![
+            Uuid::new_v4().to_string(),
+            id,
+            attachment.part_id,
+            attachment.filename,
+            attachment.mime_type,
+            attachment.size,
+            attachment.content_id
+        ])?;
     }
-    if !attachments.is_empty() {
-        db.execute(
-            "UPDATE messages SET has_attachments=1 WHERE id=?1 AND has_attachments=0",
-            [id],
-        )?;
-    }
+    db.prepare_cached("UPDATE messages SET has_attachments=1 WHERE id=?1 AND has_attachments=0")?
+        .execute([id])?;
     Ok(())
 }
 

@@ -108,69 +108,79 @@ pub async fn suggest_contacts(
 }
 
 #[tauri::command]
-pub fn get_contact(state: State<'_, AppState>, id: String) -> Result<Contact, IpcError> {
-    Ok(contacts::get(&state.database, &id)?)
+pub async fn get_contact(state: State<'_, AppState>, id: String) -> Result<Contact, IpcError> {
+    query_correspondence(&state, move |db| contacts::get(db, &id)).await
 }
 
 #[tauri::command]
-pub fn find_contact(
+pub async fn find_contact(
     state: State<'_, AppState>,
     email: String,
 ) -> Result<Option<Contact>, IpcError> {
-    Ok(contacts::find(&state.database, &email)?)
+    query_correspondence(&state, move |db| contacts::find(db, &email)).await
 }
 
 #[tauri::command]
-pub fn get_message_contact(
+pub async fn get_message_contact(
     state: State<'_, AppState>,
     message_id: String,
 ) -> Result<Option<MessageContact>, IpcError> {
-    Ok(contacts::message_sender(&state.database, &message_id)?)
+    query_correspondence(&state, move |db| contacts::message_sender(db, &message_id)).await
 }
 
 #[tauri::command]
-pub fn save_message_contact(
+pub async fn save_message_contact(
     state: State<'_, AppState>,
     message_id: String,
     display_name: String,
 ) -> Result<Contact, IpcError> {
-    let contact = contacts::save_message_sender(&state.database, &message_id, &display_name)?;
+    let contact = query_correspondence(&state, move |db| {
+        contacts::save_message_sender(db, &message_id, &display_name)
+    })
+    .await?;
     state.mail.emit(CoreEvent::ContactsChanged);
     Ok(contact)
 }
 
 #[tauri::command]
-pub fn rename_contact(
+pub async fn rename_contact(
     state: State<'_, AppState>,
     id: String,
     display_name: String,
 ) -> Result<Contact, IpcError> {
-    let contact = contacts::rename(&state.database, &id, &display_name)?;
+    let contact =
+        query_correspondence(&state, move |db| contacts::rename(db, &id, &display_name)).await?;
     state.mail.emit(CoreEvent::ContactsChanged);
     Ok(contact)
 }
 
 #[tauri::command]
-pub fn save_recognized_contact(
+pub async fn save_recognized_contact(
     state: State<'_, AppState>,
     id: String,
     display_name: String,
 ) -> Result<Contact, IpcError> {
-    let contact = contacts::save_recognized(&state.database, &id, &display_name)?;
+    let contact = query_correspondence(&state, move |db| {
+        contacts::save_recognized(db, &id, &display_name)
+    })
+    .await?;
     state.mail.emit(CoreEvent::ContactsChanged);
     Ok(contact)
 }
 
 #[tauri::command]
-pub fn cancel_contact_save(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
-    contacts::cancel_save(&state.database, &id)?;
+pub async fn cancel_contact_save(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
+    query_correspondence(&state, move |db| contacts::cancel_save(db, &id)).await?;
     state.mail.emit(CoreEvent::ContactsChanged);
     Ok(())
 }
 
 #[tauri::command]
-pub fn hide_recognized_contact(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
-    contacts::hide(&state.database, &id)?;
+pub async fn hide_recognized_contact(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), IpcError> {
+    query_correspondence(&state, move |db| contacts::hide(db, &id)).await?;
     state.mail.emit(CoreEvent::ContactsChanged);
     Ok(())
 }

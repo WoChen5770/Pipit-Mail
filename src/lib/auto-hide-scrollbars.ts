@@ -10,9 +10,44 @@ function canScrollAxis(overflow: string) {
   return overflow === "auto" || overflow === "scroll" || overflow === "overlay";
 }
 
-function findScrollbarEdgeTarget(doc: Document, event: PointerEvent): HTMLElement | null {
+const SCROLLABILITY_CACHE_TTL_MS = 1000;
+
+type ScrollabilityEntry = {
+  scrollableX: boolean;
+  scrollableY: boolean;
+  checkedAt: number;
+};
+
+function getScrollability(
+  el: HTMLElement,
+  win: Window | null,
+  cache: WeakMap<HTMLElement, ScrollabilityEntry>,
+  now: number,
+): ScrollabilityEntry {
+  const cached = cache.get(el);
+  if (cached && now - cached.checkedAt < SCROLLABILITY_CACHE_TTL_MS) {
+    return cached;
+  }
+  const style = win?.getComputedStyle(el);
+  const entry: ScrollabilityEntry = style
+    ? {
+      scrollableX: canScrollAxis(style.overflowX),
+      scrollableY: canScrollAxis(style.overflowY),
+      checkedAt: now,
+    }
+    : { scrollableX: true, scrollableY: true, checkedAt: now };
+  cache.set(el, entry);
+  return entry;
+}
+
+function findScrollbarEdgeTarget(
+  doc: Document,
+  event: PointerEvent,
+  cache: WeakMap<HTMLElement, ScrollabilityEntry>,
+): HTMLElement | null {
   const win = doc.defaultView;
   const root = doc.documentElement;
+  const now = Date.now();
   let current: Node | null = event.target as Node | null;
   while (current && current !== doc) {
     if (isHtmlElement(current)) {
@@ -27,19 +62,17 @@ function findScrollbarEdgeTarget(doc: Document, event: PointerEvent): HTMLElemen
         }
         break;
       }
-      const canY = current.scrollHeight > current.clientHeight + 1;
-      const canX = current.scrollWidth > current.clientWidth + 1;
-      if (canY || canX) {
-        const rect = current.getBoundingClientRect();
-        const nearRight = canY && event.clientX >= rect.right - EDGE_HIT_PX && event.clientX <= rect.right + 2
-          && event.clientY >= rect.top && event.clientY <= rect.bottom;
-        const nearBottom = canX && event.clientY >= rect.bottom - EDGE_HIT_PX && event.clientY <= rect.bottom + 2
-          && event.clientX >= rect.left && event.clientX <= rect.right;
-        if (nearRight || nearBottom) {
-          const style = win?.getComputedStyle(current);
-          if (!style
-              || (nearRight && canScrollAxis(style.overflowY))
-              || (nearBottom && canScrollAxis(style.overflowX))) {
+      const { scrollableX, scrollableY } = getScrollability(current, win, cache, now);
+      if (scrollableY || scrollableX) {
+        const canY = scrollableY && current.scrollHeight > current.clientHeight + 1;
+        const canX = scrollableX && current.scrollWidth > current.clientWidth + 1;
+        if (canY || canX) {
+          const rect = current.getBoundingClientRect();
+          const nearRight = canY && event.clientX >= rect.right - EDGE_HIT_PX && event.clientX <= rect.right + 2
+            && event.clientY >= rect.top && event.clientY <= rect.bottom;
+          const nearBottom = canX && event.clientY >= rect.bottom - EDGE_HIT_PX && event.clientY <= rect.bottom + 2
+            && event.clientX >= rect.left && event.clientX <= rect.right;
+          if (nearRight || nearBottom) {
             return current;
           }
         }
@@ -58,6 +91,7 @@ export function installAutoHideScrollbars(doc: Document, hideDelayMs = DEFAULT_H
   const win = doc.defaultView;
   root.dataset.autoHideScrollbars = "true";
 
+  const scrollabilityCache = new WeakMap<HTMLElement, ScrollabilityEntry>();
   const timers = new Map<HTMLElement, ReturnType<typeof setTimeout>>();
   const timerResetAt = new Map<HTMLElement, number>();
   const scrollResetThrottleMs = Math.min(250, Math.floor(hideDelayMs / 4));
@@ -103,7 +137,10 @@ export function installAutoHideScrollbars(doc: Document, hideDelayMs = DEFAULT_H
       : isHtmlElement(event.target)
         ? event.target
         : null;
-    if (target) reveal(target);
+    if (target) {
+      scrollabilityCache.delete(target);
+      reveal(target);
+    }
   };
 
   const processPointerMove = () => {
@@ -112,7 +149,7 @@ export function installAutoHideScrollbars(doc: Document, hideDelayMs = DEFAULT_H
     pendingMove = null;
     if (!move || cleaned) return;
     if (draggedEl && move.buttons === 0) endDrag();
-    const next = findScrollbarEdgeTarget(doc, move as PointerEvent);
+    const next = findScrollbarEdgeTarget(doc, move as PointerEvent, scrollabilityCache);
     if (next === hoveredEdge) {
       if (next && next.dataset.scrolling !== "true") reveal(next, true);
       return;
@@ -140,7 +177,7 @@ export function installAutoHideScrollbars(doc: Document, hideDelayMs = DEFAULT_H
   };
 
   const onPointerDown = (event: PointerEvent) => {
-    const target = findScrollbarEdgeTarget(doc, event);
+    const target = findScrollbarEdgeTarget(doc, event, scrollabilityCache);
     if (!target) return;
     draggedEl = target;
     reveal(target, true);

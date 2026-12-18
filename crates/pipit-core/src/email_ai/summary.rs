@@ -7,7 +7,7 @@ use crate::{CoreError, Result};
 use chrono::{DateTime, Datelike, Days, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::{ops::Range, sync::LazyLock};
+use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
 const MAX_TITLE_CHARS: usize = 500;
 const EXCERPT_GAP: &str = "\n\n[正文片段之间有省略]\n\n";
@@ -295,12 +295,18 @@ fn earliest_deadline(
         .as_ref()
         .and_then(|capture| capture.get(0))
         .map_or(email.body.as_str(), |marker| &email.body[..marker.start()]);
-    let body = current
-        .lines()
-        .filter(|line| !line.trim_start().starts_with('>'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let sources = [email.subject.as_str(), body.as_str()];
+    let body: Cow<'_, str> = if current.contains('>') {
+        Cow::Owned(
+            current
+                .lines()
+                .filter(|line| !line.trim_start().starts_with('>'))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    } else {
+        Cow::Borrowed(current)
+    };
+    let sources = [email.subject.as_str(), body.as_ref()];
     let model_excerpt = model_excerpt.map(normalize_excerpt);
     let current_excerpt = model_excerpt.as_deref().filter(|excerpt| {
         sources

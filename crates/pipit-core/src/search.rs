@@ -1,10 +1,5 @@
 use crate::i18n;
-use crate::{
-    blobs::BlobStore,
-    database::Database,
-    mailbox::{NOT_MIRRORED_DRAFT, VISIBLE},
-    CoreError, Result,
-};
+use crate::{blobs::BlobStore, database::Database, mailbox::VISIBLE, CoreError, Result};
 use jieba_rs::{Jieba, TokenizeMode};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -112,15 +107,17 @@ impl Tokenizer for JiebaTokenizer {
         }
         // Character positions preserve substring search even when Jieba's segmentation
         // changes with context. Query phrases use these same positions.
-        for (position, (offset, character)) in text.char_indices().enumerate() {
-            if is_cjk(character) {
-                tokens.push(Token {
-                    offset_from: offset,
-                    offset_to: offset + character.len_utf8(),
-                    position,
-                    position_length: 1,
-                    text: character.to_string(),
-                });
+        if !text.is_ascii() {
+            for (position, (offset, character)) in text.char_indices().enumerate() {
+                if is_cjk(character) {
+                    tokens.push(Token {
+                        offset_from: offset,
+                        offset_to: offset + character.len_utf8(),
+                        position,
+                        position_length: 1,
+                        text: character.to_string(),
+                    });
+                }
             }
         }
         tokens.sort_by_key(|token| (token.offset_from, token.offset_to));
@@ -630,7 +627,7 @@ impl SearchEngine {
     fn index_pending(&mut self, database: &Database, blobs: &BlobStore) -> Result<()> {
         let snapshots = database.with_connection(|connection| {
             let jobs = connection
-                .prepare_cached("SELECT message_id, revision FROM search_jobs LIMIT 200")?
+                .prepare_cached("SELECT message_id, revision FROM search_jobs LIMIT 500")?
                 .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             let mut doc_stmt = connection.prepare_cached("SELECT m.id,m.account_id,m.subject,m.sender_name,m.sender_address,m.to_json,m.cc_json,m.body_text,m.date,m.is_read,m.is_starred,m.has_attachments,m.eml_path,COALESCE((SELECT group_concat(filename,' ') FROM attachments WHERE message_id=m.id),''),COALESCE((SELECT group_concat(folder_id,' ') FROM (SELECT folder_id FROM message_folders WHERE message_id=m.id AND folder_id IS NOT m.move_from UNION SELECT m.move_to WHERE m.move_to IS NOT NULL)),'') FROM messages m WHERE m.id=?1 AND m.is_deleted=0")?;
@@ -740,10 +737,46 @@ impl SearchEngine {
         };
         let mut clauses = vec![(Occur::Must, base)];
         // SQLite owns draft visibility even while the index still contains the old document.
+        // Drive mirrored-draft exclusions from the small draft tables instead of scanning all
+        // messages with 6 correlated NOT EXISTS subqueries.
         let hidden = database.with_connection(|db| {
             let mut statement = db.prepare_cached(&format!(
                 "SELECT m.id FROM messages m
-                 WHERE (?1 IS NULL OR m.account_id=?1) AND NOT ({VISIBLE} AND {NOT_MIRRORED_DRAFT})
+                 WHERE (?1 IS NULL OR m.account_id=?1) AND NOT ({VISIBLE})
+                 UNION
+                 SELECT m.id FROM draft_mirrors dm
+                 JOIN messages m ON m.account_id=dm.account_id
+                   AND lower(trim(m.message_id_header,'<> '))=dm.message_id
+                 WHERE (?1 IS NULL OR dm.account_id=?1)
+                 UNION
+                 SELECT m.id FROM drafts d JOIN messages m ON m.id=d.remote_cache_id AND m.account_id=d.account_id
+                 WHERE d.remote_cache_id IS NOT NULL AND (?1 IS NULL OR d.account_id=?1)
+                 UNION
+                 SELECT m.id FROM drafts d JOIN messages m ON m.id=d.conflict_message_id AND m.account_id=d.account_id
+                 WHERE d.conflict_message_id IS NOT NULL AND (?1 IS NULL OR d.account_id=?1)
+                 UNION
+                 SELECT m.id FROM drafts d
+                 JOIN messages m ON m.account_id=d.account_id AND m.provider_message_id=d.remote_provider_id
+                 WHERE d.remote_provider_id IS NOT NULL AND (?1 IS NULL OR d.account_id=?1)
+                 UNION
+                 SELECT m.id FROM drafts d
+                 JOIN messages m ON m.account_id=d.account_id
+                   AND d.id=substr(m.message_id_header,1,36)
+                   AND (m.message_id_header=d.id || '@draft.pipit.local'
+                        OR m.message_id_header GLOB d.id || '-[0-9]*@draft.pipit.local')
+                 WHERE (?1 IS NULL OR d.account_id=?1)
+                 UNION
+                 SELECT mf.message_id FROM drafts d
+                 JOIN message_folders mf ON mf.folder_id=d.remote_folder_id
+                   AND mf.uid=d.remote_uid AND mf.uidvalidity=d.remote_uidvalidity
+                 JOIN messages m ON m.id=mf.message_id AND m.account_id=d.account_id
+                 WHERE d.remote_folder_id IS NOT NULL AND (?1 IS NULL OR d.account_id=?1)
+                 UNION
+                 SELECT mf.message_id FROM draft_cleanup dc
+                 JOIN message_folders mf ON mf.folder_id=dc.folder_id
+                   AND mf.uid=dc.uid AND mf.uidvalidity=dc.uidvalidity
+                 JOIN messages m ON m.id=mf.message_id AND m.account_id=dc.account_id
+                 WHERE (?1 IS NULL OR dc.account_id=?1)
                  UNION
                  SELECT j.message_id FROM search_jobs j
                  WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=j.message_id)"
@@ -1039,6 +1072,52 @@ mod tests {
         }).unwrap();
         let blobs = BlobStore::new(paths.clone(), database.clone());
         (directory, paths, database, blobs, account, message)
+    }
+
+    #[test]
+    fn draft_header_visibility_matches_mailbox_before_reindexing() {
+        let (_directory, paths, database, blobs, account, message) = fixture();
+        let mut search = SearchEngine::open(&paths.search_index).unwrap();
+        search.index_pending(&database, &blobs).unwrap();
+        let request = SearchRequest {
+            query: "报销".into(),
+            limit: 1,
+            ..Default::default()
+        };
+        let uuid = uuid::Uuid::new_v4();
+        for draft in [uuid.to_string(), uuid.simple().to_string()] {
+            database
+                .with_connection(|db| {
+                    db.execute(
+                        "INSERT INTO drafts(id,account_id) VALUES (?1,?2)",
+                        params![draft, account],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            for suffix in ["", "-1"] {
+                let visible = database
+                    .with_connection(|db| {
+                        db.execute(
+                            "UPDATE messages SET message_id_header=?1 WHERE id=?2",
+                            params![format!("{draft}{suffix}@draft.pipit.local"), message],
+                        )?;
+                        Ok(db.query_row(
+                            &format!(
+                                "SELECT count(*) FROM messages m WHERE {VISIBLE} AND {}",
+                                crate::mailbox::NOT_MIRRORED_DRAFT
+                            ),
+                            [],
+                            |row| row.get::<_, usize>(0),
+                        )?)
+                    })
+                    .unwrap();
+                assert_eq!(
+                    search.matching_ids(&database, &request).unwrap().len(),
+                    visible
+                );
+            }
+        }
     }
 
     #[test]

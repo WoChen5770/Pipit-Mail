@@ -9,13 +9,13 @@ use pipit_core::{
         SummaryRunResult, TranslationProviderDraft, TranslationService, TranslationUpdate,
     },
     error::IpcError,
-    events::{CoreEvent, EVENT_NAME},
+    events::CoreEvent,
     CoreError,
 };
 use serde::Deserialize;
 use tauri::{
     ipc::{Channel, JavaScriptChannelId},
-    AppHandle, Emitter, State, Webview,
+    AppHandle, State, Webview,
 };
 
 #[derive(Deserialize)]
@@ -46,7 +46,7 @@ async fn update_settings(
                 .into(),
             ))
         })??;
-    let _ = app.emit(EVENT_NAME, CoreEvent::EmailAiSettingsChanged);
+    crate::desktop::emit_core_event(&app, CoreEvent::EmailAiSettingsChanged);
     Ok(settings)
 }
 

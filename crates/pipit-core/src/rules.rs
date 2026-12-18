@@ -9,7 +9,7 @@ use crate::{
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -270,33 +270,125 @@ fn read_candidate(row: &Row<'_>) -> rusqlite::Result<Candidate> {
     })
 }
 
-fn condition_applies(condition: &Condition, candidate: &Candidate) -> Option<bool> {
-    let value = condition.value.to_lowercase();
-    let compare = |text: &str| {
-        let text = text.to_lowercase();
-        match condition.operator {
-            Operator::Contains => text.contains(&value),
-            Operator::Equals => text == value,
+const RUN_RULES_BATCH_SIZE: usize = 100;
+
+struct CompiledCondition<'a> {
+    field: Field,
+    operator: Operator,
+    raw_value: &'a str,
+    value_lower: String,
+    expected_attachment: bool,
+}
+
+struct CompiledRule<'a> {
+    match_mode: MatchMode,
+    conditions: Vec<CompiledCondition<'a>>,
+    actions: &'a [Action],
+}
+
+fn compile_rules(rules: &[Rule]) -> Vec<CompiledRule<'_>> {
+    rules
+        .iter()
+        .map(|rule| CompiledRule {
+            match_mode: rule.match_mode,
+            conditions: rule
+                .conditions
+                .iter()
+                .map(|condition| CompiledCondition {
+                    field: condition.field,
+                    operator: condition.operator,
+                    raw_value: condition.value.as_str(),
+                    value_lower: condition.value.to_lowercase(),
+                    expected_attachment: condition.value == "true",
+                })
+                .collect(),
+            actions: &rule.actions,
+        })
+        .collect()
+}
+
+struct CandidateMatchCache<'a> {
+    candidate: &'a Candidate,
+    sender_lower: Option<String>,
+    sender_address_lower: Option<String>,
+    recipients_lower: Option<Vec<(String, String)>>,
+    subject_lower: Option<String>,
+    body_lower: Option<Option<String>>,
+}
+
+impl<'a> CandidateMatchCache<'a> {
+    fn new(candidate: &'a Candidate) -> Self {
+        Self {
+            candidate,
+            sender_lower: None,
+            sender_address_lower: None,
+            recipients_lower: None,
+            subject_lower: None,
+            body_lower: None,
         }
-    };
+    }
+}
+
+#[inline]
+fn compare_lower(text_lower: &str, condition: &CompiledCondition<'_>) -> bool {
+    match condition.operator {
+        Operator::Contains => text_lower.contains(&condition.value_lower),
+        Operator::Equals => text_lower == condition.value_lower,
+    }
+}
+
+fn condition_applies(
+    condition: &CompiledCondition<'_>,
+    cache: &mut CandidateMatchCache<'_>,
+) -> Option<bool> {
     Some(match condition.field {
-        Field::Account => candidate.account == condition.value,
-        Field::Sender => compare(&candidate.sender_address) || compare(&candidate.sender),
-        Field::Recipient => candidate
-            .recipients
-            .iter()
-            .any(|entry| compare(&entry.address) || compare(&entry.name)),
-        Field::Subject => compare(&candidate.subject),
-        Field::Body => compare(candidate.body.as_deref()?),
-        Field::HasAttachment => candidate.has_attachment? == (condition.value == "true"),
+        Field::Account => cache.candidate.account == condition.raw_value,
+        Field::Sender => {
+            let addr = cache
+                .sender_address_lower
+                .get_or_insert_with(|| cache.candidate.sender_address.to_lowercase());
+            if compare_lower(addr, condition) {
+                return Some(true);
+            }
+            let name = cache
+                .sender_lower
+                .get_or_insert_with(|| cache.candidate.sender.to_lowercase());
+            compare_lower(name, condition)
+        }
+        Field::Recipient => {
+            let recipients = cache.recipients_lower.get_or_insert_with(|| {
+                cache
+                    .candidate
+                    .recipients
+                    .iter()
+                    .map(|entry| (entry.address.to_lowercase(), entry.name.to_lowercase()))
+                    .collect()
+            });
+            recipients.iter().any(|(addr, name)| {
+                compare_lower(addr, condition) || compare_lower(name, condition)
+            })
+        }
+        Field::Subject => {
+            let subject = cache
+                .subject_lower
+                .get_or_insert_with(|| cache.candidate.subject.to_lowercase());
+            compare_lower(subject, condition)
+        }
+        Field::Body => {
+            let body = cache
+                .body_lower
+                .get_or_insert_with(|| cache.candidate.body.as_deref().map(str::to_lowercase));
+            compare_lower(body.as_deref()?, condition)
+        }
+        Field::HasAttachment => cache.candidate.has_attachment? == condition.expected_attachment,
     })
 }
 
-fn matches(rule: &Rule, candidate: &Candidate) -> Option<bool> {
+fn matches(rule: &CompiledRule<'_>, cache: &mut CandidateMatchCache<'_>) -> Option<bool> {
     let all = matches!(rule.match_mode, MatchMode::All);
     let mut pending = false;
     for condition in &rule.conditions {
-        match condition_applies(condition, candidate) {
+        match condition_applies(condition, cache) {
             Some(result) if result != all => return Some(result),
             Some(_) => {}
             None => pending = true,
@@ -312,10 +404,16 @@ struct Outcome {
     updated: bool,
 }
 
-fn evaluate(db: &Connection, rules: &[Rule], candidate: &Candidate) -> Result<Option<Outcome>> {
+fn evaluate(
+    db: &Connection,
+    rules: &[CompiledRule<'_>],
+    candidate: &Candidate,
+    move_folder_cache: &mut HashMap<(String, String), bool>,
+) -> Result<Option<Outcome>> {
+    let mut cache = CandidateMatchCache::new(candidate);
     let mut matching = Vec::new();
     for rule in rules {
-        match matches(rule, candidate) {
+        match matches(rule, &mut cache) {
             Some(true) => matching.push(rule),
             Some(false) => {}
             None => return Ok(None),
@@ -332,15 +430,27 @@ fn evaluate(db: &Connection, rules: &[Rule], candidate: &Candidate) -> Result<Op
             .any(|action| matches!(action, Action::MuteNotification))
     });
     for rule in matching {
-        for action in &rule.actions {
+        for action in rule.actions {
             let mutation = match action {
                 Action::MuteNotification => continue,
                 Action::MarkRead => Mutation::Read { value: true },
                 Action::Star => Mutation::Star { value: true },
                 Action::Delete => Mutation::Delete,
                 Action::Move { folder_id } => {
-                    let same_account = db.query_row("SELECT EXISTS(SELECT 1 FROM folders WHERE id=?1 AND account_id=?2 AND selectable=1)",
-                        params![folder_id,candidate.account], |row| row.get::<_,bool>(0))?;
+                    let key = (folder_id.clone(), candidate.account.clone());
+                    let same_account = if let Some(&cached) = move_folder_cache.get(&key) {
+                        cached
+                    } else {
+                        let mut check = db.prepare_cached(
+                            "SELECT EXISTS(SELECT 1 FROM folders WHERE id=?1 AND account_id=?2 AND selectable=1)",
+                        )?;
+                        let exists = check
+                            .query_row(params![folder_id, candidate.account], |row| {
+                                row.get::<_, bool>(0)
+                            })?;
+                        move_folder_cache.insert(key, exists);
+                        exists
+                    };
                     if !same_account {
                         continue;
                     }
@@ -376,6 +486,7 @@ impl MailSync {
             self.database.with_connection(|db| {
                 let transaction = db.transaction()?;
                 let rules = read_rules(&transaction, true)?;
+                let compiled = compile_rules(&rules);
                 let candidates = {
                     let mut statement = transaction.prepare(&format!(
                         "{CANDIDATES}
@@ -393,18 +504,22 @@ impl MailSync {
                 let mut messages = Vec::new();
                 let mut updated = false;
                 let mut seen_ids = HashSet::new();
+                let mut move_folder_cache = HashMap::new();
                 for candidate in candidates {
                     if !seen_ids.insert(candidate.id.clone()) {
                         continue;
                     }
-                    let Some(outcome) = evaluate(&transaction, &rules, &candidate)? else {
+                    let Some(outcome) =
+                        evaluate(&transaction, &compiled, &candidate, &mut move_folder_cache)?
+                    else {
                         continue;
                     };
                     updated |= outcome.updated;
-                    transaction.execute(
-                        "UPDATE messages SET rule_evaluated=1,is_arrival=0 WHERE id=?1",
-                        [&candidate.id],
-                    )?;
+                    transaction
+                        .prepare_cached(
+                            "UPDATE messages SET rule_evaluated=1,is_arrival=0 WHERE id=?1",
+                        )?
+                        .execute([&candidate.id])?;
                     if let Some(since) = auto_since {
                         enqueue_auto_arrival(&transaction, &candidate.id, since)?;
                     }
@@ -460,23 +575,26 @@ impl MailSync {
         if rules.is_empty() {
             return Ok(result);
         }
+        let compiled = compile_rules(&rules);
         let mut body_connection_failed = false;
-        for id in ids {
-            let mut outcome = self.apply_folder_rules(&rules, folder_id, &id)?;
-            if outcome.is_none() && !body_connection_failed {
-                match self.raw_message(&id).await {
-                    Ok(_) => outcome = self.apply_folder_rules(&rules, folder_id, &id)?,
-                    Err(
-                        CoreError::Network(_)
-                        | CoreError::Authentication(_)
-                        | CoreError::ReauthorizationRequired(_),
-                    ) => body_connection_failed = true,
-                    Err(_) => {}
+        for chunk in ids.chunks(RUN_RULES_BATCH_SIZE) {
+            let outcomes = self.apply_folder_rules_batch(&compiled, folder_id, chunk)?;
+            for (id, mut outcome) in outcomes {
+                if outcome.is_none() && !body_connection_failed {
+                    match self.raw_message(&id).await {
+                        Ok(_) => outcome = self.apply_folder_rules(&compiled, folder_id, &id)?,
+                        Err(
+                            CoreError::Network(_)
+                            | CoreError::Authentication(_)
+                            | CoreError::ReauthorizationRequired(_),
+                        ) => body_connection_failed = true,
+                        Err(_) => {}
+                    }
                 }
-            }
-            match outcome {
-                Some(outcome) => result.matched += usize::from(outcome.matched),
-                None => result.skipped += 1,
+                match outcome {
+                    Some(outcome) => result.matched += usize::from(outcome.matched),
+                    None => result.skipped += 1,
+                }
             }
         }
         self.database
@@ -486,25 +604,53 @@ impl MailSync {
         Ok(result)
     }
 
+    fn apply_folder_rules_batch(
+        &self,
+        rules: &[CompiledRule<'_>],
+        folder: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, Option<Outcome>)>> {
+        self.database.with_connection(|db| {
+            let transaction = db.transaction()?;
+            let candidate_sql = format!("{CANDIDATES} AND f.id=?1 AND m.id=?2");
+            let mut move_folder_cache = HashMap::new();
+            let mut outcomes = Vec::with_capacity(ids.len());
+            for id in ids {
+                let candidate = transaction
+                    .prepare_cached(&candidate_sql)?
+                    .query_row(params![folder, id], read_candidate)
+                    .optional()?;
+                let outcome = match candidate {
+                    Some(candidate) => {
+                        evaluate(&transaction, rules, &candidate, &mut move_folder_cache)?
+                    }
+                    None => Some(Outcome::default()),
+                };
+                outcomes.push((id.clone(), outcome));
+            }
+            transaction.commit()?;
+            Ok(outcomes)
+        })
+    }
+
     fn apply_folder_rules(
         &self,
-        rules: &[Rule],
+        rules: &[CompiledRule<'_>],
         folder: &str,
         id: &str,
     ) -> Result<Option<Outcome>> {
         self.database.with_connection(|db| {
             let transaction = db.transaction()?;
+            let candidate_sql = format!("{CANDIDATES} AND f.id=?1 AND m.id=?2");
             let candidate = transaction
-                .query_row(
-                    &format!("{CANDIDATES} AND f.id=?1 AND m.id=?2"),
-                    params![folder, id],
-                    read_candidate,
-                )
+                .prepare_cached(&candidate_sql)?
+                .query_row(params![folder, id], read_candidate)
                 .optional()?;
             let Some(candidate) = candidate else {
                 return Ok(Some(Outcome::default()));
             };
-            let outcome = evaluate(&transaction, rules, &candidate)?;
+            let mut move_folder_cache = HashMap::new();
+            let outcome = evaluate(&transaction, rules, &candidate, &mut move_folder_cache)?;
             transaction.commit()?;
             Ok(outcome)
         })

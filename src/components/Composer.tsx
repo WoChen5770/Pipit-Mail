@@ -215,7 +215,11 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
   const [closeError, setCloseError] = useState("");
   const [attachmentToRemove, setAttachmentToRemove] = useState<{ id: string; filename: string } | null>(null);
   const [preSendIssues, setPreSendIssues] = useState<PreSendIssue[] | null>(null);
-  const preferences = useAppStore((state) => state.preferences);
+  const preferences = useAppStore(useShallow((state) => ({
+    draft_autosave_enabled: state.preferences.draft_autosave_enabled,
+    draft_autosave_interval_seconds: state.preferences.draft_autosave_interval_seconds,
+    pre_send_checks_enabled: state.preferences.pre_send_checks_enabled,
+  })));
   const autosaveDelay = draftAutosaveDelay(preferences);
   const input = draft.recipient_input ?? emptyRecipientInput;
   const [showCc, setShowCc] = useState(() => Boolean(draft.cc.length || input.cc));
@@ -696,6 +700,7 @@ export function Outbox({ onEdit, onHeldResolved }: { onEdit: (editor: DraftEdito
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const revision = useWorkspace((state) => state.revision);
   const { accounts, setError } = useAppStore(useShallow((state) => ({ accounts: state.accounts, setError: state.setError })));
+  const accountById = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts]);
   useEffect(() => {
     if (!native) return;
     let live = true;
@@ -721,7 +726,7 @@ export function Outbox({ onEdit, onHeldResolved }: { onEdit: (editor: DraftEdito
       {items.map((item) => {
         const holding = item.state === "holding";
         const active = item.state === "sending" || item.state === "preparing";
-        const account = accounts.find((account) => account.id === item.account_id);
+        const account = accountById.get(item.account_id);
         const recipients = [...item.draft.to, ...item.draft.cc, ...item.draft.bcc];
         const firstRecipient = recipients[0]?.address;
         const statusKey = mailStates.get(item.state);
