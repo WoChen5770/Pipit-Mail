@@ -2,7 +2,7 @@ import { t, useI18n } from "../lib/i18n";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUpRight, ChevronRight, Clock, ListRestart, ListTodo, LoaderCircle, MailOpen, Newspaper, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronRight, Clock, ListTodo, LoaderCircle, MailOpen, Newspaper, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { selectedEmailAiModel } from "../lib/email-ai-context";
 import { digestCategories, digestCategoryOrder, dateRangeError, groupDigests, summaryTextNodes, todayRange, type DigestedItem } from "../lib/email-ai-summary";
@@ -164,6 +164,9 @@ function SummaryRangeContent({ filter, accounts, collapsed, toggleCategory, open
   const workRunning = Boolean(summary.progress?.running);
   const overview = summary.overview;
   const showOverview = summary.overviewOpen && Boolean(overview.pending || overview.error || overview.sections?.length);
+  const progressTotal = summary.progress?.total ?? 0;
+  const progressCompleted = summary.progress?.completed ?? 0;
+  const progressPercent = progressTotal > 0 ? Math.min(100, Math.round((progressCompleted / progressTotal) * 100)) : 0;
 
   const mutateRef = useRef<(ids: string[], action: Mutation, deletion?: MailDeletionDetails) => Promise<boolean>>(async () => false);
   const mutate = async (ids: string[], action: Mutation, deletion?: MailDeletionDetails) => {
@@ -238,44 +241,64 @@ function SummaryRangeContent({ filter, accounts, collapsed, toggleCategory, open
         })}
       </div>}
     </section>}
-    <div className="ai-summary-toolbar" role="group" aria-label={t("summary.categoryControls")}>
-      <button type="button" className="digest-category" aria-pressed={categoryFilter === null} onClick={() => onCategoryChange(null)}>
-        {t("mail.all")} <strong>{formatNumber(digestedCount)}</strong>
-      </button>
-      {digestCategoryOrder.map((category) => <button type="button" key={category} className="digest-category" data-category={category}
-        aria-pressed={categoryFilter === category} onClick={() => onCategoryChange(category)}>
-        {t(digestCategories[category])} <strong>{formatNumber(groups.get(category)?.length ?? 0)}</strong>
-      </button>)}
-      {canGenerate && items.length > 0 && <Dropdown.Root>
-        <Dropdown.Trigger asChild>
-          <button type="button" className="digest-category ai-summary-batch-trigger" aria-label={t("summary.generateSummaries")} title={t("summary.generateSummaries")} disabled={workRunning}>
-            <ListRestart size={15} aria-hidden="true" />
-          </button>
-        </Dropdown.Trigger>
-        <Dropdown.Portal>
-          <Dropdown.Content className="mail-menu ai-summary-batch-menu" align="start" sideOffset={5} collisionPadding={8}>
-            <Dropdown.Label className="px-2.5 py-1.5 text-xs text-muted-foreground">{t("summary.chooseScope")}</Dropdown.Label>
-            <Dropdown.Item className="mail-menu-item select-menu-item" disabled={!missing.length}
-              onSelect={() => void summary.runBatch(false)}>
-              {t("summary.fillMissing")} <span className="text-muted-foreground tabular-nums">{plural(missing.length, "reader.groupCountOne", "reader.groupCount", { count: formatNumber(missing.length) })}</span>
-            </Dropdown.Item>
-            <Dropdown.Item className="mail-menu-item select-menu-item" aria-describedby="ai-summary-batch-note"
-              onSelect={() => void summary.runBatch(true)}>
-              {t("summary.regenerateAll")} <span className="text-muted-foreground tabular-nums">{plural(items.length, "reader.groupCountOne", "reader.groupCount", { count: formatNumber(items.length) })}</span>
-            </Dropdown.Item>
-            <p id="ai-summary-batch-note" className="px-2.5 py-1.5 text-xs text-muted-foreground">{t("summary.tokenWarning")}</p>
-          </Dropdown.Content>
-        </Dropdown.Portal>
-      </Dropdown.Root>}
+    <div className="ai-summary-toolbar">
+      <div className="ai-summary-category-filters" role="group" aria-label={t("summary.categoryControls")}>
+        <button type="button" className="digest-category" aria-pressed={categoryFilter === null} onClick={() => onCategoryChange(null)}>
+          {t("mail.all")} <strong>{formatNumber(digestedCount)}</strong>
+        </button>
+        {digestCategoryOrder.map((category) => <button type="button" key={category} className="digest-category" data-category={category}
+          aria-pressed={categoryFilter === category} onClick={() => onCategoryChange(category)}>
+          {t(digestCategories[category])} <strong>{formatNumber(groups.get(category)?.length ?? 0)}</strong>
+        </button>)}
+      </div>
+      {canGenerate && items.length > 0 && <div className="ai-summary-batch-actions" role="group" aria-label={t("summary.generateSummaries")}>
+        <Dropdown.Root>
+          <Dropdown.Trigger asChild>
+            <button type="button" className="ai-summary-batch-trigger" disabled={workRunning}>
+              {workRunning ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
+                : missing.length ? <Sparkles size={14} aria-hidden="true" /> : <RefreshCw size={14} aria-hidden="true" />}
+              <span>{workRunning ? t("summary.generating") : missing.length ? t("summary.fillMissing") : t("summary.regenerateAll")}</span>
+              {!workRunning && missing.length > 0 && <span className="ai-summary-batch-count">{formatNumber(missing.length)}</span>}
+              {!workRunning && <ChevronDown size={14} className="ai-summary-batch-chevron" aria-hidden="true" />}
+            </button>
+          </Dropdown.Trigger>
+          <Dropdown.Portal>
+            <Dropdown.Content className="mail-menu ai-summary-batch-menu" align="end" sideOffset={5} collisionPadding={8}>
+              <Dropdown.Label className="px-2.5 py-1.5 text-xs text-muted-foreground">{t("summary.chooseScope")}</Dropdown.Label>
+              <Dropdown.Item className="mail-menu-item select-menu-item" disabled={!missing.length}
+                onSelect={() => void summary.runBatch(false)}>
+                <span className="flex min-w-0 items-center gap-2"><Sparkles size={14} aria-hidden="true" />{t("summary.fillMissing")}</span>
+                <span className="text-muted-foreground tabular-nums">{plural(missing.length, "reader.groupCountOne", "reader.groupCount", { count: formatNumber(missing.length) })}</span>
+              </Dropdown.Item>
+              <Dropdown.Item className="mail-menu-item select-menu-item" aria-describedby="ai-summary-batch-note"
+                onSelect={() => void summary.runBatch(true)}>
+                <span className="flex min-w-0 items-center gap-2"><RefreshCw size={14} aria-hidden="true" />{t("summary.regenerateAll")}</span>
+                <span className="text-muted-foreground tabular-nums">{plural(items.length, "reader.groupCountOne", "reader.groupCount", { count: formatNumber(items.length) })}</span>
+              </Dropdown.Item>
+              <p id="ai-summary-batch-note" className="px-2.5 py-1.5 text-xs text-muted-foreground">{t("summary.tokenWarning")}</p>
+            </Dropdown.Content>
+          </Dropdown.Portal>
+        </Dropdown.Root>
+      </div>}
     </div>
-    {summary.progress && <div className="ai-summary-status">
-      <p role="status">{summary.progress.running && summary.progress.cancelled ? t("summary.cancelling") : summary.progress.cancelled ? t("summary.cancelled") : t("summary.progress")}
-        {summary.progress.total > 0 && t("summary.progressCount", { completed: formatNumber(summary.progress.completed), total: formatNumber(summary.progress.total) })}</p>
-      {workRunning && <>
-        <progress aria-label={t("summary.progressLabel")} max={Math.max(1, summary.progress.total)} value={summary.progress.completed} />
-        <Button size="sm" variant="outline" disabled={summary.progress.cancelled} onClick={summary.cancelBatch}>{t("common.cancel")}</Button>
-      </>}
-    </div>}
+    {summary.progress && workRunning && <section className="ai-summary-progress" aria-busy="true" data-cancelling={summary.progress.cancelled || undefined}>
+      <div className="ai-summary-progress-header">
+        <p role="status" className="ai-summary-progress-status">
+          <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
+          <strong>{summary.progress.cancelled ? t("summary.cancelling") : t("summary.progress")}</strong>
+          {progressTotal > 0 && <span>{t("summary.progressCount", { completed: formatNumber(progressCompleted), total: formatNumber(progressTotal) })}</span>}
+        </p>
+        <div className="ai-summary-progress-actions">
+          {progressTotal > 0 && <span className="ai-summary-progress-percent">{progressPercent}%</span>}
+          <Button size="sm" variant="outline" className="ai-summary-progress-cancel" disabled={summary.progress.cancelled} onClick={summary.cancelBatch}>{t("common.cancel")}</Button>
+        </div>
+      </div>
+      <div className="ai-summary-progress-track" role="progressbar" aria-label={t("summary.progressLabel")}
+        aria-valuemin={0} aria-valuemax={progressTotal > 0 ? progressTotal : undefined} aria-valuenow={progressTotal > 0 ? progressCompleted : undefined}
+        data-indeterminate={progressTotal === 0 || undefined}>
+        <span className="ai-summary-progress-fill" style={{ width: progressTotal > 0 ? `${progressPercent}%` : undefined }} />
+      </div>
+    </section>}
     {(summary.runError || summary.loadError) && <p className="email-ai-notice" role="alert">{summary.runError || summary.loadError}</p>}
     {categoryFilter && !groups.get(categoryFilter)?.length && <p role="status" className="ai-summary-status">{t("summary.categoryEmpty", { category: t(digestCategories[categoryFilter]) })}</p>}
     {visibleCategories.map((category) => {

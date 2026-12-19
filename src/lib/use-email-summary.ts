@@ -164,15 +164,16 @@ export function useEmailSummary(filter: SummaryFilter, visible: boolean) {
       const configurationVersion = useEmailAiStore.getState().settings.summarization_version;
       const result = await command("run_email_summary", { filter, runId: run.id, configurationVersion, regenerate, onProgress });
       if (!mounted.current) return;
-      setProgress({ completed, total, running: false, cancelled: run.cancelled || result.cancelled });
       await refresh();
       if (!run.cancelled && !result.cancelled && snapshot.current?.some((item) => item.digest)) void generateOverview();
     } catch (error) {
       if (!mounted.current) return;
-      setProgress({ completed, total, running: false, cancelled: run.cancelled });
       if (!run.cancelled) setRunError((error as Error).message);
     } finally {
-      if (batchRun.current === run) batchRun.current = null;
+      if (batchRun.current === run) {
+        batchRun.current = null;
+        if (mounted.current) setProgress(null);
+      }
     }
   };
 
