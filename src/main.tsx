@@ -10,6 +10,7 @@ import "./styles.css";
 declare global {
   interface Window {
     __PIPIT_INITIAL_BOOTSTRAP__?: Bootstrap;
+    __PIPIT_MACOS_TITLE_BAR__?: boolean;
   }
 }
 

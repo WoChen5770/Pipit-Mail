@@ -5,6 +5,8 @@ mod contact_commands;
 mod desktop;
 mod draft_commands;
 mod email_ai_commands;
+#[cfg(target_os = "macos")]
+mod macos_titlebar;
 mod mail_commands;
 mod rule_commands;
 mod todo_commands;
@@ -209,6 +211,8 @@ pub(crate) fn create_main_window(
     let main_window = main_window
         .decorations(false)
         .initialization_script("window.__PIPIT_WINDOWS_TITLE_BAR__ = true;");
+    #[cfg(target_os = "macos")]
+    let main_window = main_window.initialization_script("window.__PIPIT_MACOS_TITLE_BAR__ = true;");
     let main_window = main_window
         .on_new_window(move |url, _| {
             if matches!(url.scheme(), "https" | "http" | "mailto")
@@ -237,6 +241,10 @@ pub(crate) fn create_main_window(
     #[cfg(target_os = "windows")]
     if let Err(error) = windows_titlebar::attach(&main_window) {
         eprintln!("Could not enable the Windows snap layout button: {error}");
+    }
+    #[cfg(target_os = "macos")]
+    if let Err(error) = macos_titlebar::attach(&main_window) {
+        eprintln!("Could not hide the native macOS window buttons: {error}");
     }
     desktop::schedule_initial_reveal_fallback(app);
     Ok(main_window)

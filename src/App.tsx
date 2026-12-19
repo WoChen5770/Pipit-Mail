@@ -8,6 +8,7 @@ import { ArrowLeft, Send, Undo2 } from "lucide-react";
 import { Reader, type ReplyMode } from "./components/Reader";
 import { Button } from "./components/ui/button";
 import { Dialog } from "./components/ui/dialog";
+import { MacWindowControls } from "./components/MacWindowControls";
 import { MailboxPanes } from "./components/MessageList";
 import { Sidebar } from "./components/Sidebar";
 import { WindowsTitleBar } from "./components/WindowsTitleBar";
@@ -482,7 +483,8 @@ export function App() {
     () => <ResizeHandle pane="list_width" width={listWidth} min={MIN_LIST} max={listMax} onResize={resizeList} onSave={saveListWidth} />,
     [listMax, listWidth, resizeList, saveListWidth],
   );
-  const workspace = <div ref={workspaceRef} className="workspace" data-macos-titlebar={native && navigator.platform.startsWith("Mac") ? "" : undefined}>
+  const macWindowControls = native && window.__PIPIT_MACOS_TITLE_BAR__ === true;
+  const workspace = <div ref={workspaceRef} className="workspace" data-macos-titlebar={macWindowControls ? "" : undefined}>
     <Sidebar width={sidebarWidth} pendingTodoCount={pendingTodoCount} onCompose={openNewComposer} />
     <ResizeHandle pane="sidebar_width" width={sidebarWidth} min={MIN_SIDEBAR} max={sidebarMax} onResize={resizeSidebar} onSave={saveSidebarWidth} />
     <div className="workspace-content" data-crossfade-surface="workspace">
@@ -533,7 +535,8 @@ export function App() {
       onTick={pruneExpiredHeldSends} onUndo={undoHeldSend} onSendNow={sendHeldNow} />}
     {error && !settingsOpen && <div role="alert" className="app-error"><span>{error}</span><button className="text-muted-foreground" aria-label={t("workspace.dismissNotice")} onClick={() => setError(null)}>×</button></div>}
   </div>;
-  return native && "__PIPIT_WINDOWS_TITLE_BAR__" in window
-    ? <div className="windows-shell"><WindowsTitleBar />{workspace}</div>
-    : workspace;
+  if (native && "__PIPIT_WINDOWS_TITLE_BAR__" in window) {
+    return <div className="windows-shell"><WindowsTitleBar />{workspace}</div>;
+  }
+  return <>{macWindowControls && <MacWindowControls />}{workspace}</>;
 }

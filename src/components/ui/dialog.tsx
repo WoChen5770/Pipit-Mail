@@ -19,7 +19,7 @@ export function Dialog(props: { open: boolean; onOpenChange: (open: boolean) => 
           onEscapeKeyDown={onEscapeKeyDown}
           onCloseAutoFocus={onCloseAutoFocus}
           onInteractOutside={(event) => {
-            if (event.target instanceof Element && event.target.closest(".window-titlebar")) event.preventDefault();
+            if (event.target instanceof Element && event.target.closest(".window-titlebar, .mac-window-controls")) event.preventDefault();
           }}
           onOpenAutoFocus={variant === "settings" ? (event) => event.preventDefault() : undefined}
           className={variant === "settings" ? "settings-dialog dialog-surface" : `dialog-panel dialog-surface ${panel}`}

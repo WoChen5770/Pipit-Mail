@@ -896,6 +896,8 @@ export const en = {
 
   "window.close": "Close window",
   "window.controls": "Window controls",
+  "window.enterFullScreen": "Enter Full Screen",
+  "window.exitFullScreen": "Exit Full Screen",
   "window.maximize": "Maximize window",
   "window.minimize": "Minimize window",
   "window.operationFailed": "Could not perform the window action",

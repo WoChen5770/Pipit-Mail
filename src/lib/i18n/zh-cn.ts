@@ -894,6 +894,8 @@ export const zhCn = {
 
   "window.close": "关闭窗口",
   "window.controls": "窗口控制",
+  "window.enterFullScreen": "进入全屏",
+  "window.exitFullScreen": "退出全屏",
   "window.maximize": "最大化窗口",
   "window.minimize": "最小化窗口",
   "window.operationFailed": "无法执行窗口操作",
