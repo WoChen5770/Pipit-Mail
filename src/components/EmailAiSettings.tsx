@@ -14,7 +14,7 @@ import { Button } from "./ui/button";
 import { Select } from "./ui/select";
 
 const pages = {
-  models: { title: "settings.models", description: "emailAi.modelsDescription" },
+  models: { title: "settings.models", description: null },
   translation: { title: "settings.translation", description: "emailAi.translationDescription" },
   summary: { title: "settings.summary", description: "emailAi.summaryDescription" },
 } as const;
@@ -62,7 +62,7 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
   const dedicatedProvider = dedicatedTranslationProvider(settings);
   const hasTranslation = translationService === "ai_model" ? hasSelection : Boolean(builtinProvider || dedicatedProvider?.has_api_key);
   const title = t(pages[page].title);
-  const description = t(pages[page].description);
+  const description = pages[page].description ? t(pages[page].description) : null;
   const feature = page === "translation" ? "translation_enabled" : "summarization_enabled";
   const canEnable = page === "translation" ? hasTranslation : hasSelection;
   const ready = loaded && !loadError;
@@ -168,12 +168,12 @@ export function EmailAiSettings({ page }: { page: EmailAiSettingsPage }) {
   };
 
   return <section className="settings-section email-ai-settings">
-    {page !== "models" && <header className="settings-section-heading">
+    <header className="settings-section-heading">
       <div>
         <h2>{title}</h2>
-        <p>{description}</p>
+        {description && <p>{description}</p>}
       </div>
-    </header>}
+    </header>
     {!loaded && <p role="status" className="settings-help">{t("emailAi.readingSettings")}</p>}
     {loadError && <div className="settings-card settings-card-padded">
       <p role="alert" className="email-ai-notice">{loadError}</p>
