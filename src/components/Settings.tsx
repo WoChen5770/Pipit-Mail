@@ -41,7 +41,7 @@ function Toggle({ label, description, checked, onChange }: { label: string; desc
 
 export function Settings() {
   const { language, t, formatInterval } = useI18n();
-  const { settingsOpen, settingsMailPage, setSettingsOpen, preferences, updatePreferences, error, setError } = useAppStore(useShallow((state) => ({
+  const { settingsOpen, settingsMailPage, setSettingsOpen, preferences, updatePreferences, error, setError, appVersion } = useAppStore(useShallow((state) => ({
     settingsOpen: state.settingsOpen,
     settingsMailPage: state.settingsMailPage,
     setSettingsOpen: state.setSettingsOpen,
@@ -49,6 +49,7 @@ export function Settings() {
     updatePreferences: state.updatePreferences,
     error: state.error,
     setError: state.setError,
+    appVersion: state.bootstrap?.version,
   })));
   const [tab, setTab] = useState<Tab>("appearance");
   useEffect(() => {
@@ -79,7 +80,7 @@ export function Settings() {
         </div>
         <div className="settings-nav-foot">
           <span>Pipit Mail</span>
-          <span>v0.1.0</span>
+          {appVersion && <span>v{appVersion}</span>}
         </div>
       </aside>
       <div className="settings-content" data-crossfade-surface="settings">
