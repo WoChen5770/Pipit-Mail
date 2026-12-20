@@ -24,6 +24,7 @@ const defaultPreferences: Preferences = {
   close_to_tray: true,
   close_to_tray_hint_shown: false,
   notifications_muted: false,
+  auto_check_updates: true,
   gmail_client_id: "",
   outlook_client_id: "",
   sidebar_width: 232,

@@ -15,6 +15,7 @@ import { AccountSettingsList } from "./Accounts";
 import { Signatures } from "./Signatures";
 import { Rules } from "./Rules";
 import { EmailAiSettings, type EmailAiSettingsPage } from "./EmailAiSettings";
+import { UpdateVersionButton } from "./UpdateVersionButton";
 
 type Tab = "appearance" | "reading" | "sync" | "accounts" | "signatures" | "rules" | EmailAiSettingsPage;
 const groups: { label: MessageKey; tabs: { id: Tab; label: MessageKey; icon: typeof Palette }[] }[] = [
@@ -80,7 +81,7 @@ export function Settings() {
         </div>
         <div className="settings-nav-foot">
           <span>Pipit Mail</span>
-          {appVersion && <span>v{appVersion}</span>}
+          <UpdateVersionButton version={appVersion ?? ""} />
         </div>
       </aside>
       <div className="settings-content" data-crossfade-surface="settings">

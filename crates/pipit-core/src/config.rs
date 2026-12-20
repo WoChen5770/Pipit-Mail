@@ -207,6 +207,8 @@ pub struct Preferences {
     pub close_to_tray: bool,
     pub close_to_tray_hint_shown: bool,
     pub notifications_muted: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     pub gmail_client_id: String,
     pub outlook_client_id: String,
     pub sidebar_width: u32,
@@ -282,6 +284,7 @@ impl Default for Preferences {
             close_to_tray: true,
             close_to_tray_hint_shown: false,
             notifications_muted: false,
+            auto_check_updates: true,
             gmail_client_id: String::new(),
             outlook_client_id: String::new(),
             sidebar_width: 232,
@@ -344,6 +347,19 @@ mod tests {
             .contains("ui_language = \"en\""));
         let restarted = DataPaths::initialize(temp.path()).unwrap();
         assert_eq!(restarted.preferences().unwrap().ui_language, UiLanguage::En);
+    }
+
+    #[test]
+    fn automatic_update_checks_default_on_for_new_and_legacy_profiles() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = DataPaths::initialize(temp.path()).unwrap();
+        assert!(paths.preferences().unwrap().auto_check_updates);
+
+        fs::write(&paths.config, "ui_style = \"quiet_paper\"\n").unwrap();
+        assert!(paths.preferences().unwrap().auto_check_updates);
+
+        let disabled: Preferences = toml::from_str("auto_check_updates = false\n").unwrap();
+        assert!(!disabled.auto_check_updates);
     }
 
     #[test]

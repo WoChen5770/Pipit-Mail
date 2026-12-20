@@ -10,6 +10,7 @@ mod macos_titlebar;
 mod mail_commands;
 mod rule_commands;
 mod todo_commands;
+mod update_detection;
 #[cfg(target_os = "windows")]
 mod windows_titlebar;
 
@@ -47,6 +48,7 @@ struct AppState {
     tray_suspend: desktop::TraySuspendState,
     pending_message_activation: std::sync::Mutex<Option<String>>,
     todos: todo_commands::TodoRuntime,
+    update_detection: update_detection::UpdateDetection,
 }
 
 impl AppState {
@@ -161,12 +163,14 @@ fn save_preferences(
     preferences.normalize_sync_intervals();
     state.paths.save_preferences(&preferences)?;
     state.mail.set_sync_intervals(&preferences);
+    let auto_check_updates = preferences.auto_check_updates;
     let language_changed = current.ui_language != preferences.ui_language;
     let style_changed = current.ui_style != preferences.ui_style;
     let next_style = preferences.ui_style;
     *current = preferences;
     i18n::set_language(current.ui_language);
     drop(current);
+    state.update_detection.set_auto_check(auto_check_updates);
     if language_changed {
         desktop::refresh_tray_language(&app);
     }
@@ -269,12 +273,12 @@ pub fn run() {
             i18n::set_language(preferences.ui_language);
             let database = std::sync::Arc::new(Database::open(&paths.database)?);
             let blobs = BlobStore::new(paths.clone(), database.clone());
-            let model_secrets =
-                std::sync::Arc::new(OsSecretStore::new_model(&app.config().identifier));
+            let secrets: std::sync::Arc<dyn SecretStore> =
+                std::sync::Arc::new(OsSecretStore::new(&app.config().identifier));
             let accounts = std::sync::Arc::new(Accounts::new(
                 database.clone(),
                 blobs.clone(),
-                std::sync::Arc::new(OsSecretStore::new(&app.config().identifier)),
+                secrets.clone(),
             )?);
             let search =
                 SearchHandle::start(paths.search_index.clone(), database.clone(), blobs.clone())?;
@@ -304,6 +308,11 @@ pub fn run() {
             pipit_core::compose::recover_outbox(&database)?;
             pipit_core::compose::recover_draft_editing(&database)?;
             mail.set_sync_intervals(&preferences);
+            let update_detection = update_detection::UpdateDetection::new(
+                &paths.root,
+                preferences.auto_check_updates,
+                Some(app.handle().clone()),
+            );
             app.manage(AppState {
                 paths,
                 database,
@@ -311,17 +320,19 @@ pub fn run() {
                 accounts,
                 mail: mail.clone(),
                 email_ai: std::sync::Mutex::new(None),
-                model_secrets,
+                model_secrets: secrets,
                 preferences: std::sync::Mutex::new(preferences),
                 exit: desktop::exit_state(),
                 quit_preparation: desktop::QuitPreparation::default(),
                 tray_suspend: desktop::TraySuspendState::default(),
                 pending_message_activation: std::sync::Mutex::new(None),
                 todos: todo_commands::TodoRuntime::default(),
+                update_detection,
             });
             let _main_window = create_main_window(app.handle())?;
             desktop::setup(app.handle())?;
             desktop::start_todo_reminders(app.handle());
+            update_detection::start_scheduler(app.handle().clone());
             let startup_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let background_app = startup_app.clone();
@@ -462,6 +473,9 @@ pub fn run() {
             rule_commands::delete_rule,
             rule_commands::reorder_rules,
             rule_commands::run_rules,
+            update_detection::get_update_detection_state,
+            update_detection::check_for_updates,
+            update_detection::mark_update_seen,
         ])
         .on_window_event(desktop::window_event)
         .build(context)

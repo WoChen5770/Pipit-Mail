@@ -2,7 +2,7 @@ import type { Todo, TodoFields, TodoSource } from "./todos";
 import { invoke, isTauri, type Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { DraftItemTarget, DraftListRequest, DraftMailbox, DraftPage, DraftPreview } from "./drafts";
-import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals } from "./types";
+import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals, UpdateDetectionState } from "./types";
 import type { AccountSignature, AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, DraftEditSession, DraftEditor, Outgoing, QueuedSend, Rule, RuleResult } from "./types";
 import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationProviderDraft, EmailTranslationService, EmailTranslationUpdate } from "./types";
 import type { EmailAiPrivacyRules } from "./types";
@@ -16,6 +16,9 @@ interface AccountDraft { id?: string; settings: AccountSettings; profile?: Setup
 interface Commands {
   get_bootstrap: { args: undefined; result: Bootstrap };
   save_preferences: { args: { preferences: Preferences }; result: void };
+  get_update_detection_state: { args: undefined; result: UpdateDetectionState };
+  check_for_updates: { args: undefined; result: UpdateDetectionState };
+  mark_update_seen: { args: { version: string }; result: UpdateDetectionState };
   get_email_ai_settings: { args: undefined; result: EmailAiSettings };
   save_email_ai_provider: { args: { draft: EmailAiProviderDraft }; result: EmailAiSettings };
   delete_email_ai_provider: { args: { id: string }; result: EmailAiSettings };
@@ -162,4 +165,9 @@ export async function command<K extends keyof Commands>(name: K, ...parameters: 
 export async function onCoreEvent(handler: (event: CoreEvent) => void) {
   if (!native) return () => {};
   return listen<CoreEvent>("pipit:event", (event) => handler(event.payload));
+}
+
+export async function onUpdateState(handler: (state: UpdateDetectionState) => void) {
+  if (!native) return () => {};
+  return listen<UpdateDetectionState>("pipit:update-state", (event) => handler(event.payload));
 }

@@ -19,6 +19,9 @@ use std::{
 use zeroize::Zeroizing;
 
 const SERVICE: &str = "io.pipit.mail";
+const UNIFIED_VAULT_PREFIX: &str = "secrets-v1:";
+const LEGACY_ACCOUNTS_VAULT_PREFIX: &str = "accounts-v1:";
+const LEGACY_MODEL_VAULT_PREFIX: &str = "email-ai-v1:";
 
 type Credentials = HashMap<String, HashMap<SecretKind, Zeroizing<String>>>;
 
@@ -53,6 +56,7 @@ impl OpenError {
 
 pub struct OsSecretStore {
     name: String,
+    legacy_names: Vec<String>,
     access: Mutex<Access>,
     #[cfg(test)]
     keychain: Option<SecKeychain>,
@@ -61,7 +65,11 @@ pub struct OsSecretStore {
 impl OsSecretStore {
     pub fn new(profile: &str) -> Self {
         Self {
-            name: format!("accounts-v1:{profile}"),
+            name: format!("{UNIFIED_VAULT_PREFIX}{profile}"),
+            legacy_names: vec![
+                format!("{LEGACY_ACCOUNTS_VAULT_PREFIX}{profile}"),
+                format!("{LEGACY_MODEL_VAULT_PREFIX}{profile}"),
+            ],
             access: Mutex::default(),
             #[cfg(test)]
             keychain: None,
@@ -69,12 +77,7 @@ impl OsSecretStore {
     }
 
     pub fn new_model(profile: &str) -> Self {
-        Self {
-            name: format!("email-ai-v1:{profile}"),
-            access: Mutex::default(),
-            #[cfg(test)]
-            keychain: None,
-        }
+        Self::new(profile)
     }
 
     fn with_vault<T>(&self, operation: impl FnOnce(&mut Vault) -> Result<T>) -> Result<T> {
@@ -94,7 +97,11 @@ impl OsSecretStore {
             };
         }
         match &mut *access {
-            Access::Open(vault) => operation(vault),
+            Access::Open(vault) => {
+                let result = operation(vault);
+                vault.needs_retry = result.is_err();
+                result
+            }
             Access::Failed(error) => Err(error.error()),
             Access::Unopened => unreachable!(),
         }
@@ -103,11 +110,11 @@ impl OsSecretStore {
     fn open(&self) -> std::result::Result<Vault, OpenError> {
         #[cfg(test)]
         if let Some(keychain) = &self.keychain {
-            return Vault::open(keychain.clone(), &self.name);
+            return Vault::open(keychain.clone(), &self.name, &self.legacy_names);
         }
         let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User)
             .map_err(|_| OpenError::Unavailable)?;
-        Vault::open(keychain, &self.name)
+        Vault::open(keychain, &self.name, &self.legacy_names)
     }
 
     fn remove(&self, account_id: &str, kinds: &[SecretKind]) -> Result<()> {
@@ -192,7 +199,14 @@ impl SecretStore for OsSecretStore {
 
     fn retry_access(&self) {
         if let Ok(mut access) = self.access.lock() {
-            *access = Access::Unopened;
+            let should_retry = match &*access {
+                Access::Failed(_) => true,
+                Access::Open(vault) => vault.needs_retry,
+                Access::Unopened => false,
+            };
+            if should_retry {
+                *access = Access::Unopened;
+            }
         }
     }
 }
@@ -202,11 +216,16 @@ struct Vault {
     item: Option<SecKeychainItem>,
     credentials: Credentials,
     blocked_legacy: HashSet<String>,
+    needs_retry: bool,
 }
 
 impl Vault {
-    fn open(keychain: SecKeychain, name: &str) -> std::result::Result<Self, OpenError> {
-        let (credentials, item) = match keychain.find_generic_password(SERVICE, name) {
+    fn open(
+        keychain: SecKeychain,
+        name: &str,
+        legacy_names: &[String],
+    ) -> std::result::Result<Self, OpenError> {
+        let (mut credentials, item) = match keychain.find_generic_password(SERVICE, name) {
             Ok((data, item)) => (
                 serde_json::from_slice(&data).map_err(|_| OpenError::InvalidContents)?,
                 Some(item),
@@ -214,11 +233,43 @@ impl Vault {
             Err(error) if error.code() == ITEM_NOT_FOUND => (Credentials::new(), None),
             Err(_) => return Err(OpenError::Unavailable),
         };
+        if item.is_none() {
+            let mut legacy_items = Vec::new();
+            for legacy_name in legacy_names {
+                match keychain.find_generic_password(SERVICE, legacy_name) {
+                    Ok((data, legacy_item)) => {
+                        let legacy: Credentials = serde_json::from_slice(&data)
+                            .map_err(|_| OpenError::InvalidContents)?;
+                        merge_credentials(&mut credentials, legacy);
+                        legacy_items.push(legacy_item);
+                    }
+                    Err(error) if error.code() == ITEM_NOT_FOUND => {}
+                    Err(_) => return Err(OpenError::Unavailable),
+                }
+            }
+            if !legacy_items.is_empty() {
+                let data = Zeroizing::new(
+                    serde_json::to_vec(&credentials).map_err(|_| OpenError::InvalidContents)?,
+                );
+                let item = add_item(&keychain, name, &data).map_err(|_| OpenError::Unavailable)?;
+                for legacy_item in legacy_items {
+                    let _ = remove_item(legacy_item);
+                }
+                return Ok(Self {
+                    keychain,
+                    item: Some(item),
+                    credentials,
+                    blocked_legacy: HashSet::new(),
+                    needs_retry: false,
+                });
+            }
+        }
         Ok(Self {
             keychain,
             item,
             credentials,
             blocked_legacy: HashSet::new(),
+            needs_retry: false,
         })
     }
 
@@ -276,6 +327,12 @@ impl Vault {
             ITEM_NOT_FOUND => Ok(None),
             _ => Err(keychain_error()),
         }
+    }
+}
+
+fn merge_credentials(target: &mut Credentials, source: Credentials) {
+    for (id, entries) in source {
+        target.entry(id).or_default().extend(entries);
     }
 }
 
@@ -377,20 +434,37 @@ mod tests {
     }
 
     #[test]
-    fn model_keys_use_an_independent_vault_and_support_replacement_and_removal() {
+    fn single_vault_keeps_account_and_model_entries_isolated() {
         let keychain = TestKeychain::new();
         let profile = "io.pipit.mail.test";
         let id = uuid::Uuid::new_v4().to_string();
-        let accounts = keychain.connect(profile);
-        let models = keychain.connect_model(profile);
-        assert_ne!(accounts.name, models.name);
-        accounts
+        let store = keychain.connect(profile);
+        assert_eq!(store.name, format!("{UNIFIED_VAULT_PREFIX}{profile}"));
+        assert_eq!(OsSecretStore::new_model(profile).name, store.name);
+        store
             .set(&id, SecretKind::MailCredential, "synthetic-mail")
             .unwrap();
-        models
+        store
             .set(&id, SecretKind::ModelApiKey, "synthetic-model")
             .unwrap();
-        accounts.delete_account(&id).unwrap();
+        let reopened = keychain.connect(profile);
+        assert_eq!(
+            reopened
+                .get(&id, SecretKind::MailCredential)
+                .unwrap()
+                .unwrap()
+                .expose(),
+            "synthetic-mail"
+        );
+        assert_eq!(
+            reopened
+                .get(&id, SecretKind::ModelApiKey)
+                .unwrap()
+                .unwrap()
+                .expose(),
+            "synthetic-model"
+        );
+        store.delete_account(&id).unwrap();
         assert_eq!(
             keychain
                 .connect_model(profile)
@@ -400,7 +474,7 @@ mod tests {
                 .expose(),
             "synthetic-model"
         );
-        models
+        store
             .set(&id, SecretKind::ModelApiKey, "synthetic-replacement")
             .unwrap();
         assert_eq!(
@@ -412,13 +486,79 @@ mod tests {
                 .expose(),
             "synthetic-replacement"
         );
-        models.delete(&id, SecretKind::ModelApiKey).unwrap();
-        models.delete(&id, SecretKind::ModelApiKey).unwrap();
+        store.delete(&id, SecretKind::ModelApiKey).unwrap();
+        store.delete(&id, SecretKind::ModelApiKey).unwrap();
         assert!(keychain
             .connect_model(profile)
             .get(&id, SecretKind::ModelApiKey)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn merges_legacy_account_and_model_vaults_into_one_item() {
+        let keychain = TestKeychain::new();
+        let profile = "io.pipit.mail.test";
+        let account_id = uuid::Uuid::new_v4().to_string();
+        let model_id = uuid::Uuid::new_v4().to_string();
+        let mut legacy_accounts = Credentials::new();
+        legacy_accounts
+            .entry(account_id.clone())
+            .or_default()
+            .insert(
+                SecretKind::MailCredential,
+                Zeroizing::new("synthetic-mail".into()),
+            );
+        let mut legacy_models = Credentials::new();
+        legacy_models.entry(model_id.clone()).or_default().insert(
+            SecretKind::ModelApiKey,
+            Zeroizing::new("synthetic-model".into()),
+        );
+        for (name, credentials) in [
+            (
+                format!("{LEGACY_ACCOUNTS_VAULT_PREFIX}{profile}"),
+                legacy_accounts,
+            ),
+            (
+                format!("{LEGACY_MODEL_VAULT_PREFIX}{profile}"),
+                legacy_models,
+            ),
+        ] {
+            let data = serde_json::to_vec(&credentials).unwrap();
+            keychain
+                .keychain
+                .add_generic_password(SERVICE, &name, &data)
+                .unwrap();
+        }
+
+        let store = keychain.connect(profile);
+        assert_eq!(
+            store
+                .get(&account_id, SecretKind::MailCredential)
+                .unwrap()
+                .unwrap()
+                .expose(),
+            "synthetic-mail"
+        );
+        assert_eq!(
+            store
+                .get(&model_id, SecretKind::ModelApiKey)
+                .unwrap()
+                .unwrap()
+                .expose(),
+            "synthetic-model"
+        );
+        store
+            .with_vault(|vault| {
+                assert!(vault
+                    .find_item(&format!("{LEGACY_ACCOUNTS_VAULT_PREFIX}{profile}"))?
+                    .is_none());
+                assert!(vault
+                    .find_item(&format!("{LEGACY_MODEL_VAULT_PREFIX}{profile}"))?
+                    .is_none());
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
@@ -498,6 +638,7 @@ mod tests {
             .find_generic_password(SERVICE, &reopened.name)
             .unwrap();
         remove_item(item).unwrap();
+        reopened.retry_access();
         assert_eq!(
             reopened.get(&ids[2], kind).unwrap().unwrap().expose(),
             ids[2]

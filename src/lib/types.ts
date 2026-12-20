@@ -22,6 +22,7 @@ export interface Preferences {
   close_to_tray: boolean;
   close_to_tray_hint_shown: boolean;
   notifications_muted: boolean;
+  auto_check_updates: boolean;
   gmail_client_id: string;
   outlook_client_id: string;
   sidebar_width: number;
@@ -29,6 +30,22 @@ export interface Preferences {
 }
 export interface DataPaths { root: string; config: string; database: string; search_index: string; eml: string; attachments: string; avatars: string }
 export interface Bootstrap { version: string; paths: DataPaths; preferences: Preferences }
+export interface UpdateRelease {
+  version: string;
+  publishedAt: string | null;
+  notes: string;
+  releaseUrl: string;
+}
+export interface UpdateDetectionState {
+  currentVersion: string;
+  autoCheckUpdates: boolean;
+  checking: boolean;
+  lastCheckedAt: number | null;
+  release: UpdateRelease | null;
+  updateAvailable: boolean;
+  hasUnseenUpdate: boolean;
+  error: string | null;
+}
 export interface IpcError { code: "invalid_input" | "not_found" | "storage" | "authentication" | "network" | "internal"; message: string; retryable: boolean }
 export type EmailAiAction = "translate" | "summarize";
 export type TargetLanguage = "zh_cn" | "zh_tw" | "en" | "ja" | "ko" | "fr" | "de" | "es";
