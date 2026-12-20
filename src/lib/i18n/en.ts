@@ -601,6 +601,7 @@ export const en = {
   "reader.loadImages": "Load Images",
   "reader.loading": "Reading message…",
   "reader.loadingGroup": "Loading grouped messages…",
+  "reader.markGroupRead": "Mark All as Read",
   "reader.noBody": "This message has no body",
   "reader.remoteBlocked": "Remote images are blocked to protect your privacy",
   "reader.recipientAction": "Write to {name}",

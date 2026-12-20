@@ -704,6 +704,7 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
     : undefined;
   const groupCount = currentGroup?.count ?? (group && !members.loading && !members.error && members.page.next === null
     ? memberRows.length : group?.count ?? 0);
+  const groupUnread = currentGroup?.unread ?? memberRows.reduce((total, row) => total + (row.is_read ? 0 : 1), 0);
   const openRow = useCallback((row: MessageSummary, group: typeof readerGroup) => {
     const update = () => {
       setPreviewRow(row);
@@ -805,14 +806,38 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
     more.current?.();
   }, [more]);
 
+  const markGroupRead = useCallback(async () => {
+    if (!group || view === "correspondence") return false;
+    try {
+      const target: SelectionScope = {
+        type: "mailbox",
+        ...mailboxFilters(view, { view, folderId, filter, query, correspondence }, Array.from(openedUnreadIds), group),
+      };
+      const matches = await command("list_selectable_messages", { scope: target });
+      const ids = matches.filter((message) => !message.is_read).map((message) => message.id);
+      if (!ids.length) {
+        useWorkspace.getState().invalidate();
+        return false;
+      }
+      if (filter === "unread") {
+        for (const id of ids) openedUnreadIds.add(id);
+      }
+      return await changeMail(ids, { type: "read", value: true });
+    } catch (error) {
+      useAppStore.getState().setError((error as Error).message);
+      return false;
+    }
+  }, [correspondence, filter, folderId, group, openedUnreadIds, query, view]);
+
   const groupNavigation = useMemo(() => (
     activeGroupId && groupCount > 1 ? <ReaderGroup key={activeGroupId}
-      count={groupCount} rows={memberRows} accounts={accounts} activeId={selectedMessageId} selectedIds={selectedIds}
+      count={groupCount} unread={groupUnread} rows={memberRows} accounts={accounts} activeId={selectedMessageId} selectedIds={selectedIds}
       selectionDisabled={selectionBusy}
       loading={members.loading} error={members.error}
       loadMore={members.page.next !== null && groupCount > memberRows.length ? () => members.more.current?.() : undefined}
-      retry={() => members.refresh.current?.()} select={openMember} toggleSelection={(row) => toggleSelection({ ...row, group_key: group })} /> : undefined
-  ), [accounts, activeGroupId, group, groupCount, memberRows, members.error, members.loading, members.more, members.page.next, members.refresh, openMember, selectedIds, selectedMessageId, selectionBusy, toggleSelection]);
+      retry={() => members.refresh.current?.()} select={openMember} toggleSelection={(row) => toggleSelection({ ...row, group_key: group })}
+      markAllRead={markGroupRead} /> : undefined
+  ), [accounts, activeGroupId, group, groupCount, groupUnread, memberRows, members.error, members.loading, members.more, members.page.next, members.refresh, markGroupRead, openMember, selectedIds, selectedMessageId, selectionBusy, toggleSelection]);
 
   async function markSelectedRead() {
     if (selectionBusy || !actionIds.length) return;

@@ -12,9 +12,10 @@ const HTML_FORMAT_NOTICE = /^\s*please\s+view\s+this\s+mail\s+in\s+html\s+format
 const GROUP_TIME_OPTS: Intl.DateTimeFormatOptions = { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" };
 
 export function ReaderGroup({
-  count, rows, accounts, activeId, selectedIds, selectionDisabled, loading, error, loadMore, retry, select, toggleSelection,
+  count, unread, rows, accounts, activeId, selectedIds, selectionDisabled, loading, error, loadMore, retry, select, toggleSelection, markAllRead,
 }: {
   count: number;
+  unread: number;
   rows: MessageSummary[];
   accounts: Account[];
   activeId: string | null;
@@ -26,9 +27,14 @@ export function ReaderGroup({
   retry: () => void;
   select: (row: MessageSummary) => void;
   toggleSelection: (row: MessageSummary) => void;
+  markAllRead: () => Promise<boolean>;
 }) {
   const { t, plural, formatNumber, formatDateTime } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [markingRead, setMarkingRead] = useState(false);
+  const [markedUnread, setMarkedUnread] = useState<number | null>(null);
+  const unreadRef = useRef(unread);
+  unreadRef.current = unread;
   const listId = useId();
   const scroller = useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({
@@ -41,19 +47,36 @@ export function ReaderGroup({
   useEffect(() => {
     if (expanded) virtual.measure();
   }, [expanded, virtual]);
+  useEffect(() => { if (unread === 0) setMarkedUnread(null); }, [unread]);
   const accountById = useMemo(() => new Map(accounts.map((entry) => [entry.id, entry])), [accounts]);
   const multipleSenders = useMemo(
     () => new Set(rows.map((row) => row.sender_address.trim().toLowerCase()).filter(Boolean)).size > 1,
     [rows],
   );
+  const toggle = () => crossfadeSurface("reader", () => setExpanded((value) => !value));
+  const handleMarkAllRead = async () => {
+    if (markingRead || unread === 0) return;
+    setMarkingRead(true);
+    try {
+      if (await markAllRead()) setMarkedUnread(unreadRef.current);
+    } finally {
+      setMarkingRead(false);
+    }
+  };
 
   return <section className="reader-group" aria-label={t("reader.group")}>
-    <button type="button" className="reader-group-toggle" aria-controls={listId} aria-expanded={expanded}
-      onClick={() => crossfadeSurface("reader", () => setExpanded(!expanded))}>
-      <Layers2 size={15} aria-hidden="true" />
-      <span>{t("reader.group")}</span><span className="message-group-count">{plural(count, "reader.groupCountOne", "reader.groupCount", { count: formatNumber(count) })}</span>
+    <div className="reader-group-header" onClick={toggle}>
+      <button type="button" className="reader-group-toggle" aria-controls={listId} aria-expanded={expanded}
+        onClick={(event) => { event.stopPropagation(); toggle(); }}>
+        <Layers2 size={15} aria-hidden="true" />
+        <span>{t("reader.group")}</span><span className="message-group-count">{plural(count, "reader.groupCountOne", "reader.groupCount", { count: formatNumber(count) })}</span>
+      </button>
+      {unread > 0 && unread !== markedUnread && <button type="button" className="reader-group-mark-read" disabled={markingRead || selectionDisabled} aria-busy={markingRead || undefined}
+        onClick={(event) => { event.stopPropagation(); void handleMarkAllRead(); }}>
+        {markingRead ? t("mail.updating") : t("reader.markGroupRead")}
+      </button>}
       <ChevronRight size={15} className="reader-group-chevron" data-expanded={expanded ? "true" : "false"} aria-hidden="true" />
-    </button>
+    </div>
     <div className="reader-group-collapse" data-expanded={expanded ? "true" : "false"} aria-hidden={!expanded}>
       <div className="reader-group-scroll" id={listId} ref={scroller}>
       <div className="relative w-full" style={{ height: virtual.getTotalSize() }}>

@@ -599,6 +599,7 @@ export const zhCn = {
   "reader.loadImages": "加载图片",
   "reader.loading": "正在读取邮件…",
   "reader.loadingGroup": "正在加载聚合邮件…",
+  "reader.markGroupRead": "全部标为已读",
   "reader.noBody": "此邮件没有正文",
   "reader.remoteBlocked": "已拦截远程图片以保护隐私",
   "reader.recipientAction": "向 {name} 写邮件",
