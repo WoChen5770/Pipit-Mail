@@ -261,8 +261,8 @@ const SidebarSyncFooter = memo(function SidebarSyncFooter({ accounts, onOpenSett
       <span className="sr-only">{status}</span>
     </span>
     <Button type="button" size="icon" variant="ghost" className="sync-refresh-btn" aria-label={t("sidebar.syncMail")} aria-describedby={syncStatusId}
-      title={t("sidebar.syncMail")} disabled={!native || !active} onClick={() => void command("sync_mailboxes", {}).catch((error: Error) => onError(error.message))}>
-      <RefreshCw className={syncing ? "motion-safe:animate-spin" : ""} />
+      title={t("sidebar.syncMail")} disabled={!native || !active} data-syncing={syncing || undefined} onClick={() => void command("sync_mailboxes", {}).catch((error: Error) => onError(error.message))}>
+      <RefreshCw />
     </Button>
   </footer>;
 });
