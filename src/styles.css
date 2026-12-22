@@ -897,10 +897,10 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 .sidebar-settings { flex: 0 0 34px; justify-content: center; margin-right: auto; padding: 0; }
 .sync-status { display: grid; flex: 0 0 20px; height: 26px; place-items: center; }
 .sync-refresh-btn { flex: 0 0 26px; width: 26px; height: 26px; color: var(--muted-foreground); }
-.sync-refresh-btn svg { width: 14px; height: 14px; }
+.sync-refresh-icon { display: grid; width: 14px; height: 14px; place-items: center; }
+.sync-refresh-icon svg { width: 14px; height: 14px; }
 @media (prefers-reduced-motion: no-preference) {
-  .sync-refresh-btn[data-syncing="true"] svg {
-    transform-box: fill-box;
+  .sync-refresh-btn[data-syncing="true"] .sync-refresh-icon {
     transform-origin: center;
     animation: sync-refresh-spin 1.25s linear infinite;
   }

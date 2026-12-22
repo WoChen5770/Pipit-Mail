@@ -262,7 +262,7 @@ const SidebarSyncFooter = memo(function SidebarSyncFooter({ accounts, onOpenSett
     </span>
     <Button type="button" size="icon" variant="ghost" className="sync-refresh-btn" aria-label={t("sidebar.syncMail")} aria-describedby={syncStatusId}
       title={t("sidebar.syncMail")} disabled={!native || !active} data-syncing={syncing || undefined} onClick={() => void command("sync_mailboxes", {}).catch((error: Error) => onError(error.message))}>
-      <RefreshCw />
+      <span className="sync-refresh-icon"><RefreshCw /></span>
     </Button>
   </footer>;
 });
