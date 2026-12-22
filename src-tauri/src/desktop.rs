@@ -38,6 +38,8 @@ const QUIT_FAILED: &str = "pipit:quit-failed";
 const TRAY_IDLE_SUSPEND_DELAY: Duration = Duration::from_secs(30);
 const INITIAL_REVEAL_FALLBACK_DELAY: Duration = Duration::from_millis(1200);
 const MAX_DEFERRED_DIGEST_IDS: usize = 64;
+const NOTIFICATION_QUIET_PERIOD: Duration = Duration::from_secs(3);
+const NOTIFICATION_MAX_DELAY: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct DeferredEvents {
@@ -954,7 +956,8 @@ pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> 
                 overflow = batch.len() - MAX_NOTIFICATION_BATCH;
                 batch.truncate(MAX_NOTIFICATION_BATCH);
             }
-            let until = tokio::time::Instant::now() + Duration::from_millis(1500);
+            let started = tokio::time::Instant::now();
+            let mut until = notification_coalesce_deadline(started, started);
             while let Ok(Some(more)) = tokio::time::timeout_at(until, queue.recv()).await {
                 let remaining = MAX_NOTIFICATION_BATCH.saturating_sub(batch.len());
                 if remaining > 0 {
@@ -964,6 +967,7 @@ pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> 
                 } else {
                     overflow = overflow.saturating_add(more.len());
                 }
+                until = notification_coalesce_deadline(tokio::time::Instant::now(), started);
             }
             let state = handle.state::<AppState>();
             if state.exit.load(Ordering::Acquire) != EXIT_RUNNING
@@ -1018,6 +1022,13 @@ pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> 
         }
     });
     push
+}
+
+fn notification_coalesce_deadline(
+    now: tokio::time::Instant,
+    started: tokio::time::Instant,
+) -> tokio::time::Instant {
+    (now + NOTIFICATION_QUIET_PERIOD).min(started + NOTIFICATION_MAX_DELAY)
 }
 
 async fn show_notification(
@@ -1082,6 +1093,12 @@ pub fn window_event(window: &Window, event: &WindowEvent) {
     }
     if let WindowEvent::Focused(true) = event {
         let state = window.state::<AppState>();
+        if state.exit.load(Ordering::Acquire) == EXIT_RUNNING {
+            let mail = state.mail.clone();
+            tauri::async_runtime::spawn(async move {
+                mail.wake(None).await;
+            });
+        }
         let (needs_restore, deferred) = state.tray_suspend.resume();
         if needs_restore || !deferred.is_empty() {
             if let Some(main_window) = window.app_handle().get_webview_window("main") {
@@ -1217,8 +1234,37 @@ pub fn exit_state() -> AtomicU8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{QuitPreparation, TraySuspendState};
+    use super::{
+        notification_coalesce_deadline, QuitPreparation, TraySuspendState, NOTIFICATION_MAX_DELAY,
+        NOTIFICATION_QUIET_PERIOD,
+    };
     use pipit_core::{config::UiLanguage, events::CoreEvent};
+    use std::time::Duration;
+
+    #[test]
+    fn notification_coalescing_debounces_within_the_max_delay() {
+        let started = tokio::time::Instant::from_std(std::time::Instant::now());
+        assert_eq!(
+            notification_coalesce_deadline(started, started),
+            started + NOTIFICATION_QUIET_PERIOD
+        );
+
+        let later = started + Duration::from_secs(5);
+        assert_eq!(
+            notification_coalesce_deadline(later, started),
+            later + NOTIFICATION_QUIET_PERIOD
+        );
+
+        let near_cap = started + NOTIFICATION_MAX_DELAY - Duration::from_millis(500);
+        assert_eq!(
+            notification_coalesce_deadline(near_cap, started),
+            started + NOTIFICATION_MAX_DELAY
+        );
+        assert_eq!(
+            notification_coalesce_deadline(started + NOTIFICATION_MAX_DELAY, started),
+            started + NOTIFICATION_MAX_DELAY
+        );
+    }
 
     #[test]
     fn quit_preparation_ignores_late_replies_from_a_previous_attempt() {
