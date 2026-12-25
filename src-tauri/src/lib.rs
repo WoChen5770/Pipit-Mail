@@ -1,5 +1,6 @@
 mod account_commands;
 mod attachment_commands;
+mod autostart;
 mod compose_commands;
 mod contact_commands;
 mod desktop;
@@ -264,6 +265,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::Builder::new().build())
         .register_uri_scheme_protocol("pipit-cid", |context, request| {
             mail_commands::cid_response(context.app_handle(), request)
         })
@@ -349,6 +351,8 @@ pub fn run() {
             get_bootstrap,
             desktop::test_desktop_notification,
             save_preferences,
+            autostart::get_autostart_enabled,
+            autostart::set_autostart_enabled,
             email_ai_commands::get_email_ai_settings,
             email_ai_commands::save_email_ai_provider,
             email_ai_commands::delete_email_ai_provider,

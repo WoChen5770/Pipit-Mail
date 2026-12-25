@@ -89,6 +89,8 @@ Download the latest installer for your platform from [GitHub Releases](https://g
 | macOS · Intel | `.dmg` |
 | Windows · x64 | `.exe` |
 
+Enable **Launch at Startup** under **Settings → Sync & Notifications** to start Pipit Mail automatically when you sign in. Turn the switch off to remove it from startup. Startup is disabled by default.
+
 > [!NOTE]
 > macOS builds are ad-hoc signed and not notarized: on first launch, right-click Pipit Mail and choose **Open**, or allow it in **System Settings → Privacy & Security**. Windows builds are unsigned, so SmartScreen may show a warning.
 

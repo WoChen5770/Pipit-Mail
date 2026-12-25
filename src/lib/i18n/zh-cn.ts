@@ -684,6 +684,8 @@ export const zhCn = {
   "settings.autosaveInterval": "定时间隔",
   "settings.chooseInterval": "请选择定时间隔",
   "settings.closeToTray": "关闭窗口时留在系统托盘",
+  "settings.autostart": "允许开机自启动",
+  "settings.autostartDescription": "登录电脑后自动启动 Pipit Mail，关闭开关即可取消。",
   "settings.countMode": "侧边栏计数方式",
   "settings.countModeDescription": "控制统一收件箱与各账户文件夹右侧显示的数字含义",
   "settings.defaultTheme": "默认",

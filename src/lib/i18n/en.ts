@@ -686,6 +686,8 @@ export const en = {
   "settings.autosaveInterval": "Autosave Interval",
   "settings.chooseInterval": "Choose an autosave interval",
   "settings.closeToTray": "Keep Running in the System Tray After Closing",
+  "settings.autostart": "Launch at Startup",
+  "settings.autostartDescription": "Automatically start Pipit Mail when you sign in to your computer. Turn this off to stop launching at startup.",
   "settings.countMode": "Sidebar Count Mode",
   "settings.countModeDescription": "Choose what the counts beside the unified Inbox and account folders show.",
   "settings.defaultTheme": "Default",

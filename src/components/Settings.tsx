@@ -6,6 +6,7 @@ import { BellRing, Bot, Check, FileText, Filter, Languages, Mail, Palette, PenLi
 import { Dialog } from "./ui/dialog";
 import { Select } from "./ui/select";
 import { useAppStore } from "../lib/app-state";
+import { command, native } from "../lib/ipc";
 import { cancelPendingCrossfade, cancelSurfaceCrossfade, crossfadeSurface } from "../lib/surface-motion";
 import { draftAutosaveIntervals, undoSendDelays } from "../lib/compose-policy";
 import type { Preferences, UiStyle } from "../lib/types";
@@ -36,8 +37,41 @@ const themes: { value: UiStyle; name: MessageKey; description: MessageKey; defau
 const folderSyncMinutes = [1, 3, 5, 10, 15, 30, 60];
 const inboxPollSeconds = [15, 30, 45, 60, 120, 300];
 function intervalChoices(presets: number[], current: number) { return presets.includes(current) ? presets : [...presets, current].sort((a, b) => a - b); }
-function Toggle({ label, description, checked, onChange }: { label: string; description?: string; checked: boolean; onChange: (checked: boolean) => void }) {
-  return <label className="settings-toggle"><span><strong>{label}</strong>{description && <small>{description}</small>}</span><input type="checkbox" role="switch" checked={checked} onChange={(event) => onChange(event.target.checked)} /></label>;
+function Toggle({ label, description, checked, disabled, onChange }: { label: string; description?: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
+  return <label className="settings-toggle"><span><strong>{label}</strong>{description && <small>{description}</small>}</span><input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /></label>;
+}
+
+function AutostartToggle() {
+  const { t } = useI18n();
+  const setError = useAppStore((state) => state.setError);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    void command("get_autostart_enabled").then((value) => {
+      if (!disposed) setEnabled(value);
+    }).catch((error: Error) => {
+      if (!disposed) setError(error.message);
+    });
+    return () => { disposed = true; };
+  }, [setError]);
+
+  const change = async (checked: boolean) => {
+    if (!native || enabled === null || saving) return;
+    setSaving(true);
+    try {
+      setEnabled(await command("set_autostart_enabled", { enabled: checked }));
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <Toggle label={t("settings.autostart")} description={native ? t("settings.autostartDescription") : t("common.desktopOnly")}
+    checked={enabled ?? false} disabled={!native || enabled === null || saving} onChange={(checked) => { void change(checked); }} />;
 }
 
 export function Settings() {
@@ -191,6 +225,7 @@ export function Settings() {
           <section className="space-y-2">
             <h3 className="text-sm font-semibold">{t("settings.traySection")}</h3>
             <div className="settings-card">
+              <AutostartToggle />
               <Toggle label={t("settings.closeToTray")} checked={preferences.close_to_tray} onChange={(checked) => update({ close_to_tray: checked })} />
               <Toggle label={t("settings.muteMail")} checked={preferences.notifications_muted} onChange={(checked) => update({ notifications_muted: checked })} />
             </div>

@@ -89,6 +89,8 @@
 | macOS · Intel | `.dmg` |
 | Windows · x64 | `.exe` |
 
+在 **偏好设置 → 同步与通知** 中开启 **允许开机自启动**，即可在登录电脑后自动启动 Pipit Mail；关闭开关即可取消。默认不注册自启动。
+
 > [!NOTE]
 > macOS 安装包为临时签名（ad-hoc）且未经公证：首次打开请右键 Pipit Mail 选择 **打开**，或在 **系统设置 → 隐私与安全性** 中允许。Windows 安装包未签名，可能出现 SmartScreen 提示。
 

@@ -16,6 +16,8 @@ interface AccountDraft { id?: string; settings: AccountSettings; profile?: Setup
 interface Commands {
   get_bootstrap: { args: undefined; result: Bootstrap };
   save_preferences: { args: { preferences: Preferences }; result: void };
+  get_autostart_enabled: { args: undefined; result: boolean };
+  set_autostart_enabled: { args: { enabled: boolean }; result: boolean };
   get_update_detection_state: { args: undefined; result: UpdateDetectionState };
   check_for_updates: { args: undefined; result: UpdateDetectionState };
   mark_update_seen: { args: { version: string }; result: UpdateDetectionState };
