@@ -209,6 +209,10 @@ pub struct Preferences {
     pub notifications_muted: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_download_updates: bool,
+    #[serde(default)]
+    pub auto_restart_updates: bool,
     pub gmail_client_id: String,
     pub outlook_client_id: String,
     pub sidebar_width: u32,
@@ -285,6 +289,8 @@ impl Default for Preferences {
             close_to_tray_hint_shown: false,
             notifications_muted: false,
             auto_check_updates: true,
+            auto_download_updates: true,
+            auto_restart_updates: false,
             gmail_client_id: String::new(),
             outlook_client_id: String::new(),
             sidebar_width: 232,
@@ -353,13 +359,27 @@ mod tests {
     fn automatic_update_checks_default_on_for_new_and_legacy_profiles() {
         let temp = tempfile::tempdir().unwrap();
         let paths = DataPaths::initialize(temp.path()).unwrap();
-        assert!(paths.preferences().unwrap().auto_check_updates);
+        let defaults = paths.preferences().unwrap();
+        assert!(defaults.auto_check_updates);
+        assert!(defaults.auto_download_updates);
+        assert!(!defaults.auto_restart_updates);
 
         fs::write(&paths.config, "ui_style = \"quiet_paper\"\n").unwrap();
-        assert!(paths.preferences().unwrap().auto_check_updates);
+        let legacy = paths.preferences().unwrap();
+        assert!(legacy.auto_check_updates);
+        assert!(legacy.auto_download_updates);
+        assert!(!legacy.auto_restart_updates);
 
         let disabled: Preferences = toml::from_str("auto_check_updates = false\n").unwrap();
         assert!(!disabled.auto_check_updates);
+
+        let configured: Preferences = toml::from_str(
+            "auto_check_updates = false\nauto_download_updates = false\nauto_restart_updates = true\n",
+        )
+        .unwrap();
+        assert!(!configured.auto_check_updates);
+        assert!(!configured.auto_download_updates);
+        assert!(configured.auto_restart_updates);
     }
 
     #[test]

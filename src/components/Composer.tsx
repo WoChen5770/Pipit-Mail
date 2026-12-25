@@ -42,8 +42,8 @@ interface ComposeSession {
 }
 
 interface ComposeFormHandle {
-  requestClose: () => Promise<boolean>;
-  prepareQuit: (signal: AbortSignal, beginOperation: () => Promise<void>) => Promise<boolean>;
+  requestClose: (allowPrompt?: boolean) => Promise<boolean>;
+  prepareQuit: (signal: AbortSignal, beginOperation: () => Promise<void>, allowPrompt?: boolean) => Promise<boolean>;
 }
 
 function enqueue(session: ComposeSession, run: () => Promise<void>) {
@@ -141,7 +141,7 @@ function ComposeWindow({ request, onClose, onQueued }: ComposerProps) {
   useLayoutEffect(() => {
     const mounted = ++generation.current;
     session.detached = false;
-    const unregister = registerComposeQuitPreparation(async (signal, beginOperation) => {
+    const unregister = registerComposeQuitPreparation(async (signal, beginOperation, allowPrompt = true) => {
       if (session.detached || session.finished) { await session.pending; return true; }
       session.quit = signal;
       session.beginQuitOperation = beginOperation;
@@ -149,7 +149,7 @@ function ComposeWindow({ request, onClose, onQueued }: ComposerProps) {
         session.quit = undefined;
         session.beginQuitOperation = undefined;
       }, { once: true });
-      if (form.current) return form.current.prepareQuit(signal, beginOperation);
+      if (form.current) return form.current.prepareQuit(signal, beginOperation, allowPrompt);
       await beginOperation();
       await enqueue(session, () => finishEditing(session));
       onClose();
@@ -371,9 +371,10 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
     closing.current?.resolve(false);
     closing.current = null;
   };
-  const requestClose = (): Promise<boolean> => {
+  const requestClose = (allowPrompt = true): Promise<boolean> => {
     if (closing.current) return closing.current.work;
     if (session.finished) return Promise.resolve(true);
+    if (!allowPrompt && userEditedContent.current) return Promise.resolve(false);
     let resolve!: (closed: boolean) => void;
     let reject!: (error: unknown) => void;
     const work = new Promise<boolean>((yes, no) => { resolve = yes; reject = no; });
@@ -382,6 +383,7 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
       if (action.current) await action.current.work.catch(() => {});
       await settleEdits();
       if (session.detached) { resolve(true); return; }
+      if (!allowPrompt && userEditedContent.current) { resolve(false); return; }
       if (userEditedContent.current) {
         confirming.current = true;
         setCloseError("");
@@ -398,12 +400,13 @@ function ComposeForm({ request, accounts, aliases, signatures, global, initialDr
   };
   useImperativeHandle(handle, () => ({
     requestClose,
-    prepareQuit: async (signal, beginOperation) => {
+    prepareQuit: async (signal, beginOperation, allowPrompt = true) => {
       const running = action.current;
       if (running?.terminal) { await beginOperation(); await running.work; return Boolean(session.finished); }
       if (running) await running.work.catch(() => {});
       if (signal.aborted || session.detached) return false;
-      const closed = await requestClose();
+      if (!allowPrompt && (confirming.current || (closing.current && userEditedContent.current))) return false;
+      const closed = await requestClose(allowPrompt);
       if (!closed) { session.quit = undefined; session.beginQuitOperation = undefined; }
       return closed;
     },

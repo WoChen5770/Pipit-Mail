@@ -2720,7 +2720,105 @@ input[type="checkbox"] { accent-color: var(--primary); }
   margin-inline-end: 3px;
   color: color-mix(in srgb, var(--muted-foreground) 62%, transparent);
 }
-.update-dialog-checking { color: var(--primary); font-weight: 570; }
+.update-dialog-activity {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  margin-bottom: 13px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--settings-card-border));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--primary) 4%, var(--settings-card-bg));
+}
+.update-dialog-hero + .update-dialog-activity { margin-top: 12px; }
+.update-dialog-activity[data-tone="ready"] {
+  border-color: color-mix(in srgb, var(--primary) 34%, var(--settings-card-border));
+  background: color-mix(in srgb, var(--primary) 7%, var(--settings-card-bg));
+}
+.update-dialog-activity[data-tone="error"] {
+  border-color: color-mix(in srgb, var(--destructive) 26%, var(--settings-card-border));
+  background: color-mix(in srgb, var(--destructive) 6%, var(--settings-card-bg));
+}
+.update-dialog-activity-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--primary);
+}
+.update-dialog-activity[data-tone="ready"] .update-dialog-activity-icon {
+  background: color-mix(in srgb, var(--primary) 13%, var(--settings-card-bg));
+}
+.update-dialog-activity[data-tone="error"] .update-dialog-activity-icon {
+  background: color-mix(in srgb, var(--destructive) 12%, var(--settings-card-bg));
+  color: var(--destructive);
+}
+.update-dialog-activity-body {
+  flex: 1;
+  min-width: 0;
+}
+.update-dialog-activity-body h3 {
+  margin: 0 0 2px;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.update-dialog-activity-body p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.update-dialog-activity-body .update-dialog-activity-note {
+  margin-top: 7px;
+  color: var(--fg-secondary);
+  font-size: 12px;
+}
+.update-dialog-progress {
+  display: grid;
+  gap: 5px;
+  margin-top: 9px;
+}
+.update-dialog-progress-track {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 12%, var(--settings-card-bg));
+}
+.update-dialog-progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width 0.18s ease;
+}
+.update-dialog-progress-track > span[data-indeterminate] {
+  width: 38%;
+  animation: update-progress-indeterminate 1.2s ease-in-out infinite;
+}
+@keyframes update-progress-indeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .update-dialog-progress-track > span[data-indeterminate] {
+    width: 100%;
+    animation: none;
+    opacity: 0.55;
+  }
+}
+.update-dialog-progress-label {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
 .update-dialog-alert {
   display: flex;
   align-items: flex-start;
@@ -2840,10 +2938,6 @@ input[type="checkbox"] { accent-color: var(--primary); }
   background: var(--accent);
   color: var(--primary);
 }
-.update-dialog-empty[data-tone="error"] .update-dialog-empty-icon {
-  background: color-mix(in srgb, var(--destructive) 11%, var(--settings-card-bg));
-  color: var(--destructive);
-}
 .update-dialog-empty h3 {
   margin: 0 0 3px;
   color: var(--foreground);
@@ -2856,16 +2950,31 @@ input[type="checkbox"] { accent-color: var(--primary); }
   font-size: 12.5px;
   line-height: 1.55;
 }
-.settings-toggle.update-dialog-auto-check {
-  min-height: 58px;
+.update-dialog-options {
+  display: grid;
   margin-top: 14px;
-  padding: 10px 13px;
+  overflow: hidden;
   border: 1px solid var(--settings-card-border);
   border-radius: 11px;
   background: var(--settings-card-bg);
+}
+.settings-toggle.update-dialog-option {
+  min-height: 56px;
+  padding: 10px 13px;
   gap: 14px;
 }
-.update-dialog-auto-check small { max-width: 31rem; }
+.settings-toggle.update-dialog-option + .settings-toggle.update-dialog-option {
+  border-top: 1px solid var(--settings-card-border);
+}
+.settings-toggle.update-dialog-option strong {
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.settings-toggle.update-dialog-option small {
+  max-width: 31rem;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
 .update-dialog-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2881,19 +2990,16 @@ input[type="checkbox"] { accent-color: var(--primary); }
   align-items: center;
   justify-content: center;
   gap: 6px;
+  margin-right: auto;
   min-height: 32px;
-  padding: 0 12px;
-  border-radius: 8px;
-  background: var(--primary);
-  color: var(--primary-foreground);
+  padding: 0 4px;
+  color: var(--primary);
   font-size: 12px;
   font-weight: 600;
   text-decoration: none;
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--primary) 24%, transparent);
-  transition: filter 0.12s ease, transform 0.12s ease;
+  text-underline-offset: 3px;
 }
-.update-dialog-release-link:hover { filter: brightness(0.96); }
-.update-dialog-release-link:active { transform: translateY(0.5px); }
+.update-dialog-release-link:hover { text-decoration: underline; }
 .update-dialog-release-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 @container (max-width: 25rem) {
   .update-dialog-hero { grid-template-columns: minmax(0, 1fr); gap: 8px; }

@@ -23,6 +23,8 @@ export interface Preferences {
   close_to_tray_hint_shown: boolean;
   notifications_muted: boolean;
   auto_check_updates: boolean;
+  auto_download_updates: boolean;
+  auto_restart_updates: boolean;
   gmail_client_id: string;
   outlook_client_id: string;
   sidebar_width: number;
@@ -39,11 +41,22 @@ export interface UpdateRelease {
 export interface UpdateDetectionState {
   currentVersion: string;
   autoCheckUpdates: boolean;
+  autoDownloadUpdates: boolean;
+  autoRestartUpdates: boolean;
   checking: boolean;
   lastCheckedAt: number | null;
   release: UpdateRelease | null;
   updateAvailable: boolean;
   hasUnseenUpdate: boolean;
+  error: string | null;
+  download: UpdateDownloadState;
+}
+export type UpdateDownloadPhase = "idle" | "downloading" | "verifying" | "ready" | "installing" | "failed";
+export interface UpdateDownloadState {
+  phase: UpdateDownloadPhase;
+  version: string | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
   error: string | null;
 }
 export interface IpcError { code: "invalid_input" | "not_found" | "storage" | "authentication" | "network" | "internal"; message: string; retryable: boolean }

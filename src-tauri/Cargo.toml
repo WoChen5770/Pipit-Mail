@@ -20,6 +20,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-autostart = "2"
+tauri-plugin-updater = { version = "2.12", default-features = false, features = ["native-tls", "zip"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

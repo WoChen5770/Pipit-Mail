@@ -45,6 +45,7 @@ struct AppState {
     model_secrets: std::sync::Arc<dyn SecretStore>,
     preferences: std::sync::Mutex<Preferences>,
     exit: std::sync::atomic::AtomicU8,
+    update_exit: std::sync::atomic::AtomicBool,
     quit_preparation: desktop::QuitPreparation,
     tray_suspend: desktop::TraySuspendState,
     pending_message_activation: std::sync::Mutex<Option<String>>,
@@ -165,13 +166,19 @@ fn save_preferences(
     state.paths.save_preferences(&preferences)?;
     state.mail.set_sync_intervals(&preferences);
     let auto_check_updates = preferences.auto_check_updates;
+    let auto_download_updates = preferences.auto_download_updates;
+    let auto_restart_updates = preferences.auto_restart_updates;
     let language_changed = current.ui_language != preferences.ui_language;
     let style_changed = current.ui_style != preferences.ui_style;
     let next_style = preferences.ui_style;
     *current = preferences;
     i18n::set_language(current.ui_language);
     drop(current);
-    state.update_detection.set_auto_check(auto_check_updates);
+    state.update_detection.set_preferences(
+        auto_check_updates,
+        auto_download_updates,
+        auto_restart_updates,
+    );
     if language_changed {
         desktop::refresh_tray_language(&app);
     }
@@ -266,6 +273,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_uri_scheme_protocol("pipit-cid", |context, request| {
             mail_commands::cid_response(context.app_handle(), request)
         })
@@ -313,6 +321,8 @@ pub fn run() {
             let update_detection = update_detection::UpdateDetection::new(
                 &paths.root,
                 preferences.auto_check_updates,
+                preferences.auto_download_updates,
+                preferences.auto_restart_updates,
                 Some(app.handle().clone()),
             );
             app.manage(AppState {
@@ -325,6 +335,7 @@ pub fn run() {
                 model_secrets: secrets,
                 preferences: std::sync::Mutex::new(preferences),
                 exit: desktop::exit_state(),
+                update_exit: std::sync::atomic::AtomicBool::new(false),
                 quit_preparation: desktop::QuitPreparation::default(),
                 tray_suspend: desktop::TraySuspendState::default(),
                 pending_message_activation: std::sync::Mutex::new(None),
@@ -480,6 +491,9 @@ pub fn run() {
             update_detection::get_update_detection_state,
             update_detection::check_for_updates,
             update_detection::mark_update_seen,
+            update_detection::download_update,
+            update_detection::install_update,
+            update_detection::set_update_restart_blocked,
         ])
         .on_window_event(desktop::window_event)
         .build(context)

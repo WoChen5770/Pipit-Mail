@@ -94,6 +94,10 @@ Enable **Launch at Startup** under **Settings → Sync & Notifications** to star
 > [!NOTE]
 > macOS builds are ad-hoc signed and not notarized: on first launch, right-click Pipit Mail and choose **Open**, or allow it in **System Settings → Privacy & Security**. Windows builds are unsigned, so SmartScreen may show a warning.
 
+### Automatic updates
+
+Pipit Mail checks for stable releases after launch (at most once every 24 hours by default), downloads new update packages in the background by default, and verifies their signatures before installation. In **Update Details**, you can control **Check for Updates Automatically**, **Download Updates Automatically**, and **Restart Automatically After Download** independently. Automatic restart is off by default and waits while you are composing, opening drafts, holding an undo-send, or running a summary so unsaved work is not lost. With automatic restart off, use **Install and Restart** once the download finishes.
+
 <details>
 <summary><strong>Account setup guide (Gmail, Outlook, QQ, NetEase, iCloud, Custom IMAP)</strong></summary>
 
@@ -140,6 +144,8 @@ npm run tauri dev
 | Mail Engine | [`crates/pipit-core`](crates/pipit-core) | Rust, `async-imap`, `lettre`, SQLite + Zstd, Tantivy + `jieba-rs` |
 
 Run Rust tests with `cargo test -p pipit-core`.
+
+Releases are built by `.github/workflows/release.yml` when a `v*` tag is pushed. Configure the `TAURI_SIGNING_PRIVATE_KEY` repository secret (and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) before publishing; the workflow creates signed updater artifacts for each platform and publishes the GitHub Release only after `latest.json` contains every platform entry. Updater signing (Minisign) is separate from Windows/macOS installer code signing.
 
 <br />
 

@@ -94,6 +94,10 @@
 > [!NOTE]
 > macOS 安装包为临时签名（ad-hoc）且未经公证：首次打开请右键 Pipit Mail 选择 **打开**，或在 **系统设置 → 隐私与安全性** 中允许。Windows 安装包未签名，可能出现 SmartScreen 提示。
 
+### 自动更新
+
+Pipit Mail 会在启动后检查稳定版本更新（默认最多每 24 小时一次），发现新版本后默认在后台自动下载并验证更新包签名。在 **更新详情** 中可以分别控制 **自动检查更新**、**自动下载更新** 和 **下载后自动重启安装**。自动重启默认关闭，并且会在写信、打开草稿、撤回发送或摘要任务进行时等待，避免丢失未保存内容；关闭自动重启时，下载完成后可手动点击 **安装并重启**。
+
 <details>
 <summary><strong>邮箱账户连接说明（Gmail / Outlook / QQ / 网易 / iCloud / 自定义 IMAP）</strong></summary>
 
@@ -140,6 +144,8 @@ npm run tauri dev
 | 邮件引擎 | [`crates/pipit-core`](crates/pipit-core) | Rust、`async-imap`、`lettre`、SQLite + Zstd、Tantivy + `jieba-rs` |
 
 运行测试：`cargo test -p pipit-core`。
+
+发布由 `.github/workflows/release.yml` 在推送 `v*` 标签时触发。发布前需在仓库 Secrets 中配置 `TAURI_SIGNING_PRIVATE_KEY`（以及可选的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）；工作流会为各平台生成签名更新包，并在校验 `latest.json` 后发布 Release。更新签名（Minisign）与 Windows/macOS 安装包代码签名相互独立。
 
 <br />
 

@@ -21,6 +21,9 @@ interface Commands {
   get_update_detection_state: { args: undefined; result: UpdateDetectionState };
   check_for_updates: { args: undefined; result: UpdateDetectionState };
   mark_update_seen: { args: { version: string }; result: UpdateDetectionState };
+  download_update: { args: undefined; result: UpdateDetectionState };
+  install_update: { args: undefined; result: UpdateDetectionState };
+  set_update_restart_blocked: { args: { blocked: boolean }; result: void };
   get_email_ai_settings: { args: undefined; result: EmailAiSettings };
   save_email_ai_provider: { args: { draft: EmailAiProviderDraft }; result: EmailAiSettings };
   delete_email_ai_provider: { args: { id: string }; result: EmailAiSettings };

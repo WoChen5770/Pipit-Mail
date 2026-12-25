@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify tag and version
+        shell: bash
+        run: |
+          app_version="$(jq -r '.version' src-tauri/tauri.conf.json)"
+          package_version="$(jq -r '.version' package.json)"
+          cargo_version="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "pipit-mail") | .version')"
+          if [ "$app_version" != "$package_version" ] || [ "$app_version" != "$cargo_version" ]; then
+            echo "::error::Version mismatch: tauri.conf.json=$app_version package.json=$package_version Cargo.toml=$cargo_version"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_NAME}" != "v${app_version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match app version v${app_version}"
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run build
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked -p pipit-core
+      - run: cargo clippy --locked -p pipit-core --all-targets -- -D warnings
+
+  create-release:
+    name: Create draft release
+    needs: verify
+    runs-on: ubuntu-24.04
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+    steps:
+      - name: Create or reuse draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          existing="$(gh release view "$TAG" --json databaseId,isDraft --jq 'if .isDraft then .databaseId else empty end' 2>/dev/null || true)"
+          if [ -n "$existing" ]; then
+            release_id="$existing"
+          else
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "::error::Release $TAG already exists and is published."
+              exit 1
+            fi
+            gh release create "$TAG" --draft --title "Pipit Mail $TAG" --generate-notes
+            release_id="$(gh release view "$TAG" --json databaseId --jq .databaseId)"
+          fi
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macos-arm64
+            bundle: dmg
+          - runner: macos-15-intel
+            platform: macos-x64
+            bundle: dmg
+          - runner: windows-2025
+            platform: windows-x64
+            bundle: nsis
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Verify updater signing secret
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Missing TAURI_SIGNING_PRIVATE_KEY repository secret. Configure the updater signing key before publishing a release."
+            exit 1
+          fi
+      - run: cargo test --locked --workspace
+      - name: Build and upload release assets
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+          PIPIT_GMAIL_CLIENT_SECRET: ${{ secrets.PIPIT_GMAIL_CLIENT_SECRET }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+          releaseName: Pipit Mail ${{ github.ref_name }}
+          releaseDraft: true
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          uploadUpdaterSignatures: true
+          args: --ci --bundles ${{ matrix.bundle }} --config src-tauri/tauri.release.conf.json -- --locked
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify updater manifest and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$TAG" --pattern latest.json --dir "$RUNNER_TEMP/release"
+          jq -e --arg tag "$TAG" '
+            .version == ($tag | ltrimstr("v")) and
+            .platforms["darwin-aarch64"].signature and
+            .platforms["darwin-aarch64"].url and
+            .platforms["darwin-x86_64"].signature and
+            .platforms["darwin-x86_64"].url and
+            .platforms["windows-x86_64"].signature and
+            .platforms["windows-x86_64"].url
+          ' "$RUNNER_TEMP/release/latest.json"
+          gh release edit "$TAG" --draft=false

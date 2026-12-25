@@ -2,9 +2,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { command, native } from "./ipc";
 import { t } from "./i18n";
 
-type FlushComposer = (signal: AbortSignal, beginOperation: () => Promise<void>) => Promise<boolean>;
+type FlushComposer = (signal: AbortSignal, beginOperation: () => Promise<void>, allowPrompt?: boolean) => Promise<boolean>;
 let flushComposer: FlushComposer | undefined;
 let flushHeldSends: FlushComposer | undefined;
+let quitSafetyCheck: (() => boolean) | undefined;
 
 export function registerComposeQuitPreparation(flush: FlushComposer) {
   flushComposer = flush;
@@ -14,6 +15,11 @@ export function registerComposeQuitPreparation(flush: FlushComposer) {
 export function registerHeldSendQuitPreparation(flush: FlushComposer) {
   flushHeldSends = flush;
   return () => { if (flushHeldSends === flush) flushHeldSends = undefined; };
+}
+
+export function registerQuitSafetyCheck(check: () => boolean) {
+  quitSafetyCheck = check;
+  return () => { if (quitSafetyCheck === check) quitSafetyCheck = undefined; };
 }
 
 function message(error: unknown) {
@@ -42,8 +48,9 @@ export function listenForComposeQuit(onError: (error: string) => void) {
     release();
     onError(payload);
   }));
-  subscribe(listen<{ request_id: number }>("pipit:prepare-quit", async ({ payload }) => {
+  subscribe(listen<{ request_id: number; allow_prompt?: boolean }>("pipit:prepare-quit", async ({ payload }) => {
     const requestId = payload.request_id;
+    const allowPrompt = payload.allow_prompt !== false;
     if (disposed || requestId <= latestRequestId) return;
     latestRequestId = requestId;
     release();
@@ -58,9 +65,10 @@ export function listenForComposeQuit(onError: (error: string) => void) {
       await command("begin_quit_operation", { requestId });
     };
     try {
-      if (flushComposer) cancelled = !await flushComposer(controller.signal, beginOperation);
+      if (!allowPrompt && quitSafetyCheck && !quitSafetyCheck()) cancelled = true;
+      if (!cancelled && flushComposer) cancelled = !await flushComposer(controller.signal, beginOperation, allowPrompt);
       if (!cancelled && !controller.signal.aborted && flushHeldSends) {
-        cancelled = !await flushHeldSends(controller.signal, beginOperation);
+        cancelled = !await flushHeldSends(controller.signal, beginOperation, allowPrompt);
       }
       if (!cancelled && !controller.signal.aborted) {
         await beginOperation();

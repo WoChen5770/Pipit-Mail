@@ -15,6 +15,14 @@
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https: pipit-cid: http://pipit-cid.localhost https://pipit-cid.localhost; font-src 'self' data:; connect-src ipc: http://ipc.localhost https://ipc.localhost; frame-src 'self' blob: pipit-cid: http://pipit-cid.localhost https://pipit-cid.localhost; object-src 'none'; base-uri 'self'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM1QjgzMUExREM4Qzc1M0UKUldRK2RZemNvVEc0eFdvaVRJUWp0YjZ6cngyU3ZaY0ludEhGb1ZXQWxTZHRqV3JiakRJYWNhK1MK",
+      "endpoints": ["https://github.com/WoChen5770/Pipit-Mail/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": { "installMode": "quiet" }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

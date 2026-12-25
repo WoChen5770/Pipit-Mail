@@ -166,7 +166,7 @@ impl TraySuspendState {
         !self.initial_reveal_done.swap(true, Ordering::AcqRel)
     }
 
-    fn is_blocked(&self) -> bool {
+    pub(crate) fn is_blocked(&self) -> bool {
         self.blocked.load(Ordering::Acquire)
     }
 
@@ -593,18 +593,32 @@ pub fn complete_quit_preparation(
     Ok(())
 }
 
-async fn prepare_quit(app: &AppHandle, preparation: &QuitPreparation) -> QuitReply {
+pub(crate) async fn prepare_quit(
+    app: &AppHandle,
+    preparation: &QuitPreparation,
+    allow_prompt: bool,
+    focus_window: bool,
+) -> QuitReply {
     let Some(window) = app.get_webview_window("main") else {
         return Ok(true);
     };
     #[derive(Clone, serde::Serialize)]
     struct Request {
         request_id: u64,
+        allow_prompt: bool,
     }
-    focus_and_wait_resume(app).await;
+    if focus_window {
+        focus_and_wait_resume(app).await;
+    }
     let (request_id, started, mut reply) =
         preparation.begin().map_err(|error| error.to_string())?;
-    let outcome = match window.emit(PREPARE_QUIT, Request { request_id }) {
+    let outcome = match window.emit(
+        PREPARE_QUIT,
+        Request {
+            request_id,
+            allow_prompt,
+        },
+    ) {
         Ok(()) => tokio::select! {
             result = &mut reply => result.unwrap_or_else(|_| Err(i18n::pick("写信窗口未确认关闭，请重试退出。", "The composer did not confirm that it closed. Try quitting again.").into())),
             _ = started => match tokio::time::timeout(Duration::from_secs(12), &mut reply).await {
@@ -1184,14 +1198,16 @@ fn quit_app(app: &AppHandle) {
         )
         .is_err()
     {
-        focus(app);
+        if !state.update_exit.load(Ordering::Acquire) {
+            focus(app);
+        }
         return;
     }
     state.tray_suspend.cancel_hide();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = handle.state::<AppState>();
-        match prepare_quit(&handle, &state.quit_preparation).await {
+        match prepare_quit(&handle, &state.quit_preparation, true, true).await {
             Ok(true) => {}
             result => {
                 state.exit.store(EXIT_RUNNING, Ordering::Release);
@@ -1202,14 +1218,58 @@ fn quit_app(app: &AppHandle) {
                 return;
             }
         }
-        todo_reminders::stop(&state).await;
-        state.mail.shutdown().await;
-        let _ = state.search.shutdown().await;
-        let database = state.database.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || database.checkpoint()).await;
+        shutdown_before_exit(&state).await;
         state.exit.store(EXIT_READY, Ordering::Release);
         handle.exit(0);
     });
+}
+
+async fn shutdown_before_exit(state: &AppState) {
+    todo_reminders::stop(state).await;
+    state.mail.shutdown().await;
+    let _ = state.search.shutdown().await;
+    let database = state.database.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || database.checkpoint()).await;
+}
+
+pub(crate) fn begin_update_exit(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    state.update_exit.store(true, Ordering::Release);
+    if state
+        .exit
+        .compare_exchange(
+            EXIT_RUNNING,
+            EXIT_FLUSHING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
+        state.update_exit.store(false, Ordering::Release);
+        return Err(i18n::pick(
+            "Pipit Mail 正在退出或更新，请稍后重试。",
+            "Pipit Mail is already exiting or updating. Try again shortly.",
+        )
+        .into());
+    }
+    state.tray_suspend.cancel_hide();
+    Ok(())
+}
+
+pub(crate) fn cancel_update_exit(app: &AppHandle, focus_if_manual: bool) {
+    let state = app.state::<AppState>();
+    state.update_exit.store(false, Ordering::Release);
+    state.exit.store(EXIT_RUNNING, Ordering::Release);
+    if focus_if_manual {
+        focus(app);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) async fn finish_update_exit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    shutdown_before_exit(&state).await;
+    state.exit.store(EXIT_READY, Ordering::Release);
 }
 
 pub fn run_event(app: &AppHandle, event: RunEvent) {
