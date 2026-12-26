@@ -192,6 +192,7 @@ pub(crate) async fn run_in_background(sync: Arc<MailSync>) {
             Ok(Ok((complete, changed))) => {
                 affected.extend(changed);
                 if complete {
+                    sync.wake_contacts();
                     for account_id in affected {
                         sync.emit(crate::events::CoreEvent::MailChanged { account_id });
                     }

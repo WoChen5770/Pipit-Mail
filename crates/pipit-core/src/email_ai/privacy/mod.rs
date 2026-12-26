@@ -6,7 +6,8 @@ mod rules;
 pub(super) use codec::{placeholders, snap_boundary};
 pub(super) use detect::detect;
 pub(super) use protect::{
-    load_message_tokens, restore, save_tokens, validate_translation, Context, TokenMap,
+    load_message_tokens, load_messages_tokens, restore, save_tokens, validate_translation, Context,
+    TokenMap,
 };
 
 use crate::{i18n, CoreError, Result};

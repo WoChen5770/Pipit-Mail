@@ -60,11 +60,40 @@ enum DraftWrite {
     Refresh,
 }
 
+fn has_pending_draft_work(sync: &MailSync, account_id: &str) -> bool {
+    sync.database
+        .with_connection(|db| {
+            Ok(db
+                .prepare_cached(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM drafts WHERE account_id=?1 AND revision<>synced_revision AND conflict_kind IS NULL
+                            AND EXISTS (SELECT 1 FROM draft_mailboxes b WHERE b.account_id=drafts.account_id)
+                    ) OR EXISTS(
+                        SELECT 1 FROM draft_mirrors WHERE account_id=?1 AND retired=1 AND cleanup_done=0
+                    ) OR EXISTS(
+                        SELECT 1 FROM draft_cleanup WHERE account_id=?1
+                    )",
+                )?
+                .query_row([account_id], |row| row.get::<_, bool>(0))?)
+        })
+        .unwrap_or(true)
+}
+
 pub(crate) async fn sync_drafts_in_background(sync: &MailSync, account: &Account) {
     let folder_lock = sync.folder_lock(&account.id).await;
     let mut delay = 3;
     loop {
-        tokio::time::sleep(Duration::from_secs(delay)).await;
+        let notified = sync.compose_wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if !has_pending_draft_work(sync, &account.id) {
+            delay = 3;
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+            }
+            continue;
+        }
         let mut effects = DraftEffects::default();
         let mut connection = None;
         let result = {
@@ -86,6 +115,10 @@ pub(crate) async fn sync_drafts_in_background(sync: &MailSync, account: &Account
         } else {
             (delay * 2).min(60)
         };
+        tokio::select! {
+            _ = &mut notified => {}
+            _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+        }
     }
 }
 
@@ -826,10 +859,43 @@ impl MailSync {
     }
 }
 
+enum OutboxPoll {
+    Ready(Box<Work>),
+    Wait(Option<i64>),
+}
+
 pub(crate) async fn deliver_in_background(sync: &MailSync, account: &Account) {
     loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        let notified = sync.compose_wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         let next = sync.database.with_connection(|db| {
+            let has_due = db
+                .prepare_cached(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM outbox
+                        WHERE account_id=?1
+                          AND (
+                            (state IN ('queued','retry') AND next_attempt_at<=unixepoch())
+                            OR (state='holding' AND hold_until IS NOT NULL AND hold_until<=unixepoch())
+                          )
+                    )",
+                )?
+                .query_row([&account.id], |row| row.get::<_, bool>(0))?;
+            if !has_due {
+                let next_due: Option<i64> = db
+                    .prepare_cached(
+                        "SELECT MIN(due) FROM (
+                            SELECT next_attempt_at AS due FROM outbox
+                                WHERE account_id=?1 AND state IN ('queued','retry')
+                            UNION ALL
+                            SELECT hold_until AS due FROM outbox
+                                WHERE account_id=?1 AND state='holding' AND hold_until IS NOT NULL
+                        )",
+                    )?
+                    .query_row([&account.id], |row| row.get(0))?;
+                return Ok(OutboxPoll::Wait(next_due));
+            }
             let transaction = db.transaction()?;
             let work = transaction
                 .query_row(
@@ -852,25 +918,43 @@ pub(crate) async fn deliver_in_background(sync: &MailSync, account: &Account) {
                     },
                 )
                 .optional()?;
-            if let Some(work) = &work {
-                if let Some(batch_id) = &work.batch_id {
-                    transaction.execute(
-                        "UPDATE outbox
-                         SET state='queued',hold_until=NULL,batch_draft_json=NULL,next_attempt_at=0
-                         WHERE batch_id=?1 AND state='holding'",
-                        [batch_id],
-                    )?;
-                }
+            let Some(work) = work else {
+                return Ok(OutboxPoll::Wait(None));
+            };
+            if let Some(batch_id) = &work.batch_id {
                 transaction.execute(
-                    "UPDATE outbox SET state='preparing',hold_until=NULL,batch_draft_json=NULL WHERE id=?1",
-                    [&work.id],
+                    "UPDATE outbox
+                     SET state='queued',hold_until=NULL,batch_draft_json=NULL,next_attempt_at=0
+                     WHERE batch_id=?1 AND state='holding'",
+                    [batch_id],
                 )?;
             }
+            transaction.execute(
+                "UPDATE outbox SET state='preparing',hold_until=NULL,batch_draft_json=NULL WHERE id=?1",
+                [&work.id],
+            )?;
             transaction.commit()?;
-            Ok(work)
+            Ok(OutboxPoll::Ready(Box::new(work)))
         });
-        let Ok(Some(work)) = next else {
-            continue;
+        let work = match next {
+            Ok(OutboxPoll::Ready(work)) => *work,
+            Ok(OutboxPoll::Wait(next_due)) => {
+                let wait = next_due
+                    .map(|due| (due - chrono::Utc::now().timestamp()).clamp(1, 60) as u64)
+                    .unwrap_or(60);
+                tokio::select! {
+                    _ = &mut notified => {}
+                    _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                }
+                continue;
+            }
+            Err(_) => {
+                tokio::select! {
+                    _ = &mut notified => {}
+                    _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                }
+                continue;
+            }
         };
         sync.changed(&account.id);
         if let Err((error, uncertain)) = deliver(sync, account, &work).await {

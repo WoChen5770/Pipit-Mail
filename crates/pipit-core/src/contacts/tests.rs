@@ -551,3 +551,81 @@ fn an_inbox_move_keeps_proven_direction_even_without_visible_recipients() {
     assert!(message_sender(db, &id).unwrap().is_some());
     assert_eq!(recognized(db).contacts[0].received_count, 1);
 }
+
+#[tokio::test]
+async fn background_index_wakes_for_work_scheduled_during_backfill() {
+    use crate::{
+        accounts::Accounts, blobs::BlobStore, config::DataPaths, events::CoreEvent,
+        secrets::MemorySecretStore, sync::MailSync,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, OnceLock, Weak,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let paths = DataPaths::initialize(directory.path()).unwrap();
+    let database = Arc::new(Database::open(&paths.database).unwrap());
+    let blobs = BlobStore::new(paths, database.clone());
+    let accounts = Arc::new(
+        Accounts::new(
+            database.clone(),
+            blobs.clone(),
+            Arc::new(MemorySecretStore::default()),
+        )
+        .unwrap(),
+    );
+    let slot: Arc<OnceLock<Weak<MailSync>>> = Arc::new(OnceLock::new());
+    let emissions = Arc::new(AtomicUsize::new(0));
+    let second_emission = Arc::new(tokio::sync::Notify::new());
+    let sync = {
+        let slot = slot.clone();
+        let emissions = emissions.clone();
+        let second_emission = second_emission.clone();
+        MailSync::new(database.clone(), blobs, accounts, move |event| {
+            if !matches!(event, CoreEvent::ContactsChanged) {
+                return;
+            }
+            if emissions.fetch_add(1, Ordering::SeqCst) > 0 {
+                second_emission.notify_one();
+                return;
+            }
+            // Schedule another batch and broadcast while the worker is between batches,
+            // before it first polls the `notified` future created for this iteration.
+            let Some(sync) = slot.get().and_then(Weak::upgrade) else {
+                return;
+            };
+            sync.database
+                .with_connection(|db| super::correspondence::schedule_backfill(db))
+                .unwrap();
+            sync.wake_contacts();
+        })
+    };
+    slot.set(Arc::downgrade(&sync)).unwrap();
+    database
+        .with_connection(|db| {
+            db.execute(
+                "INSERT INTO accounts(id,display_name,email,username,provider,auth_type,
+                    imap_host,imap_port,imap_tls,smtp_host,smtp_port,smtp_tls)
+                    VALUES ('owner','Owner','owner@example.test','owner@example.test','generic','password',
+                        'imap.example.test',993,'tls','smtp.example.test',465,'tls')",
+                [],
+            )?;
+            db.execute(
+                "INSERT INTO messages(id,account_id,subject,sender_name,sender_address,date)
+                    VALUES ('message','owner','Index me','Peer','peer@example.test',unixepoch())",
+                [],
+            )?;
+            super::correspondence::schedule_backfill(db)
+        })
+        .unwrap();
+    let worker = tokio::spawn(super::run_in_background(sync.clone()));
+    let finished = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        second_emission.notified(),
+    )
+    .await;
+    worker.abort();
+    finished.expect("contact indexing should wake for work scheduled during a backfill");
+    assert!(emissions.load(Ordering::SeqCst) >= 2);
+}

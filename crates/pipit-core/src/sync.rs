@@ -96,6 +96,7 @@ pub struct MailSync {
     pub blobs: BlobStore,
     pub accounts: Arc<Accounts>,
     pub(crate) compose_assets_gate: std::sync::Mutex<()>,
+    pub(crate) compose_wake: Notify,
     pub(crate) reader_cache: ReaderCache,
     pub(crate) auto_digest_intake: std::sync::Mutex<Option<crate::email_ai::AutoDigestIntake>>,
     emit: Box<dyn Fn(CoreEvent) + Send + Sync>,
@@ -120,6 +121,7 @@ impl MailSync {
             blobs,
             accounts,
             compose_assets_gate: std::sync::Mutex::new(()),
+            compose_wake: Notify::new(),
             reader_cache: ReaderCache::default(),
             auto_digest_intake: std::sync::Mutex::new(None),
             emit: Box::new(emit),
@@ -279,7 +281,12 @@ impl MailSync {
         (self.emit)(event);
     }
 
+    pub fn wake_contacts(&self) {
+        self.compose_wake.notify_waiters();
+    }
+
     pub fn changed(&self, account_id: &str) {
+        self.compose_wake.notify_waiters();
         self.wake_auto_digests();
         self.emit(CoreEvent::MailChanged {
             account_id: account_id.into(),

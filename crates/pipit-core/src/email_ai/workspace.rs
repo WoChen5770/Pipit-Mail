@@ -77,7 +77,7 @@ pub struct SummaryItem {
 fn query(db: &Database, filter: &SummaryFilter) -> Result<Vec<SummaryItem>> {
     let (start, end) = filter.window.bounds()?;
     db.with_connection(|db| {
-        let mut statement = db.prepare(&format!(
+        let mut statement = db.prepare_cached(&format!(
             "SELECT m.id,m.account_id,m.sender_name,m.sender_address,m.subject,m.date,m.is_read,
                     {TODO_FOR_MESSAGE},
                     d.message_id,{SUMMARY_COLUMNS}
@@ -88,26 +88,44 @@ fn query(db: &Database, filter: &SummaryFilter) -> Result<Vec<SummaryItem>> {
              ORDER BY m.date DESC,m.id",
             inbox_condition()
         ))?;
-        let rows = statement.query_map(
-            params![start, end, filter.account_id, filter.unread_only],
-            |row| {
-                let digest = row.get::<_, Option<String>>(8)?;
-                Ok(SummaryItem {
-                    message_id: row.get(0)?,
-                    account_id: row.get(1)?,
-                    sender_name: row.get(2)?,
-                    sender_address: row.get(3)?,
-                    subject: row.get(4)?,
-                    date: row.get(5)?,
-                    is_read: row.get(6)?,
-                    todo_id: row.get(7)?,
-                    digest: digest
-                        .map(|id| read_summary(row, 9, &privacy::load_message_tokens(db, &id)?))
-                        .transpose()?,
-                })
-            },
-        )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let empty = privacy::TokenMap::new();
+        let mut items: Vec<SummaryItem> = statement
+            .query_map(
+                params![start, end, filter.account_id, filter.unread_only],
+                |row| {
+                    let has_digest = row.get::<_, Option<String>>(8)?.is_some();
+                    Ok(SummaryItem {
+                        message_id: row.get(0)?,
+                        account_id: row.get(1)?,
+                        sender_name: row.get(2)?,
+                        sender_address: row.get(3)?,
+                        subject: row.get(4)?,
+                        date: row.get(5)?,
+                        is_read: row.get(6)?,
+                        todo_id: row.get(7)?,
+                        digest: has_digest
+                            .then(|| read_summary(row, 9, &empty))
+                            .transpose()?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        let digest_ids: Vec<String> = items
+            .iter()
+            .filter(|item| item.digest.is_some())
+            .map(|item| item.message_id.clone())
+            .collect();
+        if !digest_ids.is_empty() {
+            let tokens_by_message = privacy::load_messages_tokens(db, &digest_ids)?;
+            for item in &mut items {
+                if let Some(tokens) = tokens_by_message.get(&item.message_id) {
+                    if let Some(digest) = item.digest.take() {
+                        item.digest = Some(super::digests::restore_summary(digest, tokens));
+                    }
+                }
+            }
+        }
+        Ok(items)
     })
 }
 

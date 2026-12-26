@@ -333,12 +333,35 @@ pub(in crate::email_ai) fn load_message_tokens(
     db: &Connection,
     message_id: &str,
 ) -> rusqlite::Result<TokenMap> {
-    let mut statement =
-        db.prepare("SELECT token,value FROM email_ai_privacy_token_refs WHERE message_id=?1")?;
+    let mut statement = db.prepare_cached(
+        "SELECT token,value FROM email_ai_privacy_token_refs WHERE message_id=?1",
+    )?;
     let tokens = statement
         .query_map([message_id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(tokens)
+}
+
+pub(in crate::email_ai) fn load_messages_tokens(
+    db: &Connection,
+    message_ids: &[String],
+) -> rusqlite::Result<std::collections::HashMap<String, TokenMap>> {
+    let mut map: std::collections::HashMap<String, TokenMap> = std::collections::HashMap::new();
+    if message_ids.is_empty() {
+        return Ok(map);
+    }
+    let ids_json = serde_json::json!(message_ids).to_string();
+    let mut statement = db.prepare_cached(
+        "SELECT message_id,token,value FROM email_ai_privacy_token_refs
+         WHERE message_id IN (SELECT value FROM json_each(?1))",
+    )?;
+    let mut rows = statement.query([ids_json])?;
+    while let Some(row) = rows.next()? {
+        map.entry(row.get::<_, String>(0)?)
+            .or_default()
+            .insert(row.get::<_, String>(1)?, row.get::<_, String>(2)?);
+    }
+    Ok(map)
 }
 
 pub(in crate::email_ai) fn save_tokens(

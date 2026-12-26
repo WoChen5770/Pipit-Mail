@@ -41,6 +41,7 @@ pub fn save_account_alias(
     alias: AccountAlias,
 ) -> Result<AccountAlias, IpcError> {
     let saved = aliases::save(&state.database, alias)?;
+    state.mail.wake_contacts();
     let _ = app.emit(EVENT_NAME, CoreEvent::AccountsChanged);
     Ok(saved)
 }
@@ -53,6 +54,7 @@ pub fn delete_account_alias(
     id: String,
 ) -> Result<(), IpcError> {
     aliases::delete(&state.database, &account_id, &id)?;
+    state.mail.wake_contacts();
     let _ = app.emit(EVENT_NAME, CoreEvent::AccountsChanged);
     Ok(())
 }

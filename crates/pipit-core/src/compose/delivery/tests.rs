@@ -998,3 +998,121 @@ fn recover_outbox_and_quit_helpers_handle_holding_messages() {
     assert_eq!(sync.send_all_held_now().unwrap(), 1);
     assert_eq!(sync.outbox().unwrap()[0].state, "queued");
 }
+
+#[test]
+fn pending_draft_work_tracks_unsynced_drafts_mirrors_and_cleanup() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    assert!(!has_pending_draft_work(&fixture.sync, &owner));
+    fixture
+        .database
+        .with_connection(|db| {
+            db.execute(
+                "INSERT INTO drafts(id,account_id,revision,synced_revision) VALUES ('pending',?1,2,1)",
+                [&owner],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // A pending draft without a known drafts mailbox is not background work yet.
+    assert!(!has_pending_draft_work(&fixture.sync, &owner));
+    insert_draft_mailbox(&fixture, &owner);
+    assert!(has_pending_draft_work(&fixture.sync, &owner));
+    // Conflicts are resolved interactively and never schedule a background write.
+    fixture
+        .database
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE drafts SET conflict_kind='remote_changed' WHERE id='pending'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!has_pending_draft_work(&fixture.sync, &owner));
+    // Retired mirrors awaiting cleanup and queued cleanups also keep the worker active.
+    fixture
+        .database
+        .with_connection(|db| {
+            db.execute(
+                "INSERT INTO draft_mirrors(message_id,draft_id,account_id,folder_id,revision,retired)
+                 VALUES ('mirror','pending',?1,'drafts',1,1)",
+                [&owner],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(has_pending_draft_work(&fixture.sync, &owner));
+    fixture
+        .database
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE draft_mirrors SET cleanup_done=1 WHERE message_id='mirror'",
+                [],
+            )?;
+            db.execute(
+                "INSERT INTO draft_cleanup(account_id,folder_id,uidvalidity,uid) VALUES (?1,'drafts',10,3)",
+                [&owner],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(has_pending_draft_work(&fixture.sync, &owner));
+    fixture
+        .database
+        .with_connection(|db| {
+            db.execute("DELETE FROM draft_cleanup WHERE account_id=?1", [&owner])?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!has_pending_draft_work(&fixture.sync, &owner));
+}
+
+#[tokio::test]
+async fn background_delivery_wakes_from_idle_when_held_mail_is_released() {
+    let fixture = Fixture::new();
+    let (owner, _) = fixture.account("generic");
+    let mut draft = multi_recipient_draft(&owner);
+    draft.send_separately = false;
+    draft.to.truncate(1);
+    fixture
+        .sync
+        .queue_send_with_hold(&draft, None, 200)
+        .unwrap();
+    assert_eq!(fixture.sync.outbox().unwrap()[0].state, "holding");
+    let account = fixture.sync.accounts.get(&owner).unwrap();
+    let sync = fixture.sync.clone();
+    let worker = tokio::spawn(async move {
+        deliver_in_background(&sync, &account).await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    fixture.sync.send_held_now(&draft.id).unwrap();
+    let picked_up = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let state = fixture
+                .sync
+                .outbox()
+                .unwrap()
+                .first()
+                .map(|entry| entry.state.clone());
+            if matches!(
+                state.as_deref(),
+                None | Some("failed") | Some("retry") | Some("uncertain")
+            ) {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    let state = picked_up
+        .expect("released held mail should be picked up without waiting for the idle poll");
+    assert!(
+        matches!(
+            state.as_deref(),
+            None | Some("failed") | Some("retry") | Some("uncertain")
+        ),
+        "unexpected outbox state after delivery attempt: {state:?}"
+    );
+}

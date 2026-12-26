@@ -78,10 +78,11 @@ pub struct MessageContact {
 pub(crate) async fn run_in_background(sync: std::sync::Arc<crate::sync::MailSync>) {
     let mut next_update = Instant::now();
     loop {
+        let notified = sync.compose_wake.notified();
         let database = sync.database.clone();
         let result =
             tokio::task::spawn_blocking(move || correspondence::backfill(&database, 100)).await;
-        let delay = match result {
+        match result {
             Ok(Ok(progress)) => {
                 for account in progress.starred_accounts() {
                     sync.changed(account);
@@ -93,21 +94,23 @@ pub(crate) async fn run_in_background(sync: std::sync::Arc<crate::sync::MailSync
                     next_update = Instant::now() + Duration::from_millis(1500);
                 }
                 if progress.has_more() {
-                    50
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 } else {
-                    2000
+                    tokio::select! {
+                        _ = notified => {}
+                        _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                    }
                 }
             }
             Ok(Err(error)) => {
                 eprintln!("Could not index contact correspondence: {error}");
-                30_000
+                tokio::time::sleep(Duration::from_secs(30)).await;
             }
             Err(error) => {
                 eprintln!("Local contact worker failed: {error}");
-                30_000
+                tokio::time::sleep(Duration::from_secs(30)).await;
             }
-        };
-        tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
     }
 }
 

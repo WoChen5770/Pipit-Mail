@@ -126,7 +126,7 @@ fn reconcile_scope(db: &Database, since: i64, scope: &AutoDigestScope) -> Result
 
 fn ready_jobs(db: &Database, since: i64, limit: usize) -> Result<Vec<(String, u8)>> {
     db.with_connection(|db| {
-        let mut statement = db.prepare(&format!(
+        let mut statement = db.prepare_cached(&format!(
             "SELECT j.message_id,j.attempts FROM email_ai_digest_jobs j
              JOIN messages m ON m.id=j.message_id JOIN accounts a ON a.id=m.account_id
              WHERE j.scope_since=?1 AND j.status='pending' AND j.next_retry_at<=unixepoch()
@@ -137,6 +137,21 @@ fn ready_jobs(db: &Database, since: i64, limit: usize) -> Result<Vec<(String, u8
         let rows =
             statement.query_map(params![since, limit], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    })
+}
+
+fn next_retry_delay(db: &Database, since: i64) -> Result<Option<Duration>> {
+    db.with_connection(|db| {
+        let delay = db
+            .prepare_cached(&format!(
+                "SELECT MIN(j.next_retry_at) - unixepoch() FROM email_ai_digest_jobs j
+                 JOIN messages m ON m.id=j.message_id JOIN accounts a ON a.id=m.account_id
+                 WHERE j.scope_since=?1 AND j.status='pending' AND j.next_retry_at>unixepoch()
+                   AND m.eml_path IS NOT NULL AND m.is_arrival=0 AND {}",
+                inbox_condition()
+            ))?
+            .query_row([since], |row| row.get::<_, Option<i64>>(0))?;
+        Ok(delay.map(|seconds| Duration::from_secs(seconds.clamp(1, 60) as u64)))
     })
 }
 
@@ -309,6 +324,7 @@ impl EmailAi {
         let mut active = HashSet::new();
         let mut limit = auto_limit(settings);
         loop {
+            let wake = self.automatic.wake.notified();
             if active.len() < limit {
                 let jobs = match ready_jobs(&mail.database, since, limit + active.len()) {
                     Ok(jobs) => jobs,
@@ -340,6 +356,14 @@ impl EmailAi {
                     }
                 }
             }
+            let wait = if active.len() < limit {
+                next_retry_delay(&mail.database, since)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(Duration::from_secs(60))
+            } else {
+                Duration::from_secs(60)
+            };
             tokio::select! {
                 biased;
                 _ = changes.changed() => {
@@ -368,8 +392,8 @@ impl EmailAi {
                         }
                     }
                 }
-                _ = self.automatic.wake.notified() => {},
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {},
+                _ = wake => {},
+                _ = tokio::time::sleep(wait) => {},
             }
         }
     }

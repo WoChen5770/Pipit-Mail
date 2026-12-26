@@ -16,7 +16,8 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::Notify;
 
-const CHECK_INTERVAL: Duration = Duration::from_secs(2);
+const CHECK_INTERVAL: Duration = Duration::from_secs(30);
+const ERROR_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(crate) struct TodoWake {
@@ -47,30 +48,39 @@ pub(crate) fn start(app: &AppHandle) {
                 Ok(Some(next)) if next <= wall => {
                     if let Err(error) = dispatch_due(&handle, &state, catch_up_before).await {
                         eprintln!("Could not process todo reminder: {error}");
-                        CHECK_INTERVAL
+                        Some(ERROR_RETRY_INTERVAL)
                     } else {
                         continue;
                     }
                 }
-                Ok(Some(next)) => Duration::from_secs((next - wall) as u64).min(CHECK_INTERVAL),
-                Ok(None) => CHECK_INTERVAL,
+                Ok(Some(next)) => {
+                    Some(Duration::from_secs((next - wall) as u64).min(CHECK_INTERVAL))
+                }
+                Ok(None) => None,
                 Err(error) => {
                     eprintln!("Could not read todo reminders: {error}");
-                    CHECK_INTERVAL
+                    Some(ERROR_RETRY_INTERVAL)
                 }
             };
             let monotonic = Instant::now();
-            tokio::select! {
-                _ = tokio::time::sleep(wait) => {},
-                _ = state.todos.wake.changed.notified() => {},
-            }
-            let after = now();
-            // On some systems the monotonic clock excludes sleep. On others, the
-            // interval itself overruns during sleep. Check for either kind of gap.
-            if after - wall > wait.as_secs() as i64 + 1
-                || after - wall > monotonic.elapsed().as_secs() as i64 + 1
-            {
-                catch_up_before = after;
+            match wait {
+                Some(delay) => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {},
+                        _ = state.todos.wake.changed.notified() => {},
+                    }
+                    let after = now();
+                    // On some systems the monotonic clock excludes sleep. On others, the
+                    // interval itself overruns during sleep. Check for either kind of gap.
+                    if after - wall > delay.as_secs() as i64 + 1
+                        || after - wall > monotonic.elapsed().as_secs() as i64 + 1
+                    {
+                        catch_up_before = after;
+                    }
+                }
+                None => {
+                    state.todos.wake.changed.notified().await;
+                }
             }
         }
     });
