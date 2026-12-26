@@ -3741,7 +3741,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "ammonia",
  "async-imap",
@@ -3788,7 +3788,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-mail"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "block2",
  "infer",
