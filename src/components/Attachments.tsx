@@ -115,7 +115,12 @@ export function AttachmentCenter() {
       void command("list_attachments", { request: { query, account_id: account || undefined, category, sort, offset: page * 100, limit: 100 } })
         .then((data) => {
           if (!live) return;
-          setRows((previous) => page ? [...previous.slice(0, page * 100), ...data] : data);
+          setRows((previous) => {
+            if (!page) return data;
+            const head = previous.slice(0, page * 100);
+            const seen = new Set(head.map((entry) => entry.id));
+            return [...head, ...data.filter((entry) => !seen.has(entry.id))];
+          });
           setMore(data.length === 100);
           setError("");
         }).catch((error: Error) => { if (live) setError(error.message); })
@@ -178,6 +183,8 @@ export function MessageAttachments({ messageId }: { messageId: string }) {
   const [active, setActive] = useState<AttachmentEntry | null>(null);
   useEffect(() => {
     let live = true;
+    setRows([]);
+    setActive(null);
     void command("list_attachments", { request: { message_id: messageId, limit: 250 } }).then((values) => { if (live) setRows(values); })
       .catch((error: Error) => { if (live) useAppStore.getState().setError(error.message); });
     return () => { live = false; };

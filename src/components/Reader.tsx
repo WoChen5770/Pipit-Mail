@@ -247,7 +247,13 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
       setInvalidTranslation(translation.ticket);
     }
   }, [frameBody, html, id, shownTranslation, translation]);
-  useEffect(() => { if (!html) setFrameBody(null); }, [html]);
+  useEffect(() => {
+    if (!html) {
+      frameScrollCleanup.current?.();
+      frameScrollCleanup.current = null;
+      setFrameBody(null);
+    }
+  }, [html]);
   const awaitingBody = Boolean(id && !active && !error);
   useEffect(() => {
     if (!awaitingBody) { setSkeletonFor(null); return; }
@@ -287,16 +293,17 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
   const toolbarId = toolbarMeta?.id ?? id;
   const toolbarRead = toolbarMeta?.is_read ?? true;
   const toolbarStarred = toolbarMeta?.is_starred ?? false;
+  const replyDisabled = Boolean(error && !active);
   const reply = (mode: ReplyMode) => {
     if (active) onReply(mode, active);
-    else pendingReply.current = mode;
+    else if (!error) pendingReply.current = mode;
   };
   return <main className="reader-pane">
     <div className="reader-toolbar" data-tauri-drag-region>
       <div className="reader-replies" role="group" aria-label={t("reader.replyActions")}>
-        <button type="button" className="reader-tb-btn primary" aria-label={t("reader.reply")} title={t("reader.replyShortcut")} onClick={() => reply("reply")}><Reply size={14} /><span>{t("reader.reply")}</span></button>
-        <button type="button" className="reader-tb-btn" aria-label={t("reader.replyAll")} title={t("reader.replyAllShortcut")} onClick={() => reply("reply_all")}><ReplyAll size={14} /><span>{t("reader.replyAll")}</span></button>
-        <button type="button" className="reader-tb-btn" aria-label={t("reader.forward")} title={t("reader.forward")} onClick={() => reply("forward")}><Forward size={14} /><span>{t("reader.forward")}</span></button>
+        <button type="button" className="reader-tb-btn primary" aria-label={t("reader.reply")} title={t("reader.replyShortcut")} disabled={replyDisabled} onClick={() => reply("reply")}><Reply size={14} /><span>{t("reader.reply")}</span></button>
+        <button type="button" className="reader-tb-btn" aria-label={t("reader.replyAll")} title={t("reader.replyAllShortcut")} disabled={replyDisabled} onClick={() => reply("reply_all")}><ReplyAll size={14} /><span>{t("reader.replyAll")}</span></button>
+        <button type="button" className="reader-tb-btn" aria-label={t("reader.forward")} title={t("reader.forward")} disabled={replyDisabled} onClick={() => reply("forward")}><Forward size={14} /><span>{t("reader.forward")}</span></button>
       </div>
       <div className="reader-options">
         {emailAi.translate && <button

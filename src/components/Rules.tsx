@@ -1,6 +1,6 @@
 import type { MessageKey } from "../lib/i18n/types";
 import { useI18n } from "../lib/i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, GripVertical, Play, Plus, Trash2 } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
@@ -33,29 +33,47 @@ export function Rules() {
   } | null>(null);
   const [dragging, setDragging] = useState("");
   const [folder, setFolder] = useState("");
+  const [busy, setBusy] = useState(false);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<RuleResult | null>(null);
+  const mounted = useRef(true);
   const selectable = folders.filter((entry) => entry.selectable);
   const currentFolder = selectable.find((entry) => entry.id === folder)?.id ?? selectable[0]?.id;
   const destinationLabel = (account: string, name: string) => (accounts.find(({ id }) => account === id)?.display_name ?? "") + " / " + name;
-  const report = (error: Error) => setError(error.message);
-  const load = async () => { setRules(await command("list_rules")); };
+  const report = (error: Error) => { if (mounted.current) setError(error.message); };
+  const load = async () => {
+    const next = await command("list_rules");
+    if (mounted.current) setRules(next);
+  };
   const saveRule = (rule: Rule, afterSave: () => void = () => {}) => {
-    const apply = () => { void command("save_rule", { rule }).then(async () => { afterSave(); await load(); }).catch(report); };
+    if (busy) return;
+    const apply = async () => {
+      setBusy(true);
+      try {
+        await command("save_rule", { rule });
+        if (mounted.current) afterSave();
+        await load();
+      } catch (error) {
+        report(error as Error);
+      } finally {
+        if (mounted.current) setBusy(false);
+      }
+    };
     if (deletesMail(rule)) {
       setDeleteConfirmation({
         title: t("rules.enableDelete"),
         description: t("rules.enableDeleteHint", { name: rule.name }),
         label: t("rules.confirmEnable"),
-        apply,
+        apply: () => { void apply(); },
       });
-    } else apply();
+    } else void apply();
   };
   useEffect(() => {
-    if (!native) return;
+    mounted.current = true;
+    if (!native) return () => { mounted.current = false; };
     let live = true;
     void command("list_rules").then((rules) => { if (live) setRules(rules); }).catch((error: Error) => { if (live) setError(error.message); });
-    return () => { live = false; };
+    return () => { live = false; mounted.current = false; };
   }, [setError]);
 
   if (!native) return null;
@@ -67,13 +85,16 @@ export function Rules() {
     if (edit) update({ actions: edit.actions.map((entry, at) => at === index ? action : entry) });
   };
   const order = async (from: string, to: number) => {
+    if (busy) return;
     const item = rules.find((rule) => rule.id === from);
     if (!item || to < 0 || to >= rules.length) return;
     const updated = rules.filter((rule) => rule.id !== from);
     updated.splice(to, 0, item);
+    setBusy(true);
     setRules(updated);
     try { await command("reorder_rules", { ids: updated.map((rule) => rule.id) }); }
-    catch (error) { setRules(rules); report(error as Error); }
+    catch (error) { report(error as Error); await load().catch(report); }
+    finally { if (mounted.current) setBusy(false); }
   };
   const run = async (folderId: string) => {
     setResult(null);
@@ -95,16 +116,16 @@ export function Rules() {
   };
   return <section className="settings-section">
     <div className="settings-section-heading"><div><h2>{t("settings.rules")}</h2><p>{t("rules.description")}</p></div></div>
-    <div className="flex justify-end"><Button variant="outline" size="sm" onClick={() => { setEdit(emptyRule); setConfirm(false); }}><Plus />{t("rules.add")}</Button></div>
+    <div className="flex justify-end"><Button variant="outline" size="sm" disabled={busy} onClick={() => { setEdit(emptyRule); setConfirm(false); }}><Plus />{t("rules.add")}</Button></div>
     {!rules.length && !edit && <p className="text-xs text-muted-foreground">{t("rules.empty")}</p>}
     {rules.map((rule, index) => <div key={rule.id} className={"rule-row" + (dragging === rule.id ? " opacity-50" : "")}
-      onDragOver={(event) => { if (dragging) event.preventDefault(); }}
-      onDrop={(event) => { event.preventDefault(); if (dragging) void order(dragging, index); setDragging(""); }}>
-      <span title={t("rules.drag")} draggable onDragStart={(event) => { event.dataTransfer.setData("text/plain", rule.id); event.dataTransfer.effectAllowed = "move"; setDragging(rule.id); }} onDragEnd={() => setDragging("")} className="cursor-grab p-1 text-muted-foreground"><GripVertical size={16} /></span>
-      <input type="checkbox" aria-label={t("rules.enableNamed", { name: rule.name })} checked={rule.enabled} onChange={(event) => saveRule({ ...rule, enabled: event.target.checked })} />
-      <button className="min-w-0 flex-1 truncate text-left text-sm" onClick={() => { setEdit(rule); setConfirm(false); }}>{rule.name}</button>
-      <Button variant="ghost" size="icon" aria-label={t("rules.moveUp")} disabled={index === 0} onClick={() => void order(rule.id, index - 1)}><ArrowUp /></Button>
-      <Button variant="ghost" size="icon" aria-label={t("rules.moveDown")} disabled={index === rules.length - 1} onClick={() => void order(rule.id, index + 1)}><ArrowDown /></Button>
+      onDragOver={(event) => { if (dragging && !busy) event.preventDefault(); }}
+      onDrop={(event) => { event.preventDefault(); if (dragging && !busy) void order(dragging, index); setDragging(""); }}>
+      <span title={t("rules.drag")} draggable={!busy} onDragStart={(event) => { if (busy) return; event.dataTransfer.setData("text/plain", rule.id); event.dataTransfer.effectAllowed = "move"; setDragging(rule.id); }} onDragEnd={() => setDragging("")} className="cursor-grab p-1 text-muted-foreground"><GripVertical size={16} /></span>
+      <input type="checkbox" aria-label={t("rules.enableNamed", { name: rule.name })} checked={rule.enabled} disabled={busy} onChange={(event) => saveRule({ ...rule, enabled: event.target.checked })} />
+      <button className="min-w-0 flex-1 truncate text-left text-sm" disabled={busy} onClick={() => { setEdit(rule); setConfirm(false); }}>{rule.name}</button>
+      <Button variant="ghost" size="icon" aria-label={t("rules.moveUp")} disabled={busy || index === 0} onClick={() => void order(rule.id, index - 1)}><ArrowUp /></Button>
+      <Button variant="ghost" size="icon" aria-label={t("rules.moveDown")} disabled={busy || index === rules.length - 1} onClick={() => void order(rule.id, index + 1)}><ArrowDown /></Button>
     </div>)}
     {edit && <section className="space-y-2.5">
       <h3 className="text-sm font-semibold">{edit.id ? t("rules.edit") : t("rules.add")}</h3>
@@ -139,11 +160,18 @@ export function Rules() {
           <Button type="button" size="sm" variant="ghost" onClick={() => update({ actions: [...edit.actions, { type: "star" }] })}><Plus />{t("rules.action")}</Button>
         </div>
         <div className="flex justify-end gap-2">
-          {edit.id && <Button type="button" className="mr-auto" size="sm" variant={confirm ? "destructive" : "ghost"} onClick={() => {
+          {edit.id && <Button type="button" className="mr-auto" size="sm" variant={confirm ? "destructive" : "ghost"} disabled={busy} onClick={async () => {
             if (!confirm) { setConfirm(true); return; }
-            void command("delete_rule", { id: edit.id }).then(async () => { setEdit(null); await load(); }).catch(report);
+            if (busy) return;
+            setBusy(true);
+            try {
+              await command("delete_rule", { id: edit.id });
+              if (mounted.current) setEdit(null);
+              await load();
+            } catch (error) { report(error as Error); }
+            finally { if (mounted.current) setBusy(false); }
           }}>{confirm ? t("mail.confirmDelete") : t("rules.delete")}</Button>}
-          <Button type="button" size="sm" variant="outline" onClick={() => setEdit(null)}>{t("common.cancel")}</Button><Button type="submit" size="sm">{t("common.save")}</Button>
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setEdit(null)}>{t("common.cancel")}</Button><Button type="submit" size="sm" disabled={busy}>{busy ? t("common.saving") : t("common.save")}</Button>
         </div>
       </form>
     </section>}

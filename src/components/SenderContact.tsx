@@ -1,5 +1,5 @@
 import { useI18n } from "../lib/i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { UserPlus, UsersRound } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
@@ -39,11 +39,17 @@ export function SenderContactAction({ messageId }: { messageId: string }) {
   const { t } = useI18n();
   const [sender, setSender] = useState<MessageContact | null>(null);
   const [saving, setSaving] = useState<MessageContact | null>(null);
+  const lastMessageId = useRef(messageId);
   const contactRevision = useWorkspace((state) => state.contactRevision);
   const openContact = useWorkspace((state) => state.openContact);
   const accounts = useAppStore((state) => state.accounts);
   const setError = useAppStore((state) => state.setError);
   useEffect(() => {
+    if (lastMessageId.current !== messageId) {
+      lastMessageId.current = messageId;
+      setSender(null);
+      setSaving(null);
+    }
     if (!native) return;
     let live = true;
     void command("get_message_contact", { messageId }).then((result) => { if (live) setSender(result); })

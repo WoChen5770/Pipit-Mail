@@ -157,14 +157,18 @@ function SidebarGazetteBar({ showSummary, summaryActive, onOpenSummary, onCompos
   useEffect(() => {
     if (!showSummary) return;
     let timer: ReturnType<typeof setTimeout>;
-    const tick = () => {
-      const current = new Date();
-      setNow(current);
+    const scheduleNext = (current: Date) => {
       const delay = 60_000 - (current.getSeconds() * 1000 + current.getMilliseconds()) + 50;
       timer = setTimeout(tick, delay);
     };
-    const delay = 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50;
-    timer = setTimeout(tick, delay);
+    const tick = () => {
+      const current = new Date();
+      setNow(current);
+      scheduleNext(current);
+    };
+    const initial = new Date();
+    setNow(initial);
+    scheduleNext(initial);
     const onVisible = () => {
       if (document.visibilityState === "visible") {
         clearTimeout(timer);
