@@ -96,7 +96,7 @@ Enable **Launch at Startup** under **Settings → Sync & Notifications** to star
 
 ### Automatic updates
 
-Pipit Mail checks for stable releases after launch (at most once every 24 hours by default), downloads new update packages in the background by default, and verifies their signatures before installation. In **Update Details**, you can control **Check for Updates Automatically**, **Download Updates Automatically**, and **Restart Automatically After Download** independently. Automatic restart is off by default and waits while you are composing, opening drafts, holding an undo-send, or running a summary so unsaved work is not lost. With automatic restart off, use **Install and Restart** once the download finishes.
+Pipit Mail checks for stable releases after launch (at most once every 24 hours by default), downloads new update packages in the background by default, and verifies their signatures. In **Update Details**, you can control **Check for Updates Automatically** and **Download Updates Automatically**. Once a package is downloaded and verified, the update is prepared in the background, and **Restart to Update** simply relaunches Pipit Mail into the new version without installing it again. Restarting still saves drafts and held sends first, so unsaved work is not lost.
 
 <details>
 <summary><strong>Account setup guide (Gmail, Outlook, QQ, NetEase, iCloud, Custom IMAP)</strong></summary>

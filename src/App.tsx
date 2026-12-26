@@ -13,7 +13,7 @@ import { MailboxPanes } from "./components/MessageList";
 import { Sidebar } from "./components/Sidebar";
 import { WindowsTitleBar } from "./components/WindowsTitleBar";
 import { useAppLifecycle, useAppStore } from "./lib/app-state";
-import { registerHeldSendQuitPreparation, registerQuitSafetyCheck } from "./lib/compose-quit";
+import { registerHeldSendQuitPreparation } from "./lib/compose-quit";
 import { draftItemKey, draftItemTarget, type DraftItem } from "./lib/drafts";
 import { command, native, onCoreEvent } from "./lib/ipc";
 import type { DraftEditor, MailAddress, QueuedSend, ReadingMessage } from "./lib/types";
@@ -338,14 +338,6 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, []);
   const traySuspendBlocked = Boolean(composeRequest || settingsOpen || accountForm !== null || openingDrafts.size > 0 || summaryBusy || heldSends.length > 0 || quitHeldPrompt !== null);
-  const updateRestartBlocked = Boolean(composeRequest || accountForm !== null || openingDrafts.size > 0 || summaryBusy || heldSends.length > 0 || quitHeldPrompt !== null);
-  const updateRestartBlockedRef = useRef(updateRestartBlocked);
-  updateRestartBlockedRef.current = updateRestartBlocked;
-  useEffect(() => registerQuitSafetyCheck(() => !updateRestartBlockedRef.current), []);
-  useEffect(() => {
-    if (!native) return;
-    void command("set_update_restart_blocked", { blocked: updateRestartBlocked }).catch(() => {});
-  }, [updateRestartBlocked]);
   useEffect(() => {
     if (!native) return;
     void command("set_tray_suspend_blocked", { blocked: traySuspendBlocked }).catch(() => {});

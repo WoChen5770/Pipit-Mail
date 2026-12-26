@@ -13,7 +13,6 @@ function emptyState(version: string): UpdateDetectionState {
     currentVersion: version,
     autoCheckUpdates: true,
     autoDownloadUpdates: true,
-    autoRestartUpdates: false,
     checking: false,
     lastCheckedAt: null,
     release: null,
@@ -143,7 +142,6 @@ export function UpdateVersionButton({ version }: { version: string }) {
   const { t, formatDateTime, formatNumber, formatBytes } = useI18n();
   const autoCheckUpdates = useAppStore((state) => state.preferences.auto_check_updates);
   const autoDownloadUpdates = useAppStore((state) => state.preferences.auto_download_updates);
-  const autoRestartUpdates = useAppStore((state) => state.preferences.auto_restart_updates);
   const updatePreferences = useAppStore((state) => state.updatePreferences);
   const [detection, setDetection] = useState<UpdateDetectionState | null>(null);
   const [open, setOpen] = useState(false);
@@ -240,12 +238,17 @@ export function UpdateVersionButton({ version }: { version: string }) {
     }
   }, [t, version]);
 
+  const [actionBusy, setActionBusy] = useState(false);
+
   const runDownload = useCallback(async () => {
-    if (!native) return;
+    if (!native || actionBusy) return;
+    const revision = ++stateRevision.current;
+    setActionBusy(true);
     try {
       const next = await command("download_update");
-      setDetection(next);
+      if (revision === stateRevision.current) setDetection(next);
     } catch (downloadFailure) {
+      if (revision !== stateRevision.current) return;
       const message = downloadFailure instanceof Error && downloadFailure.message
         ? downloadFailure.message
         : t("updates.downloadFailedDescription");
@@ -264,15 +267,20 @@ export function UpdateVersionButton({ version }: { version: string }) {
           },
         };
       });
+    } finally {
+      setActionBusy(false);
     }
-  }, [t]);
+  }, [actionBusy, t]);
 
   const runInstall = useCallback(async () => {
-    if (!native) return;
+    if (!native || actionBusy) return;
+    const revision = ++stateRevision.current;
+    setActionBusy(true);
     try {
       const next = await command("install_update");
-      setDetection(next);
+      if (revision === stateRevision.current) setDetection(next);
     } catch (installFailure) {
+      if (revision !== stateRevision.current) return;
       const message = installFailure instanceof Error && installFailure.message
         ? installFailure.message
         : t("updates.installErrorUnknown");
@@ -280,8 +288,10 @@ export function UpdateVersionButton({ version }: { version: string }) {
         if (!current || (current.download.phase !== "ready" && current.download.phase !== "installing")) return current;
         return { ...current, download: { ...current.download, phase: "ready", error: message } };
       });
+    } finally {
+      setActionBusy(false);
     }
-  }, [t]);
+  }, [actionBusy, t]);
 
   useEffect(() => {
     if (!open) {
@@ -377,7 +387,7 @@ export function UpdateVersionButton({ version }: { version: string }) {
       : {
         tone: "ready",
         title: t("updates.downloadReady"),
-        description: autoRestartUpdates ? t("updates.downloadReadyAuto") : t("updates.downloadReadyDescription"),
+        description: t("updates.downloadReadyDescription"),
       };
   } else if (release) {
     activity = { tone: "idle", title: t("updates.availableTitle"), description: t("updates.availableDescription") };
@@ -400,19 +410,19 @@ export function UpdateVersionButton({ version }: { version: string }) {
 
   let primaryAction: ReactNode = null;
   if (release && phase === "idle") {
-    primaryAction = <Button type="button" size="sm" disabled={!native || checking} onClick={() => void runDownload()}>
+    primaryAction = <Button type="button" size="sm" disabled={!native || checking || actionBusy} onClick={() => void runDownload()}>
       <Download size={14} aria-hidden="true" />
       {t("updates.downloadUpdate")}
     </Button>;
   } else if (release && phase === "failed") {
-    primaryAction = <Button type="button" size="sm" disabled={!native || checking} onClick={() => void runDownload()}>
+    primaryAction = <Button type="button" size="sm" disabled={!native || checking || actionBusy} onClick={() => void runDownload()}>
       <Download size={14} aria-hidden="true" />
       {t("updates.retryDownload")}
     </Button>;
   } else if (release && phase === "ready") {
-    primaryAction = <Button type="button" size="sm" disabled={!native || checking} onClick={() => void runInstall()}>
+    primaryAction = <Button type="button" size="sm" disabled={!native || checking || actionBusy} onClick={() => void runInstall()}>
       <RotateCcw size={14} aria-hidden="true" />
-      {t("updates.installAndRestart")}
+      {downloadError ? t("updates.retryUpdate") : t("updates.restartToUpdate")}
     </Button>;
   }
 
@@ -506,19 +516,6 @@ export function UpdateVersionButton({ version }: { version: string }) {
               checked={autoDownloadUpdates}
               disabled={!native || phase === "installing"}
               onChange={(event) => { void updatePreferences({ auto_download_updates: event.target.checked }).catch(() => {}); }}
-            />
-          </label>
-          <label className="settings-toggle update-dialog-option">
-            <span>
-              <strong>{t("updates.autoRestart")}</strong>
-              <small>{t("updates.autoRestartDescription")}</small>
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              checked={autoRestartUpdates}
-              disabled={!native || phase === "installing"}
-              onChange={(event) => { void updatePreferences({ auto_restart_updates: event.target.checked }).catch(() => {}); }}
             />
           </label>
         </div>

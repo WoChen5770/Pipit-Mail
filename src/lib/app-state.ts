@@ -26,7 +26,6 @@ const defaultPreferences: Preferences = {
   notifications_muted: false,
   auto_check_updates: true,
   auto_download_updates: true,
-  auto_restart_updates: false,
   gmail_client_id: "",
   outlook_client_id: "",
   sidebar_width: 232,

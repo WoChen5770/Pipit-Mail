@@ -53,7 +53,6 @@ pub struct UpdateDetectionState {
     pub current_version: String,
     pub auto_check_updates: bool,
     pub auto_download_updates: bool,
-    pub auto_restart_updates: bool,
     pub checking: bool,
     pub last_checked_at: Option<i64>,
     pub release: Option<UpdateRelease>,
@@ -246,22 +245,22 @@ impl PluginUpdateDownloader {
         release_version: &str,
         progress: DownloadProgressHandler,
     ) -> Result<Arc<dyn PreparedUpdate>, String> {
-        let mut builder = self.app.updater_builder().configure_client(|client| {
+        let builder = self.app.updater_builder().configure_client(|client| {
             client
                 .connect_timeout(Duration::from_secs(15))
                 .read_timeout(Duration::from_secs(60))
         });
         #[cfg(target_os = "windows")]
-        {
+        let builder = {
             let database = self.app.state::<crate::AppState>().database.clone();
-            builder = builder.on_before_exit(move || {
+            builder.on_before_exit(move || {
                 if let Err(error) = database.checkpoint() {
                     eprintln!(
                         "Could not checkpoint the database before applying an update: {error}"
                     );
                 }
-            });
-        }
+            })
+        };
         let updater = builder.build().map_err(|error| {
             eprintln!("Could not initialize the update downloader: {error}");
             download_failure_message()
@@ -635,8 +634,7 @@ struct DownloadRuntime {
     flight: Option<DownloadFlight>,
     flight_sequence: u64,
     auto_download_attempted_for: Option<Version>,
-    auto_install_attempted_for: Option<Version>,
-    restart_blocked: bool,
+    applied: bool,
     last_progress_emit: Option<Instant>,
 }
 
@@ -653,8 +651,7 @@ impl Default for DownloadRuntime {
             flight: None,
             flight_sequence: 0,
             auto_download_attempted_for: None,
-            auto_install_attempted_for: None,
-            restart_blocked: true,
+            applied: false,
             last_progress_emit: None,
         }
     }
@@ -663,7 +660,6 @@ impl Default for DownloadRuntime {
 struct RuntimeState {
     auto_check_updates: bool,
     auto_download_updates: bool,
-    auto_restart_updates: bool,
     checking: bool,
     error: Option<String>,
     last_attempt_at: Option<i64>,
@@ -696,7 +692,6 @@ impl UpdateDetection {
         root: impl AsRef<Path>,
         auto_check_updates: bool,
         auto_download_updates: bool,
-        auto_restart_updates: bool,
         app: Option<AppHandle>,
     ) -> Self {
         let current_version = Version::parse(env!("CARGO_PKG_VERSION"))
@@ -709,7 +704,6 @@ impl UpdateDetection {
             root.as_ref(),
             auto_check_updates,
             auto_download_updates,
-            auto_restart_updates,
             current_version,
             Arc::new(SystemClock),
             Arc::new(GithubReleaseFetcher::new()),
@@ -731,7 +725,6 @@ impl UpdateDetection {
             root,
             auto_check_updates,
             false,
-            false,
             current_version,
             clock,
             fetcher,
@@ -745,7 +738,6 @@ impl UpdateDetection {
         root: &Path,
         auto_check_updates: bool,
         auto_download_updates: bool,
-        auto_restart_updates: bool,
         current_version: Version,
         clock: Arc<dyn Clock>,
         fetcher: Arc<dyn ReleaseFetcher>,
@@ -764,7 +756,6 @@ impl UpdateDetection {
                 runtime: Mutex::new(RuntimeState {
                     auto_check_updates,
                     auto_download_updates,
-                    auto_restart_updates,
                     checking: false,
                     error: None,
                     last_attempt_at: persisted.last_attempt_at,
@@ -804,7 +795,6 @@ impl UpdateDetection {
             current_version: self.inner.current_version.to_string(),
             auto_check_updates: runtime.auto_check_updates,
             auto_download_updates: runtime.auto_download_updates,
-            auto_restart_updates: runtime.auto_restart_updates,
             checking: runtime.checking,
             last_checked_at: runtime.last_checked_at,
             update_available: runtime.release.is_some(),
@@ -842,31 +832,20 @@ impl UpdateDetection {
         }
     }
 
-    pub fn set_preferences(
-        &self,
-        auto_check_updates: bool,
-        auto_download_updates: bool,
-        auto_restart_updates: bool,
-    ) {
-        let (changed, auto_check_changed, download_enabled, restart_enabled) = {
+    pub fn set_preferences(&self, auto_check_updates: bool, auto_download_updates: bool) {
+        let (changed, auto_check_changed, download_enabled) = {
             let mut runtime = self.locked();
             let auto_check_changed = runtime.auto_check_updates != auto_check_updates;
             let auto_download_changed = runtime.auto_download_updates != auto_download_updates;
-            let auto_restart_changed = runtime.auto_restart_updates != auto_restart_updates;
             runtime.auto_check_updates = auto_check_updates;
             runtime.auto_download_updates = auto_download_updates;
-            runtime.auto_restart_updates = auto_restart_updates;
             if auto_download_changed && auto_download_updates {
                 runtime.download.auto_download_attempted_for = None;
             }
-            if auto_restart_changed && auto_restart_updates {
-                runtime.download.auto_install_attempted_for = None;
-            }
             (
-                auto_check_changed || auto_download_changed || auto_restart_changed,
+                auto_check_changed || auto_download_changed,
                 auto_check_changed,
                 auto_download_updates,
-                auto_restart_updates,
             )
         };
         if !changed {
@@ -878,9 +857,6 @@ impl UpdateDetection {
         self.emit_state();
         if download_enabled {
             self.maybe_start_auto_download();
-        }
-        if restart_enabled {
-            self.maybe_auto_install();
         }
     }
 
@@ -931,7 +907,7 @@ impl UpdateDetection {
         runtime.download.error = None;
         runtime.download.prepared = None;
         runtime.download.auto_download_attempted_for = None;
-        runtime.download.auto_install_attempted_for = None;
+        runtime.download.applied = false;
         runtime.download.last_progress_emit = None;
     }
 
@@ -971,46 +947,65 @@ impl UpdateDetection {
         }
     }
 
-    pub fn set_restart_blocked(&self, blocked: bool) {
-        let changed = {
-            let mut runtime = self.locked();
-            let changed = runtime.download.restart_blocked != blocked;
-            runtime.download.restart_blocked = blocked;
-            changed
-        };
-        if changed && !blocked {
-            self.maybe_auto_install();
-        }
+    #[cfg(not(target_os = "windows"))]
+    fn start_auto_apply(&self) {
+        let update = self.clone();
+        tauri::async_runtime::spawn(async move {
+            update.apply_downloaded_update().await;
+        });
     }
 
-    pub fn maybe_auto_install(&self) {
-        let prepared = {
-            let mut runtime = self.locked();
-            if !runtime.auto_restart_updates || runtime.download.restart_blocked {
-                return;
-            }
-            if runtime.download.phase != UpdateDownloadPhase::Ready {
-                return;
-            }
-            let Some(version) = runtime.download.version.clone() else {
-                return;
-            };
-            if runtime.download.auto_install_attempted_for.as_ref() == Some(&version) {
+    #[cfg(not(target_os = "windows"))]
+    async fn apply_downloaded_update(&self) {
+        let (prepared, generation, version) = {
+            let runtime = self.locked();
+            if runtime.download.phase != UpdateDownloadPhase::Installing {
                 return;
             }
             let Some(prepared) = runtime.download.prepared.clone() else {
                 return;
             };
-            runtime.download.auto_install_attempted_for = Some(version);
-            runtime.download.phase = UpdateDownloadPhase::Installing;
-            runtime.download.error = None;
-            prepared
+            let Some(version) = runtime.download.version.clone() else {
+                return;
+            };
+            (prepared, runtime.download.generation, version)
+        };
+        let result = prepared.install(false);
+        let restart_download = {
+            let mut runtime = self.locked();
+            if runtime.download.generation != generation
+                || runtime.download.phase != UpdateDownloadPhase::Installing
+                || runtime.download.version.as_ref() != Some(&version)
+            {
+                return;
+            }
+            let mut restart_download = false;
+            match result {
+                Ok(()) => {
+                    runtime.download.phase = UpdateDownloadPhase::Ready;
+                    runtime.download.applied = true;
+                    runtime.download.error = None;
+                    let release_version = runtime
+                        .release
+                        .as_ref()
+                        .and_then(|release| stable_version(&release.version));
+                    if runtime.download.version != release_version {
+                        Self::reset_download(&mut runtime);
+                        restart_download = true;
+                    }
+                }
+                Err(message) => {
+                    runtime.download.phase = UpdateDownloadPhase::Ready;
+                    runtime.download.applied = false;
+                    runtime.download.error = Some(message);
+                }
+            }
+            restart_download
         };
         self.emit_state();
-        let update = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = update.run_install(prepared, true).await;
-        });
+        if restart_download {
+            self.maybe_start_auto_download();
+        }
     }
 
     pub async fn download_update(&self) -> Result<UpdateDetectionState, IpcError> {
@@ -1070,6 +1065,7 @@ impl UpdateDetection {
                 runtime.download.total_bytes = None;
                 runtime.download.error = None;
                 runtime.download.prepared = None;
+                runtime.download.applied = false;
                 runtime.download.last_progress_emit = None;
                 Role::Leader {
                     sender,
@@ -1181,11 +1177,7 @@ impl UpdateDetection {
         guard.finish(result)
     }
 
-    fn restore_ready_after_install(
-        &self,
-        error: Option<String>,
-        clear_auto_attempt: bool,
-    ) -> UpdateDetectionState {
+    fn restore_ready_after_install(&self, error: Option<String>) -> UpdateDetectionState {
         let (state, restart_download) = {
             let mut runtime = self.locked();
             let mut restart_download = false;
@@ -1201,9 +1193,6 @@ impl UpdateDetection {
                 } else {
                     runtime.download.phase = UpdateDownloadPhase::Ready;
                     runtime.download.error = error;
-                    if clear_auto_attempt {
-                        runtime.download.auto_install_attempted_for = None;
-                    }
                 }
             }
             (self.state_from(&runtime), restart_download)
@@ -1230,7 +1219,7 @@ impl UpdateDetection {
                 Ok(state)
             }
             Err(message) => {
-                let state = self.restore_ready_after_install(Some(message.clone()), false);
+                let state = self.restore_ready_after_install(Some(message.clone()));
                 let _ = state;
                 Err(IpcError::from(CoreError::Internal(message)))
             }
@@ -1238,7 +1227,7 @@ impl UpdateDetection {
     }
 
     pub async fn install_update(&self) -> Result<UpdateDetectionState, IpcError> {
-        let prepared = {
+        let (prepared, applied) = {
             let mut runtime = self.locked();
             if runtime.download.phase == UpdateDownloadPhase::Installing {
                 return Ok(self.state_from(&runtime));
@@ -1253,47 +1242,42 @@ impl UpdateDetection {
                     update_not_downloaded_message(),
                 )));
             };
+            let applied = runtime.download.applied;
             runtime.download.phase = UpdateDownloadPhase::Installing;
             runtime.download.error = None;
-            prepared
+            (prepared, applied)
         };
         self.emit_state();
-        self.run_install(prepared, false).await
+        self.run_restart(prepared, applied).await
     }
 
-    async fn run_install(
+    async fn run_restart(
         &self,
         prepared: Arc<dyn PreparedUpdate>,
-        automatic: bool,
+        applied: bool,
     ) -> Result<UpdateDetectionState, IpcError> {
         let Some(app) = self.inner.app.clone() else {
-            return self.finish_test_install(prepared.install(true));
+            let result = if applied {
+                Ok(())
+            } else {
+                prepared.install(false)
+            };
+            return self.finish_test_install(result);
         };
         if let Err(message) = crate::desktop::begin_update_exit(&app) {
-            let _ = self.restore_ready_after_install(Some(message.clone()), false);
+            let _ = self.restore_ready_after_install(Some(message.clone()));
             return Err(IpcError::from(CoreError::Internal(message)));
         }
-        let visible = app
-            .get_webview_window("main")
-            .is_some_and(|window| window.is_visible().unwrap_or(false));
-        let skip_preparation =
-            automatic && !visible && !app.state::<crate::AppState>().tray_suspend.is_blocked();
-        let preparation = if skip_preparation {
-            Ok(true)
-        } else {
-            let state = app.state::<crate::AppState>();
-            crate::desktop::prepare_quit(&app, &state.quit_preparation, !automatic, !automatic)
-                .await
-        };
-        match preparation {
+        let state = app.state::<crate::AppState>();
+        match crate::desktop::prepare_quit(&app, &state.quit_preparation, true, true).await {
             Ok(true) => {}
             Ok(false) => {
-                crate::desktop::cancel_update_exit(&app, !automatic);
-                return Ok(self.restore_ready_after_install(None, automatic));
+                crate::desktop::cancel_update_exit(&app, true);
+                return Ok(self.restore_ready_after_install(None));
             }
             Err(message) => {
-                crate::desktop::cancel_update_exit(&app, !automatic);
-                let _ = self.restore_ready_after_install(Some(message.clone()), false);
+                crate::desktop::cancel_update_exit(&app, true);
+                let _ = self.restore_ready_after_install(Some(message.clone()));
                 return Err(IpcError::from(CoreError::Internal(message)));
             }
         }
@@ -1301,22 +1285,24 @@ impl UpdateDetection {
         #[cfg(target_os = "windows")]
         {
             if let Err(message) = prepared.install(true) {
-                crate::desktop::cancel_update_exit(&app, !automatic);
-                let _ = self.restore_ready_after_install(Some(message.clone()), false);
+                crate::desktop::cancel_update_exit(&app, true);
+                let _ = self.restore_ready_after_install(Some(message.clone()));
                 return Err(IpcError::from(CoreError::Internal(message)));
             }
             let message = install_failure_message();
-            crate::desktop::cancel_update_exit(&app, !automatic);
-            let _ = self.restore_ready_after_install(Some(message.clone()), false);
+            crate::desktop::cancel_update_exit(&app, true);
+            let _ = self.restore_ready_after_install(Some(message.clone()));
             Err(IpcError::from(CoreError::Internal(message)))
         }
 
         #[cfg(not(target_os = "windows"))]
         {
-            if let Err(message) = prepared.install(true) {
-                crate::desktop::cancel_update_exit(&app, !automatic);
-                let _ = self.restore_ready_after_install(Some(message.clone()), false);
-                return Err(IpcError::from(CoreError::Internal(message)));
+            if !applied {
+                if let Err(message) = prepared.install(false) {
+                    crate::desktop::cancel_update_exit(&app, true);
+                    let _ = self.restore_ready_after_install(Some(message.clone()));
+                    return Err(IpcError::from(CoreError::Internal(message)));
+                }
             }
             crate::desktop::finish_update_exit(&app).await;
             app.request_restart();
@@ -1442,15 +1428,14 @@ impl UpdateDetection {
                     runtime.release = release;
                     runtime.error = None;
                     if runtime.download.phase == UpdateDownloadPhase::Installing {
-                        // Keep the in-flight installer state; it will reconcile with the
-                        // refreshed release when it finishes or is cancelled.
+                        // Keep the in-flight apply state; it reconciles with the refreshed
+                        // release as soon as it finishes.
                     } else if next_version.is_none() {
                         let has_download_state = runtime.download.phase
                             != UpdateDownloadPhase::Idle
                             || runtime.download.version.is_some()
                             || runtime.download.flight.is_some()
-                            || runtime.download.auto_download_attempted_for.is_some()
-                            || runtime.download.auto_install_attempted_for.is_some();
+                            || runtime.download.auto_download_attempted_for.is_some();
                         if has_download_state {
                             Self::reset_download(&mut runtime);
                         }
@@ -1583,12 +1568,20 @@ impl DownloadLeaderGuard {
             let outcome = match result {
                 Ok(prepared) => {
                     let size = prepared.size_bytes();
-                    runtime.download.phase = UpdateDownloadPhase::Ready;
                     runtime.download.version = Some(self.version.clone());
                     runtime.download.downloaded_bytes = size;
                     runtime.download.total_bytes = Some(size);
                     runtime.download.error = None;
                     runtime.download.prepared = Some(prepared);
+                    runtime.download.applied = false;
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        runtime.download.phase = UpdateDownloadPhase::Installing;
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        runtime.download.phase = UpdateDownloadPhase::Ready;
+                    }
                     Ok(())
                 }
                 Err(message) => {
@@ -1605,7 +1598,8 @@ impl DownloadLeaderGuard {
         self.update.emit_state();
         match outcome {
             Ok(()) => {
-                self.update.maybe_auto_install();
+                #[cfg(not(target_os = "windows"))]
+                self.update.start_auto_apply();
                 let _ = state;
                 Ok(self.update.state())
             }
@@ -1734,11 +1728,6 @@ pub async fn install_update(
     state: State<'_, crate::AppState>,
 ) -> Result<UpdateDetectionState, IpcError> {
     state.update_detection.install_update().await
-}
-
-#[tauri::command]
-pub fn set_update_restart_blocked(state: State<'_, crate::AppState>, blocked: bool) {
-    state.update_detection.set_restart_blocked(blocked);
 }
 
 #[cfg(test)]
@@ -1949,12 +1938,10 @@ mod tests {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn service_with_downloader(
         root: &Path,
         auto_check: bool,
         auto_download: bool,
-        auto_restart: bool,
         current: &str,
         clock: Arc<dyn Clock>,
         fetcher: &Arc<FakeFetcher>,
@@ -1965,7 +1952,6 @@ mod tests {
             root,
             auto_check,
             auto_download,
-            auto_restart,
             Version::parse(current).unwrap(),
             clock,
             fetcher,
@@ -2453,7 +2439,6 @@ mod tests {
             temp.path(),
             true,
             true,
-            false,
             "0.1.1",
             FakeClock::new(100_000),
             &fetcher,
@@ -2472,6 +2457,8 @@ mod tests {
         assert_eq!(state.download.total_bytes, Some(4096));
         assert_eq!(state.download.error, None);
         assert_eq!(downloader.calls(), 1);
+        assert_eq!(downloader.installs(), 1);
+        assert_eq!(*downloader.restart_flags.lock().unwrap(), vec![false]);
         assert_eq!(
             downloader
                 .versions
@@ -2488,6 +2475,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
         });
         assert_eq!(downloader.calls(), 1);
+        assert_eq!(downloader.installs(), 1);
         assert_eq!(update.state().download.phase, UpdateDownloadPhase::Ready);
     }
 
@@ -2501,7 +2489,6 @@ mod tests {
         let update = service_with_downloader(
             temp.path(),
             true,
-            false,
             false,
             "0.1.1",
             FakeClock::new(100_000),
@@ -2523,8 +2510,10 @@ mod tests {
             downloader.block.store(false, AtomicOrdering::SeqCst);
             downloader.release.notify_one();
             task.await.unwrap().unwrap();
+            wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
         });
-        assert_eq!(update.state().download.phase, UpdateDownloadPhase::Ready);
+        assert_eq!(downloader.installs(), 1);
+        assert_eq!(*downloader.restart_flags.lock().unwrap(), vec![false]);
     }
 
     #[test]
@@ -2540,7 +2529,6 @@ mod tests {
             temp.path(),
             true,
             true,
-            false,
             "0.1.1",
             FakeClock::new(100_000),
             &fetcher,
@@ -2559,20 +2547,20 @@ mod tests {
             assert_eq!(downloader.calls(), 1);
 
             downloader.set_download_error(None);
-            let state = update.download_update().await.unwrap();
-            assert_eq!(state.download.phase, UpdateDownloadPhase::Ready);
+            update.download_update().await.unwrap();
+            wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
             assert_eq!(downloader.calls(), 2);
+            assert_eq!(downloader.installs(), 1);
         });
     }
 
     #[test]
-    fn automatic_install_waits_until_unblocked_and_installs_once() {
+    fn download_prepares_update_without_restart_and_restart_does_not_reinstall() {
         let temp = tempfile::tempdir().unwrap();
         let fetcher = FakeFetcher::new(vec![Ok(remote_release("0.2.0"))]);
         let downloader = FakeDownloader::new();
         let update = service_with_downloader(
             temp.path(),
-            true,
             true,
             true,
             "0.1.1",
@@ -2585,63 +2573,28 @@ mod tests {
         runtime.block_on(async {
             update.check(CheckTrigger::Manual).await.unwrap();
             wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            assert_eq!(downloader.installs(), 0);
+            wait_for(|| downloader.installs() == 1).await;
             assert_eq!(update.state().download.phase, UpdateDownloadPhase::Ready);
+            assert_eq!(update.state().download.error, None);
 
-            update.set_restart_blocked(false);
-            wait_for(|| downloader.installs() == 1).await;
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            {
+                let mut runtime = update.locked();
+                runtime.download.phase = UpdateDownloadPhase::Installing;
+            }
+            let restored = update.restore_ready_after_install(None);
+            assert_eq!(restored.download.phase, UpdateDownloadPhase::Ready);
+            assert!(update.locked().download.applied);
+
+            let restarted = update.install_update().await.unwrap();
+            assert_eq!(restarted.download.phase, UpdateDownloadPhase::Idle);
         });
 
         assert_eq!(downloader.installs(), 1);
-        assert_eq!(*downloader.restart_flags.lock().unwrap(), vec![true]);
-        assert_eq!(update.state().download.phase, UpdateDownloadPhase::Idle);
+        assert_eq!(*downloader.restart_flags.lock().unwrap(), vec![false]);
     }
 
     #[test]
-    fn cancelled_automatic_install_retries_when_unblocked() {
-        let temp = tempfile::tempdir().unwrap();
-        let fetcher = FakeFetcher::new(vec![Ok(remote_release("0.2.0"))]);
-        let downloader = FakeDownloader::new();
-        let update = service_with_downloader(
-            temp.path(),
-            true,
-            true,
-            true,
-            "0.1.1",
-            FakeClock::new(100_000),
-            &fetcher,
-            &downloader,
-        );
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-
-        runtime.block_on(async {
-            update.check(CheckTrigger::Manual).await.unwrap();
-            wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
-        });
-        {
-            let mut runtime = update.locked();
-            runtime.download.phase = UpdateDownloadPhase::Installing;
-            runtime.download.auto_install_attempted_for = Some(Version::parse("0.2.0").unwrap());
-        }
-        let restored = update.restore_ready_after_install(None, true);
-        assert_eq!(restored.download.phase, UpdateDownloadPhase::Ready);
-        assert!(update
-            .locked()
-            .download
-            .auto_install_attempted_for
-            .is_none());
-
-        runtime.block_on(async {
-            update.set_restart_blocked(false);
-            wait_for(|| downloader.installs() == 1).await;
-        });
-        assert_eq!(downloader.installs(), 1);
-    }
-
-    #[test]
-    fn failed_automatic_install_restores_ready_for_manual_retry() {
+    fn failed_automatic_preparation_restores_ready_for_manual_retry() {
         let temp = tempfile::tempdir().unwrap();
         let fetcher = FakeFetcher::new(vec![Ok(remote_release("0.2.0"))]);
         let downloader = FakeDownloader::new();
@@ -2650,7 +2603,6 @@ mod tests {
             temp.path(),
             true,
             true,
-            true,
             "0.1.1",
             FakeClock::new(100_000),
             &fetcher,
@@ -2659,7 +2611,6 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
 
         runtime.block_on(async {
-            update.set_restart_blocked(false);
             update.check(CheckTrigger::Manual).await.unwrap();
             wait_for(|| downloader.installs() == 1).await;
             wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
@@ -2670,8 +2621,13 @@ mod tests {
             *downloader.install_result.lock().unwrap() = Ok(());
             let state = update.install_update().await.unwrap();
             assert_eq!(state.download.phase, UpdateDownloadPhase::Idle);
+            assert_eq!(state.download.error, None);
         });
         assert_eq!(downloader.installs(), 2);
+        assert_eq!(
+            *downloader.restart_flags.lock().unwrap(),
+            vec![false, false]
+        );
     }
 
     #[test]
@@ -2686,7 +2642,6 @@ mod tests {
             temp.path(),
             true,
             false,
-            false,
             "0.1.1",
             FakeClock::new(100_000),
             &fetcher,
@@ -2696,10 +2651,15 @@ mod tests {
 
         runtime.block_on(async {
             update.check(CheckTrigger::Manual).await.unwrap();
-            assert_eq!(
-                update.download_update().await.unwrap().download.phase,
-                UpdateDownloadPhase::Ready
-            );
+            update.download_update().await.unwrap();
+            wait_for(|| {
+                let state = update.state();
+                state.download.phase == UpdateDownloadPhase::Ready
+                    && state.download.version.as_deref() == Some("0.2.0")
+            })
+            .await;
+            assert_eq!(downloader.installs(), 1);
+
             update.check(CheckTrigger::Manual).await.unwrap();
             let refreshed = update.state();
             assert_eq!(
@@ -2712,11 +2672,24 @@ mod tests {
             assert_eq!(refreshed.download.phase, UpdateDownloadPhase::Idle);
             assert_eq!(refreshed.download.version, None);
 
-            let ready = update.download_update().await.unwrap();
-            assert_eq!(ready.download.phase, UpdateDownloadPhase::Ready);
-            assert_eq!(ready.download.version.as_deref(), Some("0.3.0"));
+            update.download_update().await.unwrap();
+            wait_for(|| {
+                let state = update.state();
+                state.download.phase == UpdateDownloadPhase::Ready
+                    && state.download.version.as_deref() == Some("0.3.0")
+            })
+            .await;
+            assert_eq!(downloader.installs(), 2);
+
+            let restarted = update.install_update().await.unwrap();
+            assert_eq!(restarted.download.phase, UpdateDownloadPhase::Idle);
         });
         assert_eq!(downloader.calls(), 2);
+        assert_eq!(downloader.installs(), 2);
+        assert_eq!(
+            *downloader.restart_flags.lock().unwrap(),
+            vec![false, false]
+        );
         assert_eq!(
             downloader
                 .versions
@@ -2741,7 +2714,6 @@ mod tests {
             temp.path(),
             true,
             true,
-            false,
             "0.1.1",
             FakeClock::new(100_000),
             &fetcher,
@@ -2766,7 +2738,7 @@ mod tests {
             assert_eq!(refreshed.download.phase, UpdateDownloadPhase::Installing);
             assert_eq!(refreshed.download.version.as_deref(), Some("0.2.0"));
 
-            update.restore_ready_after_install(None, true);
+            update.restore_ready_after_install(None);
             wait_for(|| {
                 let state = update.state();
                 state.download.phase == UpdateDownloadPhase::Ready
@@ -2775,6 +2747,7 @@ mod tests {
             .await;
         });
         assert_eq!(downloader.calls(), 2);
+        assert_eq!(downloader.installs(), 2);
         assert_eq!(
             downloader
                 .versions
@@ -2797,7 +2770,6 @@ mod tests {
             temp.path(),
             true,
             false,
-            false,
             "0.1.1",
             FakeClock::new(100_000),
             &fetcher,
@@ -2817,15 +2789,19 @@ mod tests {
 
             downloader.block.store(false, AtomicOrdering::SeqCst);
             downloader.release.notify_one();
-            assert_eq!(
-                first.await.unwrap().unwrap().download.phase,
-                UpdateDownloadPhase::Ready
-            );
-            assert_eq!(
-                second.await.unwrap().unwrap().download.phase,
-                UpdateDownloadPhase::Ready
-            );
+            let first_state = first.await.unwrap().unwrap();
+            let second_state = second.await.unwrap().unwrap();
+            assert!(matches!(
+                first_state.download.phase,
+                UpdateDownloadPhase::Installing | UpdateDownloadPhase::Ready
+            ));
+            assert!(matches!(
+                second_state.download.phase,
+                UpdateDownloadPhase::Installing | UpdateDownloadPhase::Ready
+            ));
+            wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
             assert_eq!(downloader.calls(), 1);
+            assert_eq!(downloader.installs(), 1);
         });
     }
 
@@ -2838,7 +2814,6 @@ mod tests {
         let update = service_with_downloader(
             temp.path(),
             true,
-            false,
             false,
             "0.1.1",
             FakeClock::new(100_000),
@@ -2858,21 +2833,21 @@ mod tests {
             assert!(update.locked().download.flight.is_none());
 
             downloader.block.store(false, AtomicOrdering::SeqCst);
-            let state = update.download_update().await.unwrap();
-            assert_eq!(state.download.phase, UpdateDownloadPhase::Ready);
+            update.download_update().await.unwrap();
+            wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
         });
         assert_eq!(downloader.calls(), 2);
+        assert_eq!(downloader.installs(), 1);
     }
 
     #[test]
-    fn preference_changes_trigger_auto_download_and_auto_install() {
+    fn preference_changes_trigger_auto_download_and_preparation() {
         let temp = tempfile::tempdir().unwrap();
         let fetcher = FakeFetcher::new(vec![Ok(remote_release("0.2.0"))]);
         let downloader = FakeDownloader::new();
         let update = service_with_downloader(
             temp.path(),
             true,
-            false,
             false,
             "0.1.1",
             FakeClock::new(100_000),
@@ -2884,18 +2859,23 @@ mod tests {
         runtime.block_on(async {
             update.check(CheckTrigger::Manual).await.unwrap();
             assert_eq!(update.state().download.phase, UpdateDownloadPhase::Idle);
+            assert_eq!(downloader.calls(), 0);
 
-            update.set_preferences(true, true, false);
+            update.set_preferences(true, true);
             wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
-            assert_eq!(downloader.installs(), 0);
-
-            update.set_preferences(true, true, true);
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            assert_eq!(downloader.installs(), 0);
-
-            update.set_restart_blocked(false);
             wait_for(|| downloader.installs() == 1).await;
+
+            update.set_preferences(true, false);
+            update.set_preferences(true, true);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert_eq!(downloader.calls(), 1);
+            assert_eq!(downloader.installs(), 1);
+
+            let restarted = update.install_update().await.unwrap();
+            assert_eq!(restarted.download.phase, UpdateDownloadPhase::Idle);
         });
+        assert_eq!(downloader.calls(), 1);
         assert_eq!(downloader.installs(), 1);
+        assert_eq!(*downloader.restart_flags.lock().unwrap(), vec![false]);
     }
 }

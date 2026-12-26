@@ -24,7 +24,6 @@ export interface Preferences {
   notifications_muted: boolean;
   auto_check_updates: boolean;
   auto_download_updates: boolean;
-  auto_restart_updates: boolean;
   gmail_client_id: string;
   outlook_client_id: string;
   sidebar_width: number;
@@ -42,7 +41,6 @@ export interface UpdateDetectionState {
   currentVersion: string;
   autoCheckUpdates: boolean;
   autoDownloadUpdates: boolean;
-  autoRestartUpdates: boolean;
   checking: boolean;
   lastCheckedAt: number | null;
   release: UpdateRelease | null;

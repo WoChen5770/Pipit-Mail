@@ -167,18 +167,15 @@ fn save_preferences(
     state.mail.set_sync_intervals(&preferences);
     let auto_check_updates = preferences.auto_check_updates;
     let auto_download_updates = preferences.auto_download_updates;
-    let auto_restart_updates = preferences.auto_restart_updates;
     let language_changed = current.ui_language != preferences.ui_language;
     let style_changed = current.ui_style != preferences.ui_style;
     let next_style = preferences.ui_style;
     *current = preferences;
     i18n::set_language(current.ui_language);
     drop(current);
-    state.update_detection.set_preferences(
-        auto_check_updates,
-        auto_download_updates,
-        auto_restart_updates,
-    );
+    state
+        .update_detection
+        .set_preferences(auto_check_updates, auto_download_updates);
     if language_changed {
         desktop::refresh_tray_language(&app);
     }
@@ -322,7 +319,6 @@ pub fn run() {
                 &paths.root,
                 preferences.auto_check_updates,
                 preferences.auto_download_updates,
-                preferences.auto_restart_updates,
                 Some(app.handle().clone()),
             );
             app.manage(AppState {
@@ -493,7 +489,6 @@ pub fn run() {
             update_detection::mark_update_seen,
             update_detection::download_update,
             update_detection::install_update,
-            update_detection::set_update_restart_blocked,
         ])
         .on_window_event(desktop::window_event)
         .build(context)

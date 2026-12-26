@@ -220,7 +220,7 @@ impl TraySuspendState {
         self.take_deferred_events()
     }
 
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(target_os = "windows")]
     fn clear_suspend_flags(&self) -> Vec<CoreEvent> {
         self.low_memory.store(false, Ordering::Release);
         self.webview_hidden.store(false, Ordering::Release);
