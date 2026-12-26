@@ -1973,6 +1973,16 @@ mod tests {
         }
     }
 
+    fn assert_prepared_in_background(downloader: &FakeDownloader) {
+        if cfg!(target_os = "windows") {
+            assert_eq!(downloader.installs(), 0);
+            assert!(downloader.restart_flags.lock().unwrap().is_empty());
+        } else {
+            assert_eq!(downloader.installs(), 1);
+            assert_eq!(*downloader.restart_flags.lock().unwrap(), vec![false]);
+        }
+    }
+
     #[test]
     fn release_evaluation_accepts_only_newer_stable_versions() {
         let current = Version::parse("0.1.1").unwrap();
@@ -2457,8 +2467,7 @@ mod tests {
         assert_eq!(state.download.total_bytes, Some(4096));
         assert_eq!(state.download.error, None);
         assert_eq!(downloader.calls(), 1);
-        assert_eq!(downloader.installs(), 1);
-        assert_eq!(*downloader.restart_flags.lock().unwrap(), vec![false]);
+        assert_prepared_in_background(&downloader);
         assert_eq!(
             downloader
                 .versions
@@ -2475,7 +2484,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
         });
         assert_eq!(downloader.calls(), 1);
-        assert_eq!(downloader.installs(), 1);
+        assert_prepared_in_background(&downloader);
         assert_eq!(update.state().download.phase, UpdateDownloadPhase::Ready);
     }
 
@@ -2512,8 +2521,7 @@ mod tests {
             task.await.unwrap().unwrap();
             wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
         });
-        assert_eq!(downloader.installs(), 1);
-        assert_eq!(*downloader.restart_flags.lock().unwrap(), vec![false]);
+        assert_prepared_in_background(&downloader);
     }
 
     #[test]
@@ -2550,12 +2558,12 @@ mod tests {
             update.download_update().await.unwrap();
             wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
             assert_eq!(downloader.calls(), 2);
-            assert_eq!(downloader.installs(), 1);
+            assert_prepared_in_background(&downloader);
         });
     }
 
     #[test]
-    fn download_prepares_update_without_restart_and_restart_does_not_reinstall() {
+    fn downloaded_update_is_prepared_once_and_restart_does_not_reinstall() {
         let temp = tempfile::tempdir().unwrap();
         let fetcher = FakeFetcher::new(vec![Ok(remote_release("0.2.0"))]);
         let downloader = FakeDownloader::new();
@@ -2573,17 +2581,20 @@ mod tests {
         runtime.block_on(async {
             update.check(CheckTrigger::Manual).await.unwrap();
             wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
-            wait_for(|| downloader.installs() == 1).await;
-            assert_eq!(update.state().download.phase, UpdateDownloadPhase::Ready);
             assert_eq!(update.state().download.error, None);
-
-            {
-                let mut runtime = update.locked();
-                runtime.download.phase = UpdateDownloadPhase::Installing;
+            if cfg!(target_os = "windows") {
+                assert_eq!(downloader.installs(), 0);
+                assert!(!update.locked().download.applied);
+            } else {
+                wait_for(|| downloader.installs() == 1).await;
+                {
+                    let mut runtime = update.locked();
+                    runtime.download.phase = UpdateDownloadPhase::Installing;
+                }
+                let restored = update.restore_ready_after_install(None);
+                assert_eq!(restored.download.phase, UpdateDownloadPhase::Ready);
+                assert!(update.locked().download.applied);
             }
-            let restored = update.restore_ready_after_install(None);
-            assert_eq!(restored.download.phase, UpdateDownloadPhase::Ready);
-            assert!(update.locked().download.applied);
 
             let restarted = update.install_update().await.unwrap();
             assert_eq!(restarted.download.phase, UpdateDownloadPhase::Idle);
@@ -2594,7 +2605,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_automatic_preparation_restores_ready_for_manual_retry() {
+    fn failed_update_preparation_restores_ready_for_manual_retry() {
         let temp = tempfile::tempdir().unwrap();
         let fetcher = FakeFetcher::new(vec![Ok(remote_release("0.2.0"))]);
         let downloader = FakeDownloader::new();
@@ -2612,11 +2623,20 @@ mod tests {
 
         runtime.block_on(async {
             update.check(CheckTrigger::Manual).await.unwrap();
-            wait_for(|| downloader.installs() == 1).await;
             wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            assert_eq!(downloader.installs(), 1);
-            assert_eq!(update.state().download.error.as_deref(), Some("boom"));
+            if cfg!(target_os = "windows") {
+                assert_eq!(downloader.installs(), 0);
+                assert_eq!(update.state().download.error, None);
+                assert!(update.install_update().await.is_err());
+                wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
+                assert_eq!(downloader.installs(), 1);
+                assert_eq!(update.state().download.error.as_deref(), Some("boom"));
+            } else {
+                wait_for(|| downloader.installs() == 1).await;
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                assert_eq!(downloader.installs(), 1);
+                assert_eq!(update.state().download.error.as_deref(), Some("boom"));
+            }
 
             *downloader.install_result.lock().unwrap() = Ok(());
             let state = update.install_update().await.unwrap();
@@ -2658,7 +2678,7 @@ mod tests {
                     && state.download.version.as_deref() == Some("0.2.0")
             })
             .await;
-            assert_eq!(downloader.installs(), 1);
+            assert_prepared_in_background(&downloader);
 
             update.check(CheckTrigger::Manual).await.unwrap();
             let refreshed = update.state();
@@ -2679,17 +2699,21 @@ mod tests {
                     && state.download.version.as_deref() == Some("0.3.0")
             })
             .await;
-            assert_eq!(downloader.installs(), 2);
 
             let restarted = update.install_update().await.unwrap();
             assert_eq!(restarted.download.phase, UpdateDownloadPhase::Idle);
         });
         assert_eq!(downloader.calls(), 2);
-        assert_eq!(downloader.installs(), 2);
-        assert_eq!(
-            *downloader.restart_flags.lock().unwrap(),
-            vec![false, false]
-        );
+        if cfg!(target_os = "windows") {
+            assert_eq!(downloader.installs(), 1);
+            assert_eq!(*downloader.restart_flags.lock().unwrap(), vec![false]);
+        } else {
+            assert_eq!(downloader.installs(), 2);
+            assert_eq!(
+                *downloader.restart_flags.lock().unwrap(),
+                vec![false, false]
+            );
+        }
         assert_eq!(
             downloader
                 .versions
@@ -2747,7 +2771,16 @@ mod tests {
             .await;
         });
         assert_eq!(downloader.calls(), 2);
-        assert_eq!(downloader.installs(), 2);
+        if cfg!(target_os = "windows") {
+            assert_eq!(downloader.installs(), 0);
+            assert!(downloader.restart_flags.lock().unwrap().is_empty());
+        } else {
+            assert_eq!(downloader.installs(), 2);
+            assert_eq!(
+                *downloader.restart_flags.lock().unwrap(),
+                vec![false, false]
+            );
+        }
         assert_eq!(
             downloader
                 .versions
@@ -2801,7 +2834,7 @@ mod tests {
             ));
             wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
             assert_eq!(downloader.calls(), 1);
-            assert_eq!(downloader.installs(), 1);
+            assert_prepared_in_background(&downloader);
         });
     }
 
@@ -2837,7 +2870,7 @@ mod tests {
             wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
         });
         assert_eq!(downloader.calls(), 2);
-        assert_eq!(downloader.installs(), 1);
+        assert_prepared_in_background(&downloader);
     }
 
     #[test]
@@ -2863,13 +2896,20 @@ mod tests {
 
             update.set_preferences(true, true);
             wait_for(|| update.state().download.phase == UpdateDownloadPhase::Ready).await;
-            wait_for(|| downloader.installs() == 1).await;
+            if cfg!(target_os = "windows") {
+                assert_eq!(downloader.installs(), 0);
+            } else {
+                wait_for(|| downloader.installs() == 1).await;
+            }
 
             update.set_preferences(true, false);
             update.set_preferences(true, true);
             tokio::time::sleep(Duration::from_millis(30)).await;
             assert_eq!(downloader.calls(), 1);
-            assert_eq!(downloader.installs(), 1);
+            assert_eq!(
+                downloader.installs(),
+                if cfg!(target_os = "windows") { 0 } else { 1 }
+            );
 
             let restarted = update.install_update().await.unwrap();
             assert_eq!(restarted.download.phase, UpdateDownloadPhase::Idle);
