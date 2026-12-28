@@ -1,10 +1,12 @@
 use crate::i18n;
 use crate::{blobs::BlobStore, database::Database, mailbox::VISIBLE, CoreError, Result};
+use chrono::{Local, NaiveDate, TimeZone};
 use jieba_rs::{Jieba, TokenizeMode};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
+    ops::Bound,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -16,7 +18,9 @@ use std::{
 use tantivy::{
     collector::{Count, DocSetCollector, TopDocs},
     directory::{error::OpenReadError, Directory, DirectoryLock, Lock, MmapDirectory},
-    query::{AllQuery, BooleanQuery, Occur, Query, QueryParser, TermQuery, TermSetQuery},
+    query::{
+        AllQuery, BooleanQuery, Occur, Query, QueryParser, RangeQuery, TermQuery, TermSetQuery,
+    },
     schema::{
         Field, IndexRecordOption, Schema, TantivyDocument, TextFieldIndexing, TextOptions, Value,
         FAST, INDEXED, STORED, STRING,
@@ -155,6 +159,9 @@ pub struct SearchRequest {
     pub account_id: Option<String>,
     pub folder_id: Option<String>,
     pub correspondence: Option<crate::contacts::correspondence::MailScope>,
+    pub has_attachment: Option<bool>,
+    pub date_from: Option<i64>,
+    pub date_to: Option<i64>,
     pub unread_only: bool,
     pub retained_read_ids: Vec<String>,
     pub starred_only: bool,
@@ -169,6 +176,9 @@ impl Default for SearchRequest {
             account_id: None,
             folder_id: None,
             correspondence: None,
+            has_attachment: None,
+            date_from: None,
+            date_to: None,
             unread_only: false,
             retained_read_ids: Vec::new(),
             starred_only: false,
@@ -461,6 +471,229 @@ struct Fields {
     starred: Field,
     has_attachment: Field,
 }
+
+#[derive(Default)]
+struct ParsedQuery {
+    text: String,
+    has_attachment: Vec<bool>,
+    read: Vec<bool>,
+    starred: Vec<bool>,
+    date_from: Vec<i64>,
+    date_to: Vec<i64>,
+    accounts: Vec<String>,
+}
+
+enum StructuredFilter {
+    HasAttachment(bool),
+    Read(bool),
+    Starred(bool),
+    DateFrom(i64),
+    DateTo(i64),
+    Account(String),
+}
+
+struct BuiltQuery {
+    query: BooleanQuery,
+    has_text: bool,
+}
+
+fn invalid_search_filter() -> CoreError {
+    CoreError::InvalidInput(
+        i18n::pick(
+            "筛选条件无效。支持 has:attachment、is:unread、is:read、is:starred、before:YYYY-MM-DD 和 after:YYYY-MM-DD",
+            "Invalid filter. Use has:attachment, is:unread, is:read, is:starred, before:YYYY-MM-DD, or after:YYYY-MM-DD",
+        )
+        .into(),
+    )
+}
+
+fn query_token_spans(query: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = None;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, character) in query.char_indices() {
+        if start.is_none() {
+            if character.is_whitespace() {
+                continue;
+            }
+            start = Some(index);
+        }
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if character == '\\' {
+            escaped = true;
+            continue;
+        }
+        if character == '"' {
+            quoted = !quoted;
+            continue;
+        }
+        if character.is_whitespace() && !quoted {
+            spans.push((start.take().expect("token start"), index));
+        }
+    }
+    if let Some(start) = start {
+        spans.push((start, query.len()));
+    }
+    spans
+}
+
+fn local_day_start(date: NaiveDate) -> Result<i64> {
+    for hour in 0..4 {
+        let Some(naive) = date.and_hms_opt(hour, 0, 0) else {
+            continue;
+        };
+        if let Some(local) = Local.from_local_datetime(&naive).earliest() {
+            return Ok(local.timestamp());
+        }
+    }
+    Err(invalid_search_filter())
+}
+
+fn parse_filter_date(value: &str) -> Result<i64> {
+    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .ok()
+        .filter(|date| date.format("%Y-%m-%d").to_string() == value)
+        .ok_or_else(invalid_search_filter)?;
+    local_day_start(date)
+}
+
+fn parse_filter_token(token: &str) -> Result<Option<StructuredFilter>> {
+    let (negated, body) = match token.strip_prefix('-') {
+        Some(body) => (true, body),
+        None => (false, token),
+    };
+    let Some((field, value)) = body.split_once(':') else {
+        return Ok(None);
+    };
+    match field.to_ascii_lowercase().as_str() {
+        "has" => match value.to_ascii_lowercase().as_str() {
+            "attachment" => Ok(Some(StructuredFilter::HasAttachment(!negated))),
+            _ => Err(invalid_search_filter()),
+        },
+        "is" => match value.to_ascii_lowercase().as_str() {
+            "unread" => Ok(Some(StructuredFilter::Read(negated))),
+            "read" => Ok(Some(StructuredFilter::Read(!negated))),
+            "starred" => Ok(Some(StructuredFilter::Starred(!negated))),
+            _ => Err(invalid_search_filter()),
+        },
+        "before" | "after" => {
+            if negated {
+                return Err(invalid_search_filter());
+            }
+            let timestamp = parse_filter_date(value)?;
+            if field.eq_ignore_ascii_case("after") {
+                Ok(Some(StructuredFilter::DateFrom(timestamp)))
+            } else {
+                Ok(Some(StructuredFilter::DateTo(timestamp)))
+            }
+        }
+        "account" => {
+            if negated {
+                return Err(invalid_search_filter());
+            }
+            let value = value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .unwrap_or(value);
+            if value.is_empty() {
+                return Err(invalid_search_filter());
+            }
+            Ok(Some(StructuredFilter::Account(value.to_owned())))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_structured_query(query: &str) -> Result<ParsedQuery> {
+    let mut parsed = ParsedQuery::default();
+    let mut cursor = 0;
+    for (start, end) in query_token_spans(query) {
+        let token = &query[start..end];
+        let Some(filter) = parse_filter_token(token)? else {
+            continue;
+        };
+        parsed.text.push_str(&query[cursor..start]);
+        cursor = end;
+        match filter {
+            StructuredFilter::HasAttachment(value) => parsed.has_attachment.push(value),
+            StructuredFilter::Read(value) => parsed.read.push(value),
+            StructuredFilter::Starred(value) => parsed.starred.push(value),
+            StructuredFilter::DateFrom(value) => parsed.date_from.push(value),
+            StructuredFilter::DateTo(value) => parsed.date_to.push(value),
+            StructuredFilter::Account(value) => parsed.accounts.push(value),
+        }
+    }
+    parsed.text.push_str(&query[cursor..]);
+    parsed.text = parsed.text.trim().to_owned();
+    Ok(parsed)
+}
+
+fn resolve_account_filter(database: &Database, value: &str) -> Result<Vec<String>> {
+    let ids = database.with_connection(|connection| {
+        let mut statement = connection.prepare_cached(
+            "SELECT id FROM accounts WHERE id=?1 OR lower(email)=lower(?1) ORDER BY id",
+        )?;
+        let rows = statement.query_map([value], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
+    if ids.is_empty() {
+        return Err(CoreError::InvalidInput(
+            i18n::pick(
+                "找不到筛选的邮箱账号",
+                "The filtered mail account was not found",
+            )
+            .into(),
+        ));
+    }
+    Ok(ids)
+}
+
+fn push_bool_clause(clauses: &mut Vec<(Occur, Box<dyn Query>)>, field: Field, value: bool) {
+    clauses.push((
+        Occur::Must,
+        Box::new(TermQuery::new(
+            Term::from_field_bool(field, value),
+            IndexRecordOption::Basic,
+        )),
+    ));
+}
+
+fn push_unread_clause(
+    clauses: &mut Vec<(Occur, Box<dyn Query>)>,
+    fields: &Fields,
+    retained_read_ids: &[String],
+) {
+    let unread = Term::from_field_bool(fields.read, false);
+    let filter: Box<dyn Query> = if retained_read_ids.is_empty() {
+        Box::new(TermQuery::new(unread, IndexRecordOption::Basic))
+    } else {
+        let retained = retained_read_ids
+            .iter()
+            .map(|id| Term::from_field_text(fields.id, id));
+        Box::new(TermSetQuery::new(std::iter::once(unread).chain(retained)))
+    };
+    clauses.push((Occur::Must, filter));
+}
+
+fn push_date_clause(
+    clauses: &mut Vec<(Occur, Box<dyn Query>)>,
+    field: Field,
+    date_from: Option<i64>,
+    date_to: Option<i64>,
+) {
+    let lower = date_from
+        .map(|value| Bound::Included(Term::from_field_i64(field, value)))
+        .unwrap_or(Bound::Unbounded);
+    let upper = date_to
+        .map(|value| Bound::Excluded(Term::from_field_i64(field, value)))
+        .unwrap_or(Bound::Unbounded);
+    clauses.push((Occur::Must, Box::new(RangeQuery::new(lower, upper))));
+}
+
 struct SearchEngine {
     index: Index,
     reader: IndexReader,
@@ -701,12 +934,13 @@ impl SearchEngine {
         })
     }
 
-    fn build_query(&self, database: &Database, request: &SearchRequest) -> Result<BooleanQuery> {
+    fn build_query(&self, database: &Database, request: &SearchRequest) -> Result<BuiltQuery> {
         if request.query.len() > 4096 {
             return Err(CoreError::InvalidInput(
                 i18n::pick("搜索条件过长", "The search query is too long").into(),
             ));
         }
+        let parsed = parse_structured_query(&request.query)?;
         let fields = self.fields;
         let mut parser = QueryParser::new(
             self.index.schema(),
@@ -722,10 +956,11 @@ impl SearchEngine {
         parser.set_conjunction_by_default();
         parser.set_field_boost(fields.subject, 2.5);
         parser.set_field_boost(fields.attachment, 2.0);
-        let base: Box<dyn Query> = if request.query.trim().is_empty() {
+        let has_text = !parsed.text.is_empty();
+        let base: Box<dyn Query> = if !has_text {
             Box::new(AllQuery)
         } else {
-            parser.parse_query(&request.query).map_err(|_| {
+            parser.parse_query(&parsed.text).map_err(|_| {
                 CoreError::InvalidInput(
                     i18n::pick(
                         "搜索语法无效，可使用 subject:发票 或 from:alice",
@@ -809,44 +1044,76 @@ impl SearchEngine {
                     ids.iter().map(|id| Term::from_field_text(fields.id, id)),
                 )),
             ));
-            return Ok(BooleanQuery::new(clauses));
+        } else {
+            if let Some(folder_id) = &request.folder_id {
+                clauses.push((
+                    Occur::Must,
+                    Box::new(TermQuery::new(
+                        Term::from_field_text(fields.folder, folder_id),
+                        IndexRecordOption::Basic,
+                    )),
+                ));
+            }
+            if request.unread_only {
+                push_unread_clause(&mut clauses, &fields, &request.retained_read_ids);
+            }
+            if request.starred_only {
+                push_bool_clause(&mut clauses, fields.starred, true);
+            }
         }
-        if let Some(folder_id) = &request.folder_id {
-            clauses.push((
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_text(fields.folder, folder_id),
-                    IndexRecordOption::Basic,
-                )),
-            ));
+        if let Some(has_attachment) = request.has_attachment {
+            push_bool_clause(&mut clauses, fields.has_attachment, has_attachment);
         }
-        if request.unread_only {
-            let unread = Term::from_field_bool(fields.read, false);
-            let filter: Box<dyn Query> = if request.retained_read_ids.is_empty() {
-                Box::new(TermQuery::new(unread, IndexRecordOption::Basic))
+        if request.date_from.is_some() || request.date_to.is_some() {
+            push_date_clause(
+                &mut clauses,
+                fields.date,
+                request.date_from,
+                request.date_to,
+            );
+        }
+        for has_attachment in &parsed.has_attachment {
+            push_bool_clause(&mut clauses, fields.has_attachment, *has_attachment);
+        }
+        for read in &parsed.read {
+            if *read {
+                push_bool_clause(&mut clauses, fields.read, true);
             } else {
-                let retained = request
-                    .retained_read_ids
-                    .iter()
-                    .map(|id| Term::from_field_text(fields.id, id));
-                Box::new(TermSetQuery::new(std::iter::once(unread).chain(retained)))
+                push_unread_clause(&mut clauses, &fields, &request.retained_read_ids);
+            }
+        }
+        for starred in &parsed.starred {
+            push_bool_clause(&mut clauses, fields.starred, *starred);
+        }
+        for date_from in &parsed.date_from {
+            push_date_clause(&mut clauses, fields.date, Some(*date_from), None);
+        }
+        for date_to in &parsed.date_to {
+            push_date_clause(&mut clauses, fields.date, None, Some(*date_to));
+        }
+        for account in &parsed.accounts {
+            let ids = resolve_account_filter(database, account)?;
+            let filter: Box<dyn Query> = if ids.len() == 1 {
+                Box::new(TermQuery::new(
+                    Term::from_field_text(fields.account, &ids[0]),
+                    IndexRecordOption::Basic,
+                ))
+            } else {
+                Box::new(TermSetQuery::new(
+                    ids.iter()
+                        .map(|id| Term::from_field_text(fields.account, id)),
+                ))
             };
             clauses.push((Occur::Must, filter));
         }
-        if request.starred_only {
-            clauses.push((
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_bool(fields.starred, true),
-                    IndexRecordOption::Basic,
-                )),
-            ));
-        }
-        Ok(BooleanQuery::new(clauses))
+        Ok(BuiltQuery {
+            query: BooleanQuery::new(clauses),
+            has_text,
+        })
     }
 
     fn matching_ids(&self, database: &Database, request: &SearchRequest) -> Result<Vec<String>> {
-        let query = self.build_query(database, request)?;
+        let query = self.build_query(database, request)?.query;
         let searcher = self.reader.searcher();
         let addresses = searcher
             .search(&query, &DocSetCollector)
@@ -867,12 +1134,13 @@ impl SearchEngine {
     }
 
     fn search(&self, database: &Database, request: &SearchRequest) -> Result<SearchPage> {
-        let query = self.build_query(database, request)?;
+        let built = self.build_query(database, request)?;
+        let query = built.query;
         let fields = self.fields;
         let searcher = self.reader.searcher();
         let collector =
             TopDocs::with_limit(request.limit.clamp(1, 200)).and_offset(request.offset.min(50_000));
-        let (total, addresses) = if request.query.trim().is_empty() {
+        let (total, addresses) = if !built.has_text {
             let (count, docs) = searcher
                 .search(
                     &query,
@@ -1072,6 +1340,145 @@ mod tests {
         }).unwrap();
         let blobs = BlobStore::new(paths.clone(), database.clone());
         (directory, paths, database, blobs, account, message)
+    }
+
+    #[test]
+    fn structured_query_parser_preserves_text_and_extracts_filters() {
+        let parsed = parse_structured_query(
+            r#"发票 has:attachment -has:attachment is:read -is:starred after:2026-01-02 before:2026-02-03 account:"alice@example.com" "has:attachment""#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.text.split_whitespace().collect::<Vec<_>>(),
+            ["发票", r#""has:attachment""#]
+        );
+        assert_eq!(parsed.has_attachment, [true, false]);
+        assert_eq!(parsed.read, [true]);
+        assert_eq!(parsed.starred, [false]);
+        assert_eq!(
+            parsed.date_from,
+            [local_day_start(NaiveDate::from_ymd_opt(2026, 1, 2).unwrap()).unwrap()]
+        );
+        assert_eq!(
+            parsed.date_to,
+            [local_day_start(NaiveDate::from_ymd_opt(2026, 2, 3).unwrap()).unwrap()]
+        );
+        assert_eq!(parsed.accounts, ["alice@example.com"]);
+        assert!(parse_structured_query("before:2026-02-30").is_err());
+        assert!(parse_structured_query("is:important").is_err());
+    }
+
+    #[test]
+    fn structured_filters_combine_with_existing_search_scope() {
+        let (_directory, paths, database, blobs, account, message) = fixture();
+        let day = local_day_start(NaiveDate::from_ymd_opt(2026, 1, 15).unwrap()).unwrap();
+        let next_day = local_day_start(NaiveDate::from_ymd_opt(2026, 1, 16).unwrap()).unwrap();
+        database
+            .with_connection(|connection| {
+                connection.execute(
+                    "UPDATE messages SET date=?1,is_read=0,is_starred=1 WHERE id=?2",
+                    params![day + 43_200, message],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut search = SearchEngine::open(&paths.search_index).unwrap();
+        search.index_pending(&database, &blobs).unwrap();
+
+        for query in [
+            "has:attachment",
+            "is:unread",
+            "is:starred",
+            "after:2026-01-15 before:2026-01-16",
+            "account:alice@example.com",
+            "has:attachment 发票",
+        ] {
+            let page = search
+                .search(
+                    &database,
+                    &SearchRequest {
+                        query: query.into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(page.total, 1, "query: {query}");
+            assert_eq!(page.hits[0].id, message);
+        }
+        for query in [
+            "-has:attachment",
+            "is:read",
+            "-is:starred",
+            "before:2026-01-15",
+            "after:2026-01-16",
+            "has:attachment -has:attachment",
+        ] {
+            let page = search
+                .search(
+                    &database,
+                    &SearchRequest {
+                        query: query.into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(page.total, 0, "query: {query}");
+        }
+        assert_eq!(
+            search
+                .search(
+                    &database,
+                    &SearchRequest {
+                        query: "发票".into(),
+                        has_attachment: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .total,
+            0
+        );
+        assert_eq!(
+            search
+                .search(
+                    &database,
+                    &SearchRequest {
+                        query: "发票".into(),
+                        has_attachment: Some(true),
+                        date_from: Some(day),
+                        date_to: Some(next_day),
+                        account_id: Some(account.clone()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .total,
+            1
+        );
+        assert_eq!(
+            search
+                .search(
+                    &database,
+                    &SearchRequest {
+                        query: "发票".into(),
+                        date_from: Some(next_day),
+                        date_to: Some(day),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .total,
+            0
+        );
+        assert!(search
+            .search(
+                &database,
+                &SearchRequest {
+                    query: "account:missing@example.com".into(),
+                    ..Default::default()
+                },
+            )
+            .is_err());
     }
 
     #[test]

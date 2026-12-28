@@ -668,7 +668,7 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 50px 8px 9px;
+  padding: 8px 54px 8px 9px;
   border-radius: calc(var(--compose-radius) + 2px);
   background: color-mix(in srgb, var(--foreground) 3.5%, var(--input-bg));
   border: 1px solid color-mix(in srgb, var(--foreground) 8%, var(--border));
@@ -789,20 +789,32 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
   box-shadow: var(--compose-shadow);
   transition: filter 0.15s ease, transform 0.12s ease;
 }
-.compose-button.compose-button-circle {
+.compose-button.compose-button-compact {
   position: absolute;
-  right: 8px;
+  right: 9px;
   top: 50%;
   transform: translateY(-50%);
-  width: 34px;
-  height: 34px;
+  flex: none;
+  width: 36px;
+  height: 36px;
   padding-inline: 0;
-  border-radius: 999px;
+  border-radius: var(--compose-radius);
+  background: transparent;
+  color: var(--primary);
+  border: 1px solid transparent;
+  box-shadow: none;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 .compose-button:hover { filter: brightness(1.05); }
 .compose-button:active { transform: translateY(0.5px); }
-.compose-button.compose-button-circle:hover { filter: brightness(1.06); transform: translateY(-50%) scale(1.04); }
-.compose-button.compose-button-circle:active { transform: translateY(calc(-50% + 0.5px)) scale(0.97); }
+.compose-button.compose-button-compact:hover {
+  filter: none;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.compose-button.compose-button-compact:active {
+  transform: translateY(-50%);
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+}
 .compose-button kbd {
   margin-left: 4px;
   font-family: inherit;
@@ -814,7 +826,57 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
   font-weight: 500;
 }
 
-.sidebar-scroll { min-height: 0; flex: 1; overflow: auto; scrollbar-width: thin; padding: 0 12px 12px; background: var(--sidebar); }
+.sidebar-scroll {
+  --sidebar-scroll-padding-right: 12px;
+  min-height: 0;
+  flex: 1;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 0 var(--sidebar-scroll-padding-right) 12px;
+  background: var(--sidebar);
+}
+.sidebar-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.sidebar-overlay-scrollbar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  width: 100%;
+  height: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.sidebar-scroll[data-scrolling="true"] .sidebar-overlay-scrollbar,
+:root:not([data-auto-hide-scrollbars]) .sidebar-overlay-scrollbar {
+  opacity: 1;
+}
+.sidebar-overlay-scrollbar-track {
+  position: absolute;
+  top: 0;
+  right: calc(-1 * var(--sidebar-scroll-padding-right));
+  width: 10px;
+  pointer-events: none;
+}
+.sidebar-scroll[data-scrolling="true"] .sidebar-overlay-scrollbar-track,
+:root:not([data-auto-hide-scrollbars]) .sidebar-overlay-scrollbar-track {
+  pointer-events: auto;
+}
+.sidebar-overlay-scrollbar-thumb {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 10px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: var(--scrollbar-thumb);
+  background-clip: padding-box;
+  touch-action: none;
+}
+.sidebar-overlay-scrollbar-thumb:hover,
+.sidebar-overlay-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-hover);
+}
 .section-label {
   padding: 0 10px 7px;
   color: var(--muted-foreground);
@@ -1001,6 +1063,122 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
   line-height: 1.2;
   background: var(--kbd-bg);
   color: var(--muted-foreground);
+}
+.search-control { display: flex; min-width: 0; flex-direction: column; gap: 7px; }
+.search-filter-toggle.is-active {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.search-filter-bar {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 1px;
+}
+.search-filter-chip,
+.search-filter-clear {
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 9px;
+  background: var(--input-bg);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 520;
+  line-height: 1;
+  white-space: nowrap;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.search-filter-chip:hover,
+.search-filter-clear:hover { border-color: var(--field-hover-border); color: var(--foreground); }
+.search-filter-chip[aria-pressed="true"],
+.search-account-filter.is-active {
+  border-color: color-mix(in srgb, var(--primary) 34%, var(--border));
+  background: color-mix(in srgb, var(--primary) 11%, var(--input-bg));
+  color: var(--primary);
+}
+.search-filter-clear { border-color: transparent; background: transparent; }
+.search-filter-chip:focus-visible,
+.search-filter-clear:focus-visible,
+.search-date-panel button:focus-visible,
+.search-account-filter select:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 45%, transparent); outline-offset: 1px; }
+.search-date-filter { position: relative; max-width: 100%; }
+.search-date-trigger { display: inline-flex; max-width: 176px; align-items: center; }
+.search-filter-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.search-date-panel {
+  position: fixed;
+  z-index: 40;
+  width: 252px;
+  max-width: calc(100vw - 36px);
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+.search-date-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.search-date-presets button,
+.search-date-actions button {
+  height: 27px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0 6px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  background: transparent;
+}
+.search-date-presets button:hover,
+.search-date-actions button:hover { color: var(--foreground); background: var(--nav-hover-bg); }
+.search-date-presets button[aria-pressed="true"] {
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 24%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.search-date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.search-date-fields label { display: flex; min-width: 0; flex-direction: column; gap: 4px; color: var(--muted-foreground); font-size: 10.5px; }
+.search-date-fields input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 11px;
+}
+.search-date-actions { display: flex; align-items: center; justify-content: space-between; margin-top: 9px; }
+.search-date-actions .search-date-apply {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.search-date-actions .search-date-apply:hover { background: var(--primary); color: var(--primary-foreground); filter: brightness(0.96); }
+.search-date-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
+.search-account-filter {
+  display: inline-flex;
+  max-width: 164px;
+  height: 26px;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 4px 0 9px;
+  background: var(--input-bg);
+}
+.search-account-filter select {
+  min-width: 0;
+  max-width: 146px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 520;
+  text-overflow: ellipsis;
 }
 
 .list-filters {

@@ -3,7 +3,7 @@ import { useI18n } from "../lib/i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Archive, ArrowLeft, Inbox, Layers2, LoaderCircle, Paperclip, Search, Star, X } from "lucide-react";
+import { Archive, ArrowLeft, Inbox, Layers2, ListFilter, LoaderCircle, Paperclip, Search, Star, X } from "lucide-react";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
 import { cancelPendingCrossfade, crossfadeSurface } from "../lib/surface-motion";
@@ -13,6 +13,7 @@ import { changeMail, MailActions } from "./MailActions";
 import { MessageAttachments } from "./Attachments";
 import { Reader, type ReplyMode } from "./Reader";
 import { ReaderGroup } from "./ReaderGroup";
+import { SearchFilterBar } from "./SearchFilterBar";
 import { Button } from "./ui/button";
 import { senderAvatar } from "../lib/avatar";
 
@@ -674,6 +675,8 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
   const pendingSelection = useRef<symbol | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [markingRead, setMarkingRead] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const searchControlRef = useRef<HTMLDivElement>(null);
   const selectionBusy = selecting || markingRead;
   const [readerGroup, setReaderGroup] = useState<{ listKey: string; group: MessageGroup; message: MessageSummary } | null>(null);
   const [previewRow, setPreviewRow] = useState<MessageSummary | null>(null);
@@ -685,6 +688,17 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
   const scrolling = useRef(false);
   const scrollAnchor = useRef<{ ids: string[]; offset: number } | null>(null);
   const getScrollTop = useCallback(() => scroller.current?.scrollTop ?? 0, []);
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const close = (event: PointerEvent) => {
+      if (event.target instanceof Node && !searchControlRef.current?.contains(event.target)) setFiltersOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [filtersOpen]);
+  useEffect(() => {
+    setFiltersOpen(false);
+  }, [view, folderId, contactScope?.contact_id]);
   const captureScroll = useCallback((rows: GroupedMessage[]) => {
     const top = scroller.current?.scrollTop ?? 0;
     const index = Math.floor(top / ROW_HEIGHT);
@@ -885,8 +899,12 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
           </button>;
         })}
       </div>}
-      <div className="search-input"><Search size={14.5} aria-hidden="true" /><input ref={searchInput} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={correspondence ? t("mail.searchCorrespondence") : folderId ? t("mail.searchFolder") : t("mail.searchAll")} aria-label={correspondence ? t("mail.searchCorrespondence") : t("mail.search")} />
-        {search ? <button type="button" aria-label={t("mail.clearSearch")} onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} /></button> : <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd>}
+      <div className="search-control" ref={searchControlRef} onKeyDown={(event) => { if (event.key === "Escape") setFiltersOpen(false); }}>
+        <div className="search-input"><Search size={14.5} aria-hidden="true" /><input ref={searchInput} value={search} onFocus={() => setFiltersOpen(true)} onChange={(event) => setSearch(event.target.value)} placeholder={correspondence ? t("mail.searchCorrespondence") : folderId ? t("mail.searchFolder") : t("mail.searchAll")} aria-label={correspondence ? t("mail.searchCorrespondence") : t("mail.search")} />
+          {search ? <button type="button" aria-label={t("mail.clearSearch")} onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} /></button> : <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd>}
+          <button type="button" className={"search-filter-toggle" + (filtersOpen ? " is-active" : "")} aria-label={t("mail.searchToggleFilters")} title={t("mail.searchFilters")} aria-expanded={filtersOpen} onClick={() => setFiltersOpen((open) => !open)}><ListFilter size={14} /></button>
+        </div>
+        {filtersOpen && <SearchFilterBar query={search} onChange={setSearch} accounts={accounts} showAccount={!folderId && !correspondence} />}
       </div>
       {!correspondence && <div className="list-filters" role="group" aria-label={t("mail.filter")}>
         {filters.map(({ id, label }) => {

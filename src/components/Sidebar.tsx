@@ -1,6 +1,6 @@
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/i18n/types";
-import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { CircleAlert, ChevronRight, Feather, FileText, Folder as FolderIcon, Newspaper, PenSquare, Plus, RefreshCw, Settings } from "lucide-react";
@@ -12,6 +12,7 @@ import type { Account, Folder, SidebarCountMode, SidebarTotals } from "../lib/ty
 import { sidebarViews } from "../lib/unified-views";
 import { folderLabel, viewLabel, useWorkspace } from "../store";
 import { FolderContextMenu, FolderEditor, type FolderEdit } from "./FolderActions";
+import { SidebarScrollbar } from "./SidebarScrollbar";
 import { Button } from "./ui/button";
 
 const syncLabels: Record<string, MessageKey> = {
@@ -225,8 +226,8 @@ function SidebarGazetteBar({ showSummary, summaryActive, onOpenSummary, onCompos
       </Tooltip.Root>
       <Tooltip.Root>
         <Tooltip.Trigger asChild>
-          <button type="button" className="compose-button compose-button-circle" aria-label={composeLabel} onClick={onCompose}>
-            <Feather size={15} aria-hidden="true" />
+          <button type="button" className="compose-button compose-button-compact" aria-label={composeLabel} onClick={onCompose}>
+            <Feather size={18} strokeWidth={1.7} aria-hidden="true" />
           </button>
         </Tooltip.Trigger>
         <Tooltip.Portal>
@@ -296,6 +297,7 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
   const [totals, setTotals] = useState<SidebarTotals | null>(null);
   const [unifiedDraftTotal, setUnifiedDraftTotal] = useState(0);
   const [draftFolderTotals, setDraftFolderTotals] = useState<Record<string, number>>({});
+  const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!native || mode !== "all") return;
     let current = true;
@@ -368,29 +370,32 @@ export const Sidebar = memo(function Sidebar({ width, pendingTodoCount, onCompos
     </header>
     <SidebarGazetteBar showSummary={showTopSummary} summaryActive={summaryActive}
       onOpenSummary={handleOpenSummary} onCompose={onCompose} />
-    <div className="sidebar-scroll" data-crossfade-surface="sidebar">
-      {showUnifiedViews && <div className="section-label">{t("settings.unifiedViews")}</div>}
-      {visibleViews.length > 0 && <nav className="space-y-0.5" aria-label={showUnifiedViews ? t("settings.unifiedViews") : viewLabel("outbox", language)}>
-        {visibleViews.map(({ id, icon: Icon }) => {
-          const active = (view === id && (id !== "drafts" || !draftScope?.account_id)) || (id === "contacts" && view === "correspondence");
-          return <button key={id} onClick={() => setView(id, undefined, true)} aria-current={active ? "page" : undefined} className={"nav-item" + (active ? " active" : "")}>
-            <Icon size={15.5} /><span className="unified-view-label truncate" title={viewLabel(id, language)}>{viewLabel(id, language)}</span>
-            {id === "inbox" && <SidebarCount value={inboxCount} mode={mode} />}
-            {id === "drafts" && <SidebarCount value={accounts.length ? unifiedDraftTotal : 0} mode="drafts" />}
-            {id === "outbox" && <span className="count">{formatNumber(folders.outbox_count)}</span>}
-            {id === "todos" && pendingTodoCount != null && <span className="count" title={t("sidebar.pendingTodos", { count: formatNumber(pendingTodoCount) })}>{formatNumber(pendingTodoCount)}</span>}
-          </button>;
+    <div ref={scrollRef} className="sidebar-scroll" data-crossfade-surface="sidebar">
+      <SidebarScrollbar scrollRef={scrollRef} />
+      <div className="sidebar-scroll-content">
+        {showUnifiedViews && <div className="section-label">{t("settings.unifiedViews")}</div>}
+        {visibleViews.length > 0 && <nav className="space-y-0.5" aria-label={showUnifiedViews ? t("settings.unifiedViews") : viewLabel("outbox", language)}>
+          {visibleViews.map(({ id, icon: Icon }) => {
+            const active = (view === id && (id !== "drafts" || !draftScope?.account_id)) || (id === "contacts" && view === "correspondence");
+            return <button key={id} onClick={() => setView(id, undefined, true)} aria-current={active ? "page" : undefined} className={"nav-item" + (active ? " active" : "")}>
+              <Icon size={15.5} /><span className="unified-view-label truncate" title={viewLabel(id, language)}>{viewLabel(id, language)}</span>
+              {id === "inbox" && <SidebarCount value={inboxCount} mode={mode} />}
+              {id === "drafts" && <SidebarCount value={accounts.length ? unifiedDraftTotal : 0} mode="drafts" />}
+              {id === "outbox" && <span className="count">{formatNumber(folders.outbox_count)}</span>}
+              {id === "todos" && pendingTodoCount != null && <span className="count" title={t("sidebar.pendingTodos", { count: formatNumber(pendingTodoCount) })}>{formatNumber(pendingTodoCount)}</span>}
+            </button>;
+          })}
+        </nav>}
+        <div className={visibleViews.length > 0 ? "section-label mt-5" : "section-label"}>{t("settings.accounts")}</div>
+        {accounts.map((account) => {
+          const accountFolders = foldersByAccount.get(account.id) ?? EMPTY_FOLDERS;
+          const accountInbox = mode === "all" ? totals?.account_inboxes[account.id] ?? 0
+            : accountFolders.reduce((sum, folder) => sum + (folder.role === "inbox" ? folder.unread_count : 0), 0);
+          return <AccountBranch key={account.id} account={account} folders={accountFolders} inboxCount={accountInbox} mode={mode} countFor={countFor}
+            draftMailbox={draftByAccount.get(account.id)} draftCatalogReady={draftMailboxes !== null} onEdit={handleEditFolder} />;
         })}
-      </nav>}
-      <div className={visibleViews.length > 0 ? "section-label mt-5" : "section-label"}>{t("settings.accounts")}</div>
-      {accounts.map((account) => {
-        const accountFolders = foldersByAccount.get(account.id) ?? EMPTY_FOLDERS;
-        const accountInbox = mode === "all" ? totals?.account_inboxes[account.id] ?? 0
-          : accountFolders.reduce((sum, folder) => sum + (folder.role === "inbox" ? folder.unread_count : 0), 0);
-        return <AccountBranch key={account.id} account={account} folders={accountFolders} inboxCount={accountInbox} mode={mode} countFor={countFor}
-          draftMailbox={draftByAccount.get(account.id)} draftCatalogReady={draftMailboxes !== null} onEdit={handleEditFolder} />;
-      })}
-      <button className="nav-item add-account" onClick={() => setAccountForm("new")}><Plus size={15} />{t("sidebar.addAccount")}</button>
+        <button className="nav-item add-account" onClick={() => setAccountForm("new")}><Plus size={15} />{t("sidebar.addAccount")}</button>
+      </div>
     </div>
     <SidebarSyncFooter accounts={accounts} onOpenSettings={handleOpenSettings} onError={setError} />
     {folderEdit && <FolderEditor {...folderEdit} onClose={() => setFolderEdit(null)} />}

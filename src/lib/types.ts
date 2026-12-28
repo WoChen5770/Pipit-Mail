@@ -136,7 +136,7 @@ export type EmailAiResult = {
   | ({ action: "translate" } & EmailTranslationUpdate)
   | ({ action: "summarize" } & EmailSummary)
 );
-export interface SearchRequest { query: string; account_id?: string; folder_id?: string; correspondence?: CorrespondenceScope; unread_only?: boolean; retained_read_ids?: string[]; starred_only?: boolean; offset?: number; limit?: number }
+export interface SearchRequest { query: string; account_id?: string; folder_id?: string; correspondence?: CorrespondenceScope; has_attachment?: boolean; date_from?: number; date_to?: number; unread_only?: boolean; retained_read_ids?: string[]; starred_only?: boolean; offset?: number; limit?: number }
 export interface SearchPage { hits: { id: string; score: number; snippet: string }[]; total: number; rebuilding: boolean; indexing_error: string | null }
 export type Provider = "qq" | "generic" | "gmail" | "outlook";
 export type AuthType = "password" | "oauth2";

@@ -24,3 +24,8 @@ search_index/
 blobs/
 config.toml
 email-ai-providers.toml
+
+# Local agent tooling and private openspec workspace.
+/.agent/
+/.agents/
+/openspec
