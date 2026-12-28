@@ -55,6 +55,9 @@ jobs:
     outputs:
       release_id: ${{ steps.release.outputs.release_id }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Create or reuse draft release
         id: release
         env:
@@ -62,15 +65,23 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
+          notes_file=".github/release-notes/${TAG}.md"
           existing="$(gh release view "$TAG" --json databaseId,isDraft --jq 'if .isDraft then .databaseId else empty end' 2>/dev/null || true)"
           if [ -n "$existing" ]; then
             release_id="$existing"
+            if [ -f "$notes_file" ]; then
+              gh release edit "$TAG" --notes-file "$notes_file"
+            fi
           else
             if gh release view "$TAG" >/dev/null 2>&1; then
               echo "::error::Release $TAG already exists and is published."
               exit 1
             fi
-            gh release create "$TAG" --draft --title "Pipit Mail $TAG" --generate-notes
+            if [ -f "$notes_file" ]; then
+              gh release create "$TAG" --draft --title "Pipit Mail $TAG" --notes-file "$notes_file"
+            else
+              gh release create "$TAG" --draft --title "Pipit Mail $TAG" --generate-notes
+            fi
             release_id="$(gh release view "$TAG" --json databaseId --jq .databaseId)"
           fi
           echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
