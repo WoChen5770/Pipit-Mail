@@ -9,7 +9,7 @@ use pipit_core::{
     database::Database,
     error::IpcError,
     events::CoreEvent,
-    mailbox::MessageSummary,
+    mailbox::{MailListPage, MessageSummary},
     CoreError,
 };
 use std::collections::BTreeSet;
@@ -92,9 +92,9 @@ pub async fn list_contact_messages(
     scope: MailScope,
     offset: usize,
     limit: usize,
-) -> Result<Vec<MessageSummary>, IpcError> {
+) -> Result<MailListPage<MessageSummary>, IpcError> {
     query_correspondence(&state, move |db| {
-        correspondence::messages(db, &scope, offset, limit)
+        correspondence::messages_page(db, &scope, offset, limit)
     })
     .await
 }

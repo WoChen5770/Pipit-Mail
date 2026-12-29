@@ -22,8 +22,20 @@ function thumbHeightFor(trackHeight: number, scrollHeight: number) {
 }
 
 export function SidebarScrollbar({ scrollRef }: { scrollRef: RefObject<HTMLDivElement | null> }) {
-  const [metrics, setMetrics] = useState<ScrollbarMetrics | null>(null);
+  const [visible, setVisible] = useState(false);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const thumbRef = useRef<HTMLDivElement>(null);
+  const metricsRef = useRef<ScrollbarMetrics | null>(null);
   const dragRef = useRef<DragState | null>(null);
+
+  const applyMetrics = useCallback((metrics: ScrollbarMetrics | null) => {
+    const track = trackRef.current;
+    const thumb = thumbRef.current;
+    if (!metrics || !track || !thumb) return;
+    track.style.height = `${metrics.trackHeight}px`;
+    thumb.style.height = `${metrics.thumbHeight}px`;
+    thumb.style.transform = `translateY(${metrics.thumbTop}px)`;
+  }, []);
 
   const measure = useCallback(() => {
     const el = scrollRef.current;
@@ -31,23 +43,32 @@ export function SidebarScrollbar({ scrollRef }: { scrollRef: RefObject<HTMLDivEl
     const trackHeight = el.clientHeight;
     const maxScroll = el.scrollHeight - trackHeight;
     if (trackHeight <= 0 || maxScroll <= 1) {
-      setMetrics((previous) => (previous === null ? previous : null));
+      metricsRef.current = null;
+      setVisible((previous) => (previous ? false : previous));
       return;
     }
     const thumbHeight = thumbHeightFor(trackHeight, el.scrollHeight);
     const range = trackHeight - thumbHeight;
     const progress = Math.min(1, Math.max(0, el.scrollTop / maxScroll));
     const thumbTop = range > 0 ? progress * range : 0;
-    setMetrics((previous) => {
-      if (previous
-        && previous.trackHeight === trackHeight
-        && Math.abs(previous.thumbHeight - thumbHeight) < 0.5
-        && Math.abs(previous.thumbTop - thumbTop) < 0.5) {
-        return previous;
-      }
-      return { trackHeight, thumbHeight, thumbTop };
-    });
-  }, [scrollRef]);
+    const previous = metricsRef.current;
+    if (
+      previous
+      && previous.trackHeight === trackHeight
+      && Math.abs(previous.thumbHeight - thumbHeight) < 0.25
+      && Math.abs(previous.thumbTop - thumbTop) < 0.25
+    ) {
+      return;
+    }
+    const next = { trackHeight, thumbHeight, thumbTop };
+    metricsRef.current = next;
+    applyMetrics(next);
+    setVisible((shown) => (shown ? shown : true));
+  }, [applyMetrics, scrollRef]);
+
+  useLayoutEffect(() => {
+    if (visible) applyMetrics(metricsRef.current);
+  }, [visible, applyMetrics]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -126,18 +147,18 @@ export function SidebarScrollbar({ scrollRef }: { scrollRef: RefObject<HTMLDivEl
     event.preventDefault();
   };
 
-  if (!metrics) return null;
+  if (!visible) return null;
 
   return (
     <div className="sidebar-overlay-scrollbar" aria-hidden="true">
       <div
+        ref={trackRef}
         className="sidebar-overlay-scrollbar-track"
-        style={{ height: metrics.trackHeight }}
         onPointerDown={handleTrackPointerDown}
       >
         <div
+          ref={thumbRef}
           className="sidebar-overlay-scrollbar-thumb"
-          style={{ height: metrics.thumbHeight, transform: `translateY(${metrics.thumbTop}px)` }}
           onPointerDown={handleThumbPointerDown}
           onPointerMove={handleThumbPointerMove}
           onPointerUp={handleThumbPointerEnd}

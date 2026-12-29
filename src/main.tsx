@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import { installAutoHideScrollbars } from "./lib/auto-hide-scrollbars";
+import { installSmoothWheelScroll } from "./lib/smooth-wheel-scroll";
 import { useAppStore } from "./lib/app-state";
 import { command, native } from "./lib/ipc";
 import type { Bootstrap } from "./lib/types";
@@ -16,6 +17,7 @@ declare global {
 
 async function start() {
   installAutoHideScrollbars(document);
+  installSmoothWheelScroll(document);
   if (native) {
     const injected = window.__PIPIT_INITIAL_BOOTSTRAP__;
     if (injected) {

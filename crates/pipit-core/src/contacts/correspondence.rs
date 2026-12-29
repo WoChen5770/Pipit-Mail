@@ -2,8 +2,8 @@ use crate::i18n;
 use crate::{
     database::Database,
     mailbox::{
-        summary_row, MessageSummary, SelectableMessage, EFFECTIVE_FOLDER, NOT_MIRRORED_DRAFT,
-        SUMMARY,
+        summary_row, MailListPage, MessageSummary, SelectableMessage, EFFECTIVE_FOLDER,
+        NOT_MIRRORED_DRAFT, SUMMARY,
     },
     CoreError, Result,
 };
@@ -423,29 +423,54 @@ pub fn messages(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<MessageSummary>> {
-    let offset = i64::try_from(offset).map_err(|_| {
+    Ok(messages_page(database, scope, offset, limit)?.rows)
+}
+
+pub fn messages_page(
+    database: &Database,
+    scope: &MailScope,
+    offset: usize,
+    limit: usize,
+) -> Result<MailListPage<MessageSummary>> {
+    let offset_i64 = i64::try_from(offset).map_err(|_| {
         CoreError::InvalidInput(
             i18n::pick("邮件分页位置无效", "Invalid message page offset").into(),
         )
     })?;
+    let clamped_limit = limit.clamp(1, 250);
     let sql = matching_address();
+    let retained_reads = scope.retained_reads();
     database.with_connection(|db| {
         let mut statement = db.prepare_cached(&format!(
             "{sql} SELECT {SUMMARY},c.folder_id FROM correspondence c
              JOIN messages m ON m.id=c.message_id WHERE c.direction=?2 AND {READ_FILTER}
              ORDER BY c.date DESC,c.message_id LIMIT ?4 OFFSET ?5"
         ))?;
-        let rows = statement.query_map(
-            params![
-                scope.contact_id,
-                scope.direction.as_str(),
-                scope.retained_reads(),
-                limit.clamp(1, 250),
-                offset
-            ],
-            summary_with_folder,
-        )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let rows = statement
+            .query_map(
+                params![
+                    scope.contact_id,
+                    scope.direction.as_str(),
+                    retained_reads,
+                    clamped_limit,
+                    offset_i64
+                ],
+                summary_with_folder,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let total = if offset == 0 && rows.len() < clamped_limit {
+            rows.len()
+        } else {
+            let mut count_statement = db.prepare_cached(&format!(
+                "{sql} SELECT count(*) FROM correspondence c
+                 WHERE c.direction=?2 AND {READ_FILTER}"
+            ))?;
+            count_statement.query_row(
+                params![scope.contact_id, scope.direction.as_str(), retained_reads],
+                |row| row.get::<_, usize>(0),
+            )?
+        };
+        Ok(MailListPage { rows, total })
     })
 }
 

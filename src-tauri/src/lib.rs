@@ -8,6 +8,8 @@ mod draft_commands;
 mod email_ai_commands;
 #[cfg(target_os = "macos")]
 mod macos_titlebar;
+#[cfg(target_os = "macos")]
+mod macos_wheel;
 mod mail_commands;
 mod rule_commands;
 mod todo_commands;
@@ -221,7 +223,15 @@ pub(crate) fn create_main_window(
         .decorations(false)
         .initialization_script("window.__PIPIT_WINDOWS_TITLE_BAR__ = true;");
     #[cfg(target_os = "macos")]
-    let main_window = main_window.initialization_script("window.__PIPIT_MACOS_TITLE_BAR__ = true;");
+    let mut main_window =
+        main_window.initialization_script("window.__PIPIT_MACOS_TITLE_BAR__ = true;");
+    #[cfg(target_os = "macos")]
+    {
+        macos_wheel::reset_window_sync();
+        if let Some(script) = macos_wheel::init_script() {
+            main_window = main_window.initialization_script(script);
+        }
+    }
     let main_window = main_window
         .on_new_window(move |url, _| {
             if matches!(url.scheme(), "https" | "http" | "mailto")
@@ -255,6 +265,8 @@ pub(crate) fn create_main_window(
     if let Err(error) = macos_titlebar::attach(&main_window) {
         eprintln!("Could not hide the native macOS window buttons: {error}");
     }
+    #[cfg(target_os = "macos")]
+    macos_wheel::install(app);
     desktop::schedule_initial_reveal_fallback(app);
     Ok(main_window)
 }

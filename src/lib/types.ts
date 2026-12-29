@@ -205,6 +205,7 @@ export interface MessageSummary {
   date: number; preview: string; is_read: boolean; is_starred: boolean; has_attachments: boolean; folder_id?: string;
 }
 export type GroupedMessage = MessageSummary & { group?: MessageGroup; group_key?: SenderSubject };
+export interface MailListPage<T> { rows: T[]; total: number }
 export interface MailAddress { name: string; address: string }
 export type ContactSource = "saved" | "mail";
 export interface Contact { id: string; email: string; display_name: string; source: ContactSource }

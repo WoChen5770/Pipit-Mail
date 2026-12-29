@@ -19,7 +19,9 @@ import { senderAvatar } from "../lib/avatar";
 
 const PAGE_SIZE = 100;
 const ROW_HEIGHT = 88;
-const PREFETCH_MARGIN = 25;
+const PREFETCH_MARGIN = 40;
+const MAX_CACHED_PAGES = 24;
+const MAX_CONCURRENT_PAGES = 2;
 const SCROLL_IDLE_MS = 180;
 const filters: { id: MailFilter; label: MessageKey }[] = [
   { id: "all", label: "mail.all" }, { id: "unread", label: "mail.unread" }, { id: "starred", label: "mail.starred" },
@@ -56,15 +58,33 @@ function useInboxCounts(enabled: boolean, folderId: string | null, revision: num
   return enabled && result?.folderId === folderId ? result.counts : null;
 }
 
-interface Page {
+interface PageChunk {
   rows: GroupedMessage[];
+  total: number;
+  snippets: Record<string, string>;
+  note: string | null;
+  indexing: boolean;
+}
+
+interface Page {
+  slots: ReadonlyMap<number, GroupedMessage>;
+  rows: GroupedMessage[];
+  total: number;
   snippets: Record<string, string>;
   next: number | null;
   note: string | null;
   indexing: boolean;
 }
 
-const emptyPage: Page = { rows: [], snippets: {}, next: null, note: null, indexing: false };
+const emptyPage: Page = {
+  slots: new Map(),
+  rows: [],
+  total: 0,
+  snippets: {},
+  next: null,
+  note: null,
+  indexing: false,
+};
 
 interface MailScope {
   view: MailView | "correspondence";
@@ -97,13 +117,14 @@ function useMessages(
   { view, folderId, filter, query, correspondence }: MailScope,
   revision: number | string,
   openedUnreadIds: Set<string>,
-  beforeRefresh?: (rows: GroupedMessage[]) => void,
-  { grouped = false, group, enabled = true, isScrollingRef, getScrollTop }: {
+  beforeRefresh?: (slots: ReadonlyMap<number, GroupedMessage>) => void,
+  { grouped = false, group, enabled = true, isScrollingRef, getScrollTop, getViewportHeight }: {
     grouped?: boolean;
     group?: SenderSubject;
     enabled?: boolean;
     isScrollingRef?: RefObject<boolean>;
     getScrollTop?: () => number;
+    getViewportHeight?: () => number;
   } = {},
 ) {
   const key = JSON.stringify([view, folderId, filter, query, correspondence, grouped, group]);
@@ -112,6 +133,7 @@ function useMessages(
   const [error, setError] = useState<string | null>(null);
   const refresh = useRef<() => void>(null);
   const more = useRef<() => void>(null);
+  const ensureRangeRef = useRef<((start: number, end: number) => void) | null>(null);
   const deferredRefresh = useRef(false);
   const page = enabled && result.key === key ? result.page : emptyPage;
 
@@ -119,82 +141,291 @@ function useMessages(
     if (!native || !enabled) return;
     let disposed = false;
     let started = false;
-    let busy = false;
+    let epoch = 0;
+    let refreshing = false;
     let refreshQueued = false;
-    let current = emptyPage;
-    let loadedThrough = PAGE_SIZE;
+    let currentTotal = 0;
+    let note: string | null = null;
+    let indexing = false;
+    let touchSeq = 0;
+    let desiredStart = 0;
+    let desiredEnd = PAGE_SIZE - 1;
+    const slots = new Map<number, GroupedMessage>();
+    const snippets: Record<string, string> = {};
+    const loadedPages = new Set<number>();
+    const pageTouchOrder = new Map<number, number>();
+    const inFlightPages = new Set<number>();
     deferredRefresh.current = false;
     const scope = { view, folderId, filter, query, correspondence };
 
-    async function readPage(offset: number, limit: number, retainedReadIds: string[]): Promise<Page> {
+    async function readPage(offset: number, limit: number, retainedReadIds: string[]): Promise<PageChunk> {
       if (query) {
         const search = await command("search_rows", { request: {
           ...searchFilters(scope, retainedReadIds), offset, limit,
         } });
+        const total = search.messages.length < limit && offset + limit >= search.total
+          ? offset + search.messages.length
+          : search.total;
         return {
-          rows: search.messages, snippets: search.snippets,
-          next: offset + limit < search.total ? offset + limit : null,
-          note: search.indexing_error, indexing: search.rebuilding,
+          rows: search.messages,
+          total,
+          snippets: search.snippets,
+          note: search.indexing_error,
+          indexing: search.rebuilding,
         };
       }
       if (view === "correspondence") {
-        if (!correspondence) return emptyPage;
-        const rows = await command("list_contact_messages", { scope: filterCorrespondence(correspondence, filter, retainedReadIds), offset, limit });
-        return { ...emptyPage, rows, next: rows.length === limit ? offset + limit : null };
+        if (!correspondence) return { rows: [], total: 0, snippets: {}, note: null, indexing: false };
+        const page = await command("list_contact_messages", {
+          scope: filterCorrespondence(correspondence, filter, retainedReadIds),
+          offset,
+          limit,
+        });
+        return { rows: page.rows, total: page.total, snippets: {}, note: null, indexing: false };
       }
       const request = { ...mailboxFilters(view, scope, retainedReadIds, group), offset, limit };
-      const rows = grouped ? await command("list_message_groups", { request }) : await command("list_messages", { request });
-      return { ...emptyPage, rows, next: rows.length === limit ? offset + limit : null };
+      const page = grouped
+        ? await command("list_message_groups", { request })
+        : await command("list_messages", { request });
+      return { rows: page.rows, total: page.total, snippets: {}, note: null, indexing: false };
     }
 
-    async function load(append: boolean) {
-      const start = append ? current.next : 0;
-      if (disposed || busy || start === null) return;
-      busy = true;
-      if (append || !current.rows.length) setLoading(true);
-      if (!append && loadedThrough > PAGE_SIZE && getScrollTop) {
-        const visibleEnd = Math.ceil((getScrollTop() + 1200) / ROW_HEIGHT);
-        const desired = Math.max(PAGE_SIZE, Math.ceil(visibleEnd / PAGE_SIZE) * PAGE_SIZE);
-        if (desired < loadedThrough) loadedThrough = desired;
+    function commit() {
+      const indices = Array.from(slots.keys()).sort((a, b) => a - b);
+      const ordered: GroupedMessage[] = new Array(indices.length);
+      for (let i = 0; i < indices.length; i++) ordered[i] = slots.get(indices[i])!;
+      let contiguous = 0;
+      while (slots.has(contiguous)) contiguous++;
+      const next = contiguous < currentTotal ? contiguous : null;
+      setResult({
+        key,
+        page: {
+          slots: new Map(slots),
+          rows: ordered,
+          total: currentTotal,
+          snippets: { ...snippets },
+          next,
+          note,
+          indexing,
+        },
+      });
+    }
+
+    function evictDistantPages() {
+      if (loadedPages.size <= MAX_CACHED_PAGES) return;
+      const keepMinPage = Math.max(0, Math.floor(desiredStart / PAGE_SIZE) - 2);
+      const keepMaxPage = Math.floor(desiredEnd / PAGE_SIZE) + 2;
+      const evictable = Array.from(loadedPages)
+        .filter((pageIdx) => pageIdx < keepMinPage || pageIdx > keepMaxPage)
+        .sort((a, b) => (pageTouchOrder.get(a) ?? 0) - (pageTouchOrder.get(b) ?? 0));
+      let excess = loadedPages.size - MAX_CACHED_PAGES;
+      for (const pageIdx of evictable) {
+        if (excess <= 0) break;
+        loadedPages.delete(pageIdx);
+        pageTouchOrder.delete(pageIdx);
+        const start = pageIdx * PAGE_SIZE;
+        for (let i = 0; i < PAGE_SIZE; i++) {
+          const removed = slots.get(start + i);
+          if (removed) {
+            delete snippets[removed.id];
+            slots.delete(start + i);
+          }
+        }
+        excess--;
       }
-      const end = append ? start + PAGE_SIZE : loadedThrough;
-      const rows = append ? [...current.rows] : [];
-      const snippets = append ? { ...current.snippets } : {};
-      const seen = new Set(rows.map(listRowId));
+    }
+
+    function nextNeededPage(): number | null {
+      if (currentTotal <= 0) return null;
+      const maxPage = Math.floor((currentTotal - 1) / PAGE_SIZE);
+      const visStartPage = Math.max(0, Math.min(maxPage, Math.floor(desiredStart / PAGE_SIZE)));
+      const visEndPage = Math.max(0, Math.min(maxPage, Math.floor(desiredEnd / PAGE_SIZE)));
+      for (let p = visStartPage; p <= visEndPage; p++) {
+        if (!loadedPages.has(p) && !inFlightPages.has(p)) return p;
+      }
+      const prefStart = Math.max(0, desiredStart - PREFETCH_MARGIN);
+      const prefEnd = Math.min(currentTotal - 1, desiredEnd + PREFETCH_MARGIN);
+      const prefStartPage = Math.max(0, Math.min(maxPage, Math.floor(prefStart / PAGE_SIZE)));
+      const prefEndPage = Math.max(0, Math.min(maxPage, Math.floor(prefEnd / PAGE_SIZE)));
+      for (let p = visEndPage + 1; p <= prefEndPage; p++) {
+        if (!loadedPages.has(p) && !inFlightPages.has(p)) return p;
+      }
+      for (let p = visStartPage - 1; p >= prefStartPage; p--) {
+        if (!loadedPages.has(p) && !inFlightPages.has(p)) return p;
+      }
+      return null;
+    }
+
+    function pump() {
+      if (disposed || !started || refreshing) return;
+      while (inFlightPages.size < MAX_CONCURRENT_PAGES) {
+        const pageIdx = nextNeededPage();
+        if (pageIdx === null) break;
+        void loadPage(pageIdx);
+      }
+    }
+
+    async function loadPage(pageIdx: number) {
+      const requestEpoch = epoch;
+      const offset = pageIdx * PAGE_SIZE;
+      const retainedReadIds = [...openedUnreadIds];
+      inFlightPages.add(pageIdx);
+      try {
+        const chunk = await readPage(offset, PAGE_SIZE, retainedReadIds);
+        if (disposed || requestEpoch !== epoch) return;
+        if (openedUnreadIds.size !== retainedReadIds.length) {
+          void loadRefresh();
+          return;
+        }
+        for (let i = 0; i < PAGE_SIZE; i++) slots.delete(offset + i);
+        for (let i = 0; i < chunk.rows.length; i++) {
+          slots.set(offset + i, chunk.rows[i]);
+        }
+        Object.assign(snippets, chunk.snippets);
+        note = chunk.note;
+        indexing = chunk.indexing;
+        loadedPages.add(pageIdx);
+        pageTouchOrder.set(pageIdx, ++touchSeq);
+
+        let nextTotal = chunk.total;
+        if (chunk.rows.length < PAGE_SIZE && offset + chunk.rows.length < nextTotal) {
+          nextTotal = offset + chunk.rows.length;
+        }
+        if (nextTotal !== currentTotal) {
+          if (nextTotal < currentTotal) {
+            for (const idx of Array.from(slots.keys())) {
+              if (idx >= nextTotal) slots.delete(idx);
+            }
+            for (const p of Array.from(loadedPages)) {
+              if (p * PAGE_SIZE >= nextTotal) {
+                loadedPages.delete(p);
+                pageTouchOrder.delete(p);
+              }
+            }
+          }
+          currentTotal = nextTotal;
+          if (isScrollingRef?.current) deferredRefresh.current = true;
+        }
+        evictDistantPages();
+        commit();
+        setError(null);
+      } catch (caught) {
+        if (!disposed && requestEpoch === epoch) setError((caught as Error).message);
+      } finally {
+        inFlightPages.delete(pageIdx);
+        if (!disposed && requestEpoch === epoch) pump();
+      }
+    }
+
+    async function loadRefresh() {
+      if (disposed) return;
+      if (refreshing) {
+        refreshQueued = true;
+        return;
+      }
+      refreshing = true;
+      const requestEpoch = ++epoch;
+      inFlightPages.clear();
+      const isInitial = loadedPages.size === 0 && currentTotal === 0;
+      if (isInitial) setLoading(true);
       const retainedReadIds = [...openedUnreadIds];
       try {
-        let offset = start;
-        let chunk: Page;
-        do {
-          chunk = await readPage(offset, Math.min(2 * PAGE_SIZE, end - offset), retainedReadIds);
-          if (disposed) return;
+        let targetPages: number[];
+        if (!getScrollTop || isInitial) {
+          if (isInitial) {
+            targetPages = [0];
+          } else {
+            const count = Math.max(1, loadedPages.size);
+            targetPages = Array.from({ length: count }, (_, i) => i);
+          }
+        } else {
+          const scrollTop = getScrollTop();
+          const viewport = getViewportHeight?.() ?? 900;
+          const visStart = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT));
+          const visEnd = Math.max(visStart, Math.ceil((scrollTop + viewport) / ROW_HEIGHT));
+          desiredStart = visStart;
+          desiredEnd = visEnd;
+          const anchorMinPage = Math.max(0, Math.floor(Math.max(0, visStart - 15) / PAGE_SIZE));
+          const anchorMaxPage = Math.floor((visEnd + 15) / PAGE_SIZE);
+          targetPages = [];
+          for (let p = anchorMinPage; p <= anchorMaxPage; p++) targetPages.push(p);
+        }
+
+        const fetched = new Map<number, PageChunk>();
+        let latestTotal = 0;
+        let latestNote: string | null = null;
+        let latestIndexing = false;
+
+        for (const pageIdx of targetPages) {
+          const offset = pageIdx * PAGE_SIZE;
+          const chunk = await readPage(offset, PAGE_SIZE, retainedReadIds);
+          if (disposed || requestEpoch !== epoch) return;
           if (openedUnreadIds.size !== retainedReadIds.length) {
             refreshQueued = true;
             return;
           }
-          for (const row of chunk.rows) {
-            const id = listRowId(row);
-            if (seen.has(id)) continue;
-            seen.add(id);
-            rows.push(row);
+          fetched.set(pageIdx, chunk);
+          latestTotal = chunk.total;
+          latestNote = chunk.note;
+          latestIndexing = chunk.indexing;
+          if (offset + PAGE_SIZE >= latestTotal) break;
+        }
+
+        const hasAnyRow = Array.from(fetched.values()).some((chunk) => chunk.rows.length > 0);
+        if (latestTotal > 0 && !hasAnyRow) {
+          const lastPage = Math.floor((latestTotal - 1) / PAGE_SIZE);
+          const chunk = await readPage(lastPage * PAGE_SIZE, PAGE_SIZE, retainedReadIds);
+          if (disposed || requestEpoch !== epoch) return;
+          if (openedUnreadIds.size !== retainedReadIds.length) {
+            refreshQueued = true;
+            return;
+          }
+          fetched.set(lastPage, chunk);
+          latestTotal = chunk.total;
+          latestNote = chunk.note;
+          latestIndexing = chunk.indexing;
+        }
+
+        for (const [pageIdx, chunk] of fetched) {
+          const offset = pageIdx * PAGE_SIZE;
+          if (chunk.rows.length < PAGE_SIZE && offset + chunk.rows.length < latestTotal) {
+            latestTotal = offset + chunk.rows.length;
+          }
+        }
+
+        if (!isInitial) beforeRefresh?.(slots);
+
+        slots.clear();
+        for (const k of Object.keys(snippets)) delete snippets[k];
+        loadedPages.clear();
+        pageTouchOrder.clear();
+
+        for (const [pageIdx, chunk] of fetched) {
+          const offset = pageIdx * PAGE_SIZE;
+          if (offset >= latestTotal && latestTotal > 0) continue;
+          for (let i = 0; i < chunk.rows.length; i++) {
+            slots.set(offset + i, chunk.rows[i]);
           }
           Object.assign(snippets, chunk.snippets);
-          offset = chunk.next ?? end;
-        } while (offset < end);
-        if (!append) beforeRefresh?.(current.rows);
-        current = { ...chunk, rows, snippets };
-        loadedThrough = end;
-        setResult({ key, page: current });
+          loadedPages.add(pageIdx);
+          pageTouchOrder.set(pageIdx, ++touchSeq);
+        }
+        currentTotal = latestTotal;
+        note = latestNote;
+        indexing = latestIndexing;
+        commit();
         setError(null);
       } catch (caught) {
-        if (!disposed) setError((caught as Error).message);
+        if (!disposed && requestEpoch === epoch) setError((caught as Error).message);
       } finally {
-        if (!disposed) {
-          busy = false;
+        if (!disposed && requestEpoch === epoch) {
+          refreshing = false;
           setLoading(false);
           if (refreshQueued) {
             refreshQueued = false;
-            void load(false);
+            void loadRefresh();
+          } else {
+            pump();
           }
         }
       }
@@ -202,16 +433,36 @@ function useMessages(
 
     refresh.current = () => {
       if (!started) return;
-      if (busy) refreshQueued = true;
-      else void load(false);
+      void loadRefresh();
     };
-    more.current = () => { void load(true); };
+    more.current = () => {
+      if (disposed || !started || refreshing) return;
+      let contiguous = 0;
+      while (slots.has(contiguous)) contiguous++;
+      if (contiguous >= currentTotal) return;
+      const nextPage = Math.floor(contiguous / PAGE_SIZE);
+      if (inFlightPages.has(nextPage)) return;
+      setLoading(true);
+      void loadPage(nextPage).finally(() => {
+        if (!disposed && inFlightPages.size === 0 && !refreshing) setLoading(false);
+      });
+    };
+    ensureRangeRef.current = (start: number, end: number) => {
+      desiredStart = Math.max(0, start);
+      desiredEnd = Math.max(desiredStart, end);
+      const startPage = Math.floor(desiredStart / PAGE_SIZE);
+      const endPage = Math.floor(desiredEnd / PAGE_SIZE);
+      for (let p = startPage; p <= endPage; p++) {
+        if (loadedPages.has(p)) pageTouchOrder.set(p, ++touchSeq);
+      }
+      pump();
+    };
     setResult({ key, page: emptyPage });
     setError(null);
     setLoading(true);
     const timer = window.setTimeout(() => {
       started = true;
-      void load(false);
+      void loadRefresh();
     }, query ? 200 : 0);
     return () => {
       disposed = true;
@@ -219,8 +470,9 @@ function useMessages(
       window.clearTimeout(timer);
       refresh.current = null;
       more.current = null;
+      ensureRangeRef.current = null;
     };
-  }, [beforeRefresh, correspondence, enabled, filter, folderId, getScrollTop, group, grouped, key, openedUnreadIds, query, view]);
+  }, [beforeRefresh, correspondence, enabled, filter, folderId, getScrollTop, getViewportHeight, group, grouped, key, openedUnreadIds, query, view]);
 
   useEffect(() => {
     if (isScrollingRef?.current) {
@@ -246,6 +498,10 @@ function useMessages(
     refresh.current?.();
   }, []);
 
+  const ensureRange = useCallback((start: number, end: number) => {
+    ensureRangeRef.current?.(start, end);
+  }, []);
+
   return {
     page,
     loading: native && enabled && (loading || result.key !== key),
@@ -253,6 +509,7 @@ function useMessages(
     key,
     more,
     refresh,
+    ensureRange,
     flushDeferredRefresh,
   };
 }
@@ -426,12 +683,39 @@ const MessageRowItem = memo(function MessageRowItem({
   </div>;
 });
 
+const MessageRowPlaceholder = memo(function MessageRowPlaceholder({
+  start, size, showAvatars,
+}: { start: number; size: number; showAvatars: boolean }) {
+  return <div className="virtual-row" style={{ height: size, transform: "translateY(" + start + "px)" }} aria-hidden="true">
+    <div className="message-row message-row-placeholder">
+      <div className="message-select" />
+      <div className="message-open">
+        {showAvatars && <span className="message-avatar message-placeholder-block" />}
+        <span className="message-row-content">
+          <span className="message-row-top">
+            <span className="message-placeholder-line w-28" />
+            <span className="message-placeholder-line ml-auto w-12" />
+          </span>
+          <span className="message-placeholder-line w-3/4" />
+          <span className="message-placeholder-line w-11/12" />
+        </span>
+      </div>
+      <span className="star-button" />
+    </div>
+  </div>;
+});
+
+interface ScrollAnchor {
+  index: number;
+  ids: string[];
+  offset: number;
+}
+
 interface MessageListScrollerProps {
   listKey: string;
-  rows: GroupedMessage[];
+  slots: ReadonlyMap<number, GroupedMessage>;
+  total: number;
   snippets: Record<string, string>;
-  hasMore: boolean;
-  loading: boolean;
   error: string | null;
   activeGroupId: string | null;
   selectedMessageId: string | null;
@@ -445,33 +729,32 @@ interface MessageListScrollerProps {
   folderById: ReadonlyMap<string, Folder>;
   scrollerRef: RefObject<HTMLDivElement | null>;
   scrollingRef: MutableRefObject<boolean>;
-  scrollAnchorRef: MutableRefObject<{ ids: string[]; offset: number } | null>;
+  scrollAnchorRef: MutableRefObject<ScrollAnchor | null>;
   onOpenRow: (row: GroupedMessage) => void;
   onToggleSelection: (row: MessageSummary) => void;
   onToggleGroup: (rowId: string, group: MessageGroup, checked: boolean) => void;
-  onLoadMore: () => void;
+  onEnsureRange: (start: number, end: number) => void;
   onScrollIdle: () => void;
 }
 
 const MessageListScroller = memo(function MessageListScroller({
-  listKey, rows, snippets, hasMore, loading, error, activeGroupId, selectedMessageId, selectedIds, selectedGroupSizes,
+  listKey, slots, total, snippets, error, activeGroupId, selectedMessageId, selectedIds, selectedGroupSizes,
   selectionBusy, showAvatars, uiStyle, correspondence, accountById, folderById,
-  scrollerRef, scrollingRef, scrollAnchorRef, onOpenRow, onToggleSelection, onToggleGroup, onLoadMore, onScrollIdle,
+  scrollerRef, scrollingRef, scrollAnchorRef, onOpenRow, onToggleSelection, onToggleGroup, onEnsureRange, onScrollIdle,
 }: MessageListScrollerProps) {
   const i18n = useI18n();
   const { t, language } = i18n;
   const [contextMenu, setContextMenu] = useState<{ row: MessageSummary; start: number } | null>(null);
   const scrollIdleTimer = useRef<number | undefined>(undefined);
-  const itemKey = useCallback((index: number) => listRowId(rows[index]), [rows]);
   const virtual = useVirtualizer({
-    count: rows.length,
+    count: total,
     getScrollElement: () => scrollerRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 8,
-    getItemKey: itemKey,
   });
   const items = virtual.getVirtualItems();
-  const atEnd = (items.at(-1)?.index ?? -1) >= rows.length - PREFETCH_MARGIN && rows.length > 0;
+  const rangeStart = items.length > 0 ? items[0].index : 0;
+  const rangeEnd = items.length > 0 ? items[items.length - 1].index : -1;
 
   const now = new Date();
   const todayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -505,13 +788,12 @@ const MessageListScroller = memo(function MessageListScroller({
 
   const rowIndexById = useMemo(() => {
     const map = new Map<string, number>();
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      map.set(listRowId(row), i);
-      if (row.group) map.set(row.id, i);
+    for (const [index, row] of slots) {
+      map.set(listRowId(row), index);
+      if (row.group) map.set(row.id, index);
     }
     return map;
-  }, [rows]);
+  }, [slots]);
 
   useLayoutEffect(() => {
     const anchor = scrollAnchorRef.current;
@@ -520,17 +802,21 @@ const MessageListScroller = memo(function MessageListScroller({
     for (const id of anchor.ids) {
       const index = rowIndexById.get(id);
       if (index === undefined) continue;
-      scrollerRef.current.scrollTop = index * ROW_HEIGHT + anchor.offset;
+      if (index !== anchor.index) {
+        scrollerRef.current.scrollTop = index * ROW_HEIGHT + anchor.offset;
+      }
       break;
     }
   }, [rowIndexById, scrollAnchorRef, scrollerRef]);
 
   useEffect(() => {
-    if (atEnd && hasMore && !loading && !error) onLoadMore();
-  }, [atEnd, hasMore, loading, error, onLoadMore]);
+    if (total > 0 && rangeEnd >= rangeStart && !error) {
+      onEnsureRange(rangeStart, rangeEnd);
+    }
+  }, [total, rangeStart, rangeEnd, error, onEnsureRange]);
 
-  const keyNavRef = useRef({ rows, rowIndexById, activeGroupId, selectedMessageId, onOpenRow, virtual });
-  keyNavRef.current = { rows, rowIndexById, activeGroupId, selectedMessageId, onOpenRow, virtual };
+  const keyNavRef = useRef({ slots, total, rowIndexById, activeGroupId, selectedMessageId, onOpenRow, virtual });
+  keyNavRef.current = { slots, total, rowIndexById, activeGroupId, selectedMessageId, onOpenRow, virtual };
 
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
@@ -538,12 +824,13 @@ const MessageListScroller = memo(function MessageListScroller({
           (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, button:not(.message-open), [contenteditable]"))) return;
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       const state = keyNavRef.current;
-      if (!state.rows.length) return;
+      if (!state.total) return;
       const keyId = state.activeGroupId ?? state.selectedMessageId;
       const current = keyId !== null ? (state.rowIndexById.get(keyId) ?? -1) : -1;
-      const next = Math.max(0, Math.min(state.rows.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
+      const next = Math.max(0, Math.min(state.total - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
       event.preventDefault();
-      state.onOpenRow(state.rows[next]);
+      const targetRow = state.slots.get(next);
+      if (targetRow) state.onOpenRow(targetRow);
       scrollerRef.current?.focus({ preventScroll: true });
       state.virtual.scrollToIndex(next, { align: "auto" });
     };
@@ -552,23 +839,30 @@ const MessageListScroller = memo(function MessageListScroller({
   }, [scrollerRef]);
 
   const contextMenuIndex = contextMenu ? rowIndexById.get(contextMenu.row.id) : undefined;
+  const contextMenuSlot = contextMenuIndex !== undefined ? slots.get(contextMenuIndex) : undefined;
   const contextMenuRow = contextMenu
-    ? ((contextMenuIndex !== undefined && !rows[contextMenuIndex]?.group ? rows[contextMenuIndex] : null) ?? contextMenu.row)
+    ? ((contextMenuSlot && !contextMenuSlot.group ? contextMenuSlot : null) ?? contextMenu.row)
     : null;
 
-  return <div ref={scrollerRef} className="message-scroll" hidden={rows.length === 0} tabIndex={0} aria-label={t("mail.list")} onScroll={handleScroll}>
+  const renderedKeys = new Set<string>();
+  return <div ref={scrollerRef} className="message-scroll" hidden={total === 0} tabIndex={0} aria-label={t("mail.list")} onScroll={handleScroll}>
     <div className="relative w-full" style={{ height: virtual.getTotalSize() }}>
       {items.map((item) => {
-        const row = rows[item.index];
+        const row = slots.get(item.index);
+        if (!row) {
+          return <MessageRowPlaceholder key={`slot-${item.index}`} start={item.start} size={item.size} showAvatars={showAvatars} />;
+        }
         if (row.group) {
           const id = listRowId(row);
+          const elementKey = renderedKeys.has(id) ? `${id}#${item.index}` : id;
+          renderedKeys.add(id);
           const group = row.group;
           const active = id === activeGroupId || selectedMessageId === row.id;
           const selectedCount = selectedGroupSizes.get(id) ?? 0;
           const checked = selectedCount >= group.count;
           const partial = selectedCount > 0 && !checked;
           return <MessageGroupRowItem
-            key={id}
+            key={elementKey}
             row={row}
             group={group}
             rowId={id}
@@ -587,10 +881,12 @@ const MessageListScroller = memo(function MessageListScroller({
             onToggleGroup={onToggleGroup}
           />;
         }
+        const elementKey = renderedKeys.has(row.id) ? `${row.id}#${item.index}` : row.id;
+        renderedKeys.add(row.id);
         const location = correspondence && row.folder_id ? folderById.get(row.folder_id) : undefined;
         const locationLabel = location ? folderLabel(location, language) : null;
         return <MessageRowItem
-          key={row.id}
+          key={elementKey}
           row={row}
           start={item.start}
           size={item.size}
@@ -622,7 +918,6 @@ const MessageListScroller = memo(function MessageListScroller({
         />
       </div>}
     </div>
-    {loading && rows.length > 0 && <p className="p-3 text-center text-xs text-muted-foreground">{t("common.loading")}</p>}
   </div>;
 });
 
@@ -686,8 +981,9 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
   const counts = query ? null : inboxCounts;
   const scroller = useRef<HTMLDivElement>(null);
   const scrolling = useRef(false);
-  const scrollAnchor = useRef<{ ids: string[]; offset: number } | null>(null);
+  const scrollAnchor = useRef<ScrollAnchor | null>(null);
   const getScrollTop = useCallback(() => scroller.current?.scrollTop ?? 0, []);
+  const getViewportHeight = useCallback(() => scroller.current?.clientHeight ?? 900, []);
   useEffect(() => {
     if (!filtersOpen) return;
     const close = (event: PointerEvent) => {
@@ -699,14 +995,21 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
   useEffect(() => {
     setFiltersOpen(false);
   }, [view, folderId, contactScope?.contact_id]);
-  const captureScroll = useCallback((rows: GroupedMessage[]) => {
+  const captureScroll = useCallback((slots: ReadonlyMap<number, GroupedMessage>) => {
     const top = scroller.current?.scrollTop ?? 0;
     const index = Math.floor(top / ROW_HEIGHT);
-    scrollAnchor.current = top > 0 && rows[index]
-      ? { ids: rows.slice(index, index + 10).map(listRowId), offset: top % ROW_HEIGHT }
-      : null;
+    if (top <= 0) {
+      scrollAnchor.current = null;
+      return;
+    }
+    const ids: string[] = [];
+    for (let offset = 0; offset < 10; offset++) {
+      const row = slots.get(index + offset);
+      if (row) ids.push(listRowId(row));
+    }
+    scrollAnchor.current = ids.length > 0 ? { index, ids, offset: top % ROW_HEIGHT } : null;
   }, []);
-  const { page, loading, error, key, more, refresh, flushDeferredRefresh } = useMessages(scope, messageRevision, openedUnreadIds, captureScroll, { grouped, isScrollingRef: scrolling, getScrollTop });
+  const { page, loading, error, key, refresh, ensureRange, flushDeferredRefresh } = useMessages(scope, messageRevision, openedUnreadIds, captureScroll, { grouped, isScrollingRef: scrolling, getScrollTop, getViewportHeight });
   const activeGroup = readerGroup?.listKey === key && readerGroup.message.id === selectedMessageId ? readerGroup : null;
   const group = activeGroup?.group;
   const activeGroupId = group ? messageGroupId(group) : null;
@@ -815,10 +1118,6 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
       void selectMatchingMessagesRef.current(targetGroup);
     }
   }, [setSelection]);
-
-  const handleLoadMore = useCallback(() => {
-    more.current?.();
-  }, [more]);
 
   const markGroupRead = useCallback(async () => {
     if (!group || view === "correspondence") return false;
@@ -931,8 +1230,8 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
     {historyError && <div className="list-notice flex items-center gap-2" role="alert"><p className="flex-1">{historyError}</p><Button size="sm" variant="outline" onClick={reloadHistory}>{t("common.retry")}</Button></div>}
     {history?.preparing && <p className="list-notice" role="status">{t("mail.preparingCorrespondence")}</p>}
     {(page.note || page.indexing) && <p role="status" className="list-notice">{page.note ?? t("mail.indexing")}</p>}
-    {error && <div className={page.rows.length ? "list-notice flex items-center gap-2" : "empty-state"} role="alert"><p className="flex-1">{error}</p><Button size="sm" variant="outline" onClick={() => refresh.current?.()}>{t("common.retry")}</Button></div>}
-    {!error && !page.rows.length && !extra && <div className="empty-state" role="status">
+    {error && <div className={page.total ? "list-notice flex items-center gap-2" : "empty-state"} role="alert"><p className="flex-1">{error}</p><Button size="sm" variant="outline" onClick={() => refresh.current?.()}>{t("common.retry")}</Button></div>}
+    {!error && !page.total && !extra && <div className="empty-state" role="status">
       {loading ? <LoaderCircle size={24} className="motion-safe:animate-spin" /> : <span className="empty-icon"><Inbox size={25} strokeWidth={1.6} /></span>}
       <p>{loading ? t("mail.loading") : search.trim() ? t("mail.noSearchResults")
         : correspondence ? t(filter === "unread" ? "mail.noUnreadReceived" : correspondence.direction === "received" ? "mail.noReceived" : "mail.noSent") : accounts.length ? t("mail.empty") : t("mail.connectAccount")}</p>
@@ -940,10 +1239,9 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
     </div>}
     <MessageListScroller
       listKey={key}
-      rows={page.rows}
+      slots={page.slots}
+      total={page.total}
       snippets={page.snippets}
-      hasMore={page.next !== null}
-      loading={loading}
       error={error}
       activeGroupId={activeGroupId}
       selectedMessageId={selectedMessageId}
@@ -961,7 +1259,7 @@ export const MailboxPanes = memo(function MailboxPanes({ view, width, searchInpu
       onOpenRow={openListRow}
       onToggleSelection={toggleSelection}
       onToggleGroup={handleToggleGroup}
-      onLoadMore={handleLoadMore}
+      onEnsureRange={ensureRange}
       onScrollIdle={flushDeferredRefresh}
     />
   </section>

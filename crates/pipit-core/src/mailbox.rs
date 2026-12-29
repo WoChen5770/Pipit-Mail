@@ -134,6 +134,12 @@ pub struct GroupedMessage {
 }
 
 #[derive(Debug, Serialize)]
+pub struct MailListPage<T> {
+    pub rows: Vec<T>,
+    pub total: usize,
+}
+
+#[derive(Debug, Serialize)]
 pub struct SelectableMessage {
     pub id: String,
     pub account_id: String,
@@ -664,30 +670,44 @@ fn load_grouped_candidates(
 }
 
 pub fn messages(database: &Database, request: &MailListRequest) -> Result<Vec<MessageSummary>> {
+    Ok(messages_page(database, request)?.rows)
+}
+
+pub fn messages_page(
+    database: &Database,
+    request: &MailListRequest,
+) -> Result<MailListPage<MessageSummary>> {
     if let Some(target_group) = request.scope.group.as_ref() {
         let GroupedCandidates {
             candidates, keys, ..
         } = load_grouped_candidates(database, &request.scope)?;
         let limit = request.limit.clamp(1, 250);
-        return Ok(candidates
+        let matching: Vec<MessageSummary> = candidates
             .into_iter()
             .zip(keys)
             .filter_map(|(candidate, key)| {
                 (key.as_ref() == Some(target_group)).then_some(candidate.summary)
             })
+            .collect();
+        let total = matching.len();
+        let rows = matching
+            .into_iter()
             .skip(request.offset)
             .take(limit)
-            .collect());
+            .collect();
+        return Ok(MailListPage { rows, total });
     }
     let filter = base_list_filter();
-    read_mail_list_base(
+    read_mail_list_page(
         database,
         &request.scope,
-        Some((request.offset, request.limit)),
+        request.offset,
+        request.limit,
         &format!(
             "SELECT {SUMMARY} FROM messages m WHERE {filter}
              ORDER BY m.date DESC,m.id LIMIT ?5 OFFSET ?6"
         ),
+        &format!("SELECT count(*) FROM messages m WHERE {filter}"),
         summary_row,
     )
 }
@@ -696,6 +716,13 @@ pub fn message_groups(
     database: &Database,
     request: &MailListRequest,
 ) -> Result<Vec<GroupedMessage>> {
+    Ok(message_groups_page(database, request)?.rows)
+}
+
+pub fn message_groups_page(
+    database: &Database,
+    request: &MailListRequest,
+) -> Result<MailListPage<GroupedMessage>> {
     let GroupedCandidates {
         candidates, keys, ..
     } = load_grouped_candidates(database, &request.scope)?;
@@ -745,11 +772,13 @@ pub fn message_groups(
             }
         }
     }
-    Ok(grouped
+    let total = grouped.len();
+    let rows = grouped
         .into_iter()
         .skip(request.offset)
         .take(limit)
-        .collect())
+        .collect();
+    Ok(MailListPage { rows, total })
 }
 
 pub fn selectable_messages(
@@ -815,13 +844,15 @@ fn base_list_filter() -> String {
     )
 }
 
-fn read_mail_list_base<T>(
-    database: &Database,
-    request: &MailListScope,
-    page: Option<(usize, usize)>,
-    sql: &str,
-    map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
-) -> Result<Vec<T>> {
+struct ListScopeParams<'a> {
+    scope: Option<&'static str>,
+    folder_id: Option<&'a str>,
+    unread: bool,
+    starred: bool,
+    retained_read_ids: Option<String>,
+}
+
+fn resolve_list_scope_params(request: &MailListScope) -> Result<ListScopeParams<'_>> {
     let scope = match request.view {
         MailView::Inbox => Some("inbox"),
         MailView::Sent => Some("sent"),
@@ -842,6 +873,23 @@ fn read_mail_list_base<T>(
         .then(|| serde_json::json!(request.retained_read_ids).to_string());
     let starred =
         matches!(request.filter, MailFilter::Starred) || matches!(request.view, MailView::Starred);
+    Ok(ListScopeParams {
+        scope,
+        folder_id,
+        unread,
+        starred,
+        retained_read_ids,
+    })
+}
+
+fn read_mail_list_base<T>(
+    database: &Database,
+    request: &MailListScope,
+    page: Option<(usize, usize)>,
+    sql: &str,
+    map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    let resolved = resolve_list_scope_params(request)?;
     let (limit, offset) = page.map_or((-1, 0), |(offset, limit)| {
         (limit.clamp(1, 250) as i64, offset)
     });
@@ -849,17 +897,65 @@ fn read_mail_list_base<T>(
         let mut statement = db.prepare_cached(sql)?;
         let rows = statement.query_map(
             params![
-                scope,
-                folder_id,
-                unread,
-                starred,
+                resolved.scope,
+                resolved.folder_id,
+                resolved.unread,
+                resolved.starred,
                 limit,
                 offset,
-                retained_read_ids,
+                resolved.retained_read_ids,
             ],
             map,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    })
+}
+
+fn read_mail_list_page<T>(
+    database: &Database,
+    request: &MailListScope,
+    offset: usize,
+    limit: usize,
+    rows_sql: &str,
+    count_sql: &str,
+    map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<MailListPage<T>> {
+    let resolved = resolve_list_scope_params(request)?;
+    let clamped_limit = limit.clamp(1, 250);
+    database.with_connection(|db| {
+        let mut statement = db.prepare_cached(rows_sql)?;
+        let rows = statement
+            .query_map(
+                params![
+                    resolved.scope,
+                    resolved.folder_id,
+                    resolved.unread,
+                    resolved.starred,
+                    clamped_limit as i64,
+                    offset,
+                    resolved.retained_read_ids,
+                ],
+                map,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let total = if offset == 0 && rows.len() < clamped_limit {
+            rows.len()
+        } else {
+            let mut count_statement = db.prepare_cached(count_sql)?;
+            count_statement.query_row(
+                params![
+                    resolved.scope,
+                    resolved.folder_id,
+                    resolved.unread,
+                    resolved.starred,
+                    clamped_limit as i64,
+                    offset,
+                    resolved.retained_read_ids,
+                ],
+                |row| row.get::<_, usize>(0),
+            )?
+        };
+        Ok(MailListPage { rows, total })
     })
 }
 

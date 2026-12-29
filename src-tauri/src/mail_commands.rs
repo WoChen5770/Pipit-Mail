@@ -4,8 +4,8 @@ use pipit_core::{
     contacts::correspondence::{self, MailScope},
     error::IpcError,
     mailbox::{
-        self, FolderList, GroupedMessage, InboxCounts, MailListRequest, MailListScope,
-        MessageSummary, RecipientMatches, SelectableMessage, SidebarTotals,
+        self, FolderList, GroupedMessage, InboxCounts, MailListPage, MailListRequest,
+        MailListScope, MessageSummary, RecipientMatches, SelectableMessage, SidebarTotals,
     },
     reader::ReadingMessage,
     search::SearchRequest,
@@ -59,16 +59,16 @@ pub async fn get_sidebar_totals(state: State<'_, AppState>) -> Result<SidebarTot
 pub async fn list_messages(
     state: State<'_, AppState>,
     request: MailListRequest,
-) -> Result<Vec<MessageSummary>, IpcError> {
-    query_db(&state, move |db| mailbox::messages(db, &request)).await
+) -> Result<MailListPage<MessageSummary>, IpcError> {
+    query_db(&state, move |db| mailbox::messages_page(db, &request)).await
 }
 
 #[tauri::command]
 pub async fn list_message_groups(
     state: State<'_, AppState>,
     request: MailListRequest,
-) -> Result<Vec<GroupedMessage>, IpcError> {
-    query_db(&state, move |db| mailbox::message_groups(db, &request)).await
+) -> Result<MailListPage<GroupedMessage>, IpcError> {
+    query_db(&state, move |db| mailbox::message_groups_page(db, &request)).await
 }
 
 #[derive(Deserialize)]

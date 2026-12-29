@@ -4,6 +4,7 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, typ
 import { useShallow } from "zustand/react/shallow";
 import { Archive, Forward, Languages, LoaderCircle, Mail, MailOpen, Reply, ReplyAll, Shield, Sparkles, Star, Sun, Trash2 } from "lucide-react";
 import { installAutoHideScrollbars } from "../lib/auto-hide-scrollbars";
+import { installSmoothWheelScroll } from "../lib/smooth-wheel-scroll";
 import { useAppStore } from "../lib/app-state";
 import { command, native } from "../lib/ipc";
 import type { MailAddress, MessageSummary, ReaderContent, ReadingMessage } from "../lib/types";
@@ -393,7 +394,13 @@ export const Reader = memo(function Reader({ id, uiStyle, onReply, onCompose, re
             onLoad={(event) => {
               frameScrollCleanup.current?.();
               const doc = event.currentTarget.contentDocument;
-              frameScrollCleanup.current = doc ? installAutoHideScrollbars(doc) : null;
+              if (doc) {
+                const stopAutoHide = installAutoHideScrollbars(doc);
+                const stopSmoothScroll = installSmoothWheelScroll(doc);
+                frameScrollCleanup.current = () => { stopAutoHide(); stopSmoothScroll(); };
+              } else {
+                frameScrollCleanup.current = null;
+              }
               const body = doc?.querySelector("article.mail-content > div[data-mail-body]");
               setFrameBody(body ? { id, html, text: new MailBodyText(body) } : null);
             }}

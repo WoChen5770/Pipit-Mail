@@ -2,7 +2,7 @@ import type { Todo, TodoFields, TodoSource } from "./todos";
 import { invoke, isTauri, type Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { DraftItemTarget, DraftListRequest, DraftMailbox, DraftPage, DraftPreview } from "./drafts";
-import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals, UpdateDetectionState } from "./types";
+import type { Account, AccountAvatar, AccountSettings, Bootstrap, CoreEvent, DomainDiscovery, FolderAction, FolderList, GroupedMessage, InboxCounts, IpcError, MailListPage, MailListRequest, MessageSummary, Mutation, Preferences, ReadingMessage, SearchPage, SearchRequest, SearchRows, SelectableMessage, SelectionScope, SetupMatch, SetupProfileId, SidebarTotals, UpdateDetectionState } from "./types";
 import type { AccountSignature, AttachmentEntry, AttachmentPreview, AttachmentQuery, ComposeAsset, Draft, DraftEditSession, DraftEditor, Outgoing, QueuedSend, Rule, RuleResult } from "./types";
 import type { EmailAiAction, EmailAiConnectionTest, EmailAiFeatures, EmailAiModelSelection, EmailAiProviderDraft, EmailAiResult, EmailAiSettings, EmailTranslationProviderDraft, EmailTranslationService, EmailTranslationUpdate } from "./types";
 import type { EmailAiPrivacyRules } from "./types";
@@ -81,8 +81,8 @@ interface Commands {
   get_folders: { args: undefined; result: FolderList };
   change_folder: { args: { accountId: string; action: FolderAction }; result: void };
   get_sidebar_totals: { args: undefined; result: SidebarTotals };
-  list_messages: { args: { request: MailListRequest }; result: MessageSummary[] };
-  list_message_groups: { args: { request: MailListRequest }; result: GroupedMessage[] };
+  list_messages: { args: { request: MailListRequest }; result: MailListPage<MessageSummary> };
+  list_message_groups: { args: { request: MailListRequest }; result: MailListPage<GroupedMessage> };
   list_selectable_messages: { args: { scope: SelectionScope }; result: SelectableMessage[] };
   get_inbox_counts: { args: { folderId?: string }; result: InboxCounts };
   search_rows: { args: { request: SearchRequest }; result: SearchRows };
@@ -97,7 +97,7 @@ interface Commands {
   get_contact_history: { args: { contactId: string }; result: ContactHistory };
   mark_contact_received_read: { args: { contactId: string }; result: void };
   set_contact_starred: { args: { contactId: string; starred: boolean }; result: void };
-  list_contact_messages: { args: { scope: CorrespondenceScope; offset: number; limit: number }; result: MessageSummary[] };
+  list_contact_messages: { args: { scope: CorrespondenceScope; offset: number; limit: number }; result: MailListPage<MessageSummary> };
   get_contact: { args: { id: string }; result: Contact };
   find_contact: { args: { email: string }; result: Contact | null };
   get_message_contact: { args: { messageId: string }; result: MessageContact | null };

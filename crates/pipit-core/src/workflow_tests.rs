@@ -1386,3 +1386,127 @@ fn groups_two_party_ongoing_reply_dialogues_including_sent_replies() {
         .group
         .is_none());
 }
+
+#[test]
+fn mail_and_correspondence_pages_report_exact_totals_across_offsets_and_filters() {
+    use crate::contacts::correspondence::{self, Direction, MailScope};
+
+    let fixture = Fixture::new();
+    let (account, inbox) = fixture.account("generic");
+    let mut ids = Vec::new();
+    for index in 0..5 {
+        let is_read = index % 2 == 1;
+        let id = fixture.message(&account, &inbox, &format!("Item {index}"), false);
+        let sender = if index < 2 {
+            "repeat@example.test"
+        } else {
+            "other@example.test"
+        };
+        let subject = if index < 2 { "Daily Digest" } else { "Unique" };
+        fixture
+            .database
+            .with_connection(|db| {
+                db.execute(
+                    "UPDATE messages SET sender_address=?2, subject=?3, date=?4, is_starred=?5, is_read=?6 WHERE id=?1",
+                    params![
+                        &id,
+                        sender,
+                        format!("{subject} {}", if index < 2 { 0 } else { index }),
+                        1000 + index as i64,
+                        i64::from(index == 0 || index == 4),
+                        i64::from(is_read),
+                    ],
+                )?;
+                correspondence::record(db, &id)
+            })
+            .unwrap();
+        ids.push(id);
+    }
+
+    // Ungrouped paginated queries keep the full total constant across every page.
+    let mut request = MailListRequest {
+        scope: MailListScope {
+            view: MailView::Inbox,
+            folder_id: None,
+            filter: MailFilter::All,
+            retained_read_ids: Vec::new(),
+            group: None,
+        },
+        offset: 0,
+        limit: 2,
+    };
+    let page0 = mailbox::messages_page(&fixture.database, &request).unwrap();
+    assert_eq!(page0.total, 5);
+    assert_eq!(page0.rows.len(), 2);
+
+    request.offset = 2;
+    let page1 = mailbox::messages_page(&fixture.database, &request).unwrap();
+    assert_eq!(page1.total, 5);
+    assert_eq!(page1.rows.len(), 2);
+
+    request.offset = 4;
+    let page2 = mailbox::messages_page(&fixture.database, &request).unwrap();
+    assert_eq!(page2.total, 5);
+    assert_eq!(page2.rows.len(), 1);
+
+    // Unread filter + retained read ID keeps total consistent across pages.
+    request.scope.filter = MailFilter::Unread;
+    request.scope.retained_read_ids = vec![ids[1].clone()];
+    request.offset = 0;
+    request.limit = 2;
+    let unread_page = mailbox::messages_page(&fixture.database, &request).unwrap();
+    assert_eq!(unread_page.total, 4);
+    assert_eq!(unread_page.rows.len(), 2);
+
+    // Starred filter reports exact starred count.
+    request.scope.filter = MailFilter::Starred;
+    request.scope.retained_read_ids.clear();
+    request.offset = 0;
+    request.limit = 1;
+    let starred_page = mailbox::messages_page(&fixture.database, &request).unwrap();
+    assert_eq!(starred_page.total, 2);
+    assert_eq!(starred_page.rows.len(), 1);
+
+    // Grouped page reports total collapsed threads (5 messages -> 4 rows), not raw message count.
+    request.scope.filter = MailFilter::All;
+    request.offset = 0;
+    request.limit = 2;
+    let grouped_page0 = mailbox::message_groups_page(&fixture.database, &request).unwrap();
+    assert_eq!(grouped_page0.total, 4);
+    assert_eq!(grouped_page0.rows.len(), 2);
+
+    request.offset = 2;
+    let grouped_page1 = mailbox::message_groups_page(&fixture.database, &request).unwrap();
+    assert_eq!(grouped_page1.total, 4);
+    assert_eq!(grouped_page1.rows.len(), 2);
+
+    // Group member pagination reports exact group member count.
+    let group_key = grouped_page1
+        .rows
+        .iter()
+        .find_map(|row| row.group.as_ref().map(|group| group.key.clone()))
+        .unwrap();
+    request.scope.group = Some(group_key);
+    request.offset = 0;
+    request.limit = 1;
+    let group_members_page = mailbox::messages_page(&fixture.database, &request).unwrap();
+    assert_eq!(group_members_page.total, 2);
+    assert_eq!(group_members_page.rows.len(), 1);
+
+    // Correspondence pagination reports exact total across offsets.
+    let contact = contacts::find(&fixture.database, "other@example.test")
+        .unwrap()
+        .unwrap();
+    let corr_scope = MailScope {
+        contact_id: contact.id,
+        direction: Direction::Received,
+        unread_only: false,
+        retained_read_ids: Vec::new(),
+    };
+    let corr_page0 = correspondence::messages_page(&fixture.database, &corr_scope, 0, 2).unwrap();
+    assert_eq!(corr_page0.total, 3);
+    assert_eq!(corr_page0.rows.len(), 2);
+    let corr_page1 = correspondence::messages_page(&fixture.database, &corr_scope, 2, 2).unwrap();
+    assert_eq!(corr_page1.total, 3);
+    assert_eq!(corr_page1.rows.len(), 1);
+}
