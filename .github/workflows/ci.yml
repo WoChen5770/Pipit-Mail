@@ -3,19 +3,47 @@ name: CI
 on:
   push:
     branches:
-      - "**"
-    tags-ignore:
-      - "v*"
+      - main
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".github/release-notes/**"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".github/release-notes/**"
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Installer platform to package"
+        type: choice
+        default: all
+        options:
+          - all
+          - macos-arm64
+          - macos-x64
+          - windows-x64
 
 permissions:
   contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'workflow_dispatch' && format('manual-{0}', github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   verify:
     name: Verify source
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      package_matrix: ${{ steps.package-matrix.outputs.matrix }}
+      run_desktop_tests: ${{ steps.desktop-changes.outputs.run }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,36 +52,131 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - run: npm ci
+      - run: npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: npm ci
-      - run: npm run build
       - run: cargo fmt --all -- --check
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: verify-linux
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - run: cargo test --locked -p pipit-core
       - run: cargo clippy --locked -p pipit-core --all-targets -- -D warnings
+      - name: Detect desktop changes
+        id: desktop-changes
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          desktop_pattern='^(src-tauri/(src/|Cargo\.toml$|build\.rs$|capabilities/|windows-app-manifest\.xml$)|crates/pipit-core/(src/|tests/|Cargo\.toml$))'
+          files=""
+          fallback="false"
 
-  package:
-    name: Package ${{ matrix.platform }}
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! files="$(gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"; then
+              fallback="true"
+            fi
+          elif [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            fallback="true"
+          else
+            if compare_json="$(gh api "repos/${GH_REPO}/compare/${BEFORE_SHA}...${AFTER_SHA}")"; then
+              file_count="$(printf '%s\n' "$compare_json" | jq '.files | length')"
+              if [ "$file_count" -ge 300 ]; then
+                fallback="true"
+              else
+                files="$(printf '%s\n' "$compare_json" | jq -r '.files[].filename')"
+              fi
+            else
+              fallback="true"
+            fi
+          fi
+
+          if [ "$fallback" = "true" ] || printf '%s\n' "$files" | grep -Eq "$desktop_pattern"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Select packaging matrix
+        id: package-matrix
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          matrix="$(jq -cn --arg platform "$PLATFORM" '
+            {
+              include: (
+                [
+                  {
+                    runner: "macos-15",
+                    platform: "macos-arm64",
+                    bundle: "dmg",
+                    installer: "target/release/bundle/dmg/*.dmg",
+                    run_tests: true
+                  },
+                  {
+                    runner: "macos-15",
+                    platform: "macos-x64",
+                    rust_target: "x86_64-apple-darwin",
+                    target_args: "--target x86_64-apple-darwin ",
+                    bundle: "dmg",
+                    installer: "target/x86_64-apple-darwin/release/bundle/dmg/*.dmg",
+                    run_tests: false
+                  },
+                  {
+                    runner: "windows-2025",
+                    platform: "windows-x64",
+                    bundle: "nsis",
+                    installer: "target/release/bundle/nsis/*.exe",
+                    run_tests: true
+                  }
+                ]
+                | if $platform == "all" then . else map(select(.platform == $platform)) end
+              )
+            }
+          ')"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  test-desktop:
+    name: Test ${{ matrix.platform }}
     needs: verify
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' && needs.verify.outputs.run_desktop_tests == 'true'
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15
             platform: macos-arm64
-            bundle: dmg
-            installer: target/release/bundle/dmg/*.dmg
-          - runner: macos-15-intel
-            platform: macos-x64
-            bundle: dmg
-            installer: target/release/bundle/dmg/*.dmg
           - runner: windows-2025
             platform: windows-x64
-            bundle: nsis
-            installer: target/release/bundle/nsis/*.exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-test-${{ matrix.platform }}
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      - run: cargo test --locked --workspace
+
+  package:
+    name: Package ${{ matrix.platform }}
+    needs: verify
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.verify.outputs.package_matrix || '{"include":[{"platform":"skipped","runner":"ubuntu-24.04"}]}') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -64,9 +187,15 @@ jobs:
           node-version: 24
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-${{ matrix.platform }}
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - run: npm ci
-      - run: cargo test --locked --workspace
+      - if: matrix.run_tests == true
+        run: cargo test --locked --workspace
       - name: Build installer
         env:
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
@@ -75,9 +204,10 @@ jobs:
                 (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
                  startsWith(github.ref, 'refs/tags/v')) &&
                 secrets.PIPIT_GMAIL_CLIENT_SECRET || '' }}
-        run: npm run tauri build -- --ci --bundles ${{ matrix.bundle }} -- --locked
+        run: npm run tauri build -- --ci ${{ matrix.target_args }}--bundles ${{ matrix.bundle }} -- --locked
       - uses: actions/upload-artifact@v7
         with:
           name: pipit-mail-${{ matrix.platform }}
           path: ${{ matrix.installer }}
+          retention-days: 14
           if-no-files-found: error

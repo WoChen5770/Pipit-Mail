@@ -6,45 +6,93 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   verify:
     name: Verify release
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Verify tag, version, and signing secret
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::error::Missing TAURI_SIGNING_PRIVATE_KEY repository secret. Configure the updater signing key before publishing a release."
+            exit 1
+          fi
+
+          is_published="$(gh release view "$TAG" --json isDraft --jq 'if .isDraft == false then "true" else "false" end' 2>/dev/null || echo "false")"
+          if [ "$is_published" = "true" ]; then
+            echo "::error::Release $TAG already exists and is published."
+            exit 1
+          fi
+
+          python3 - "$TAG" <<'PY'
+          import json
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          tag = sys.argv[1]
+          app_version = json.loads(Path("src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"]
+          package_version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+
+          root_cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          workspace_version = root_cargo["workspace"]["package"]["version"]
+
+          def crate_version(path: str) -> str:
+              pkg = tomllib.loads(Path(path).read_text(encoding="utf-8"))["package"]["version"]
+              if isinstance(pkg, dict) and pkg.get("workspace") is True:
+                  return workspace_version
+              return str(pkg)
+
+          versions = {
+              "src-tauri/tauri.conf.json": app_version,
+              "package.json": package_version,
+              "Cargo.toml": workspace_version,
+              "src-tauri/Cargo.toml": crate_version("src-tauri/Cargo.toml"),
+              "crates/pipit-core/Cargo.toml": crate_version("crates/pipit-core/Cargo.toml"),
+          }
+          if len(set(versions.values())) != 1:
+              details = " ".join(f"{k}={v}" for k, v in versions.items())
+              print(f"::error::Version mismatch: {details}", file=sys.stderr)
+              sys.exit(1)
+
+          if tag != f"v{app_version}":
+              print(f"::error::Tag {tag} does not match app version v{app_version}", file=sys.stderr)
+              sys.exit(1)
+          PY
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
+      - run: npm ci
+      - run: npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Verify tag and version
-        shell: bash
-        run: |
-          app_version="$(jq -r '.version' src-tauri/tauri.conf.json)"
-          package_version="$(jq -r '.version' package.json)"
-          cargo_version="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "pipit-mail") | .version')"
-          if [ "$app_version" != "$package_version" ] || [ "$app_version" != "$cargo_version" ]; then
-            echo "::error::Version mismatch: tauri.conf.json=$app_version package.json=$package_version Cargo.toml=$cargo_version"
-            exit 1
-          fi
-          if [ "${GITHUB_REF_NAME}" != "v${app_version}" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match app version v${app_version}"
-            exit 1
-          fi
-      - run: npm ci
-      - run: npm run build
       - run: cargo fmt --all -- --check
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: verify-linux
+          save-if: "false"
       - run: cargo test --locked -p pipit-core
       - run: cargo clippy --locked -p pipit-core --all-targets -- -D warnings
 
@@ -52,12 +100,16 @@ jobs:
     name: Create draft release
     needs: verify
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
     outputs:
       release_id: ${{ steps.release.outputs.release_id }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          sparse-checkout: .github/release-notes
       - name: Create or reuse draft release
         id: release
         env:
@@ -65,6 +117,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           notes_file=".github/release-notes/${TAG}.md"
           existing="$(gh release view "$TAG" --json databaseId,isDraft --jq 'if .isDraft then .databaseId else empty end' 2>/dev/null || true)"
           if [ -n "$existing" ]; then
@@ -89,6 +142,9 @@ jobs:
   build:
     name: Build ${{ matrix.platform }}
     needs: create-release
+    timeout-minutes: 45
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -96,12 +152,17 @@ jobs:
           - runner: macos-15
             platform: macos-arm64
             bundle: dmg,app
-          - runner: macos-15-intel
+            run_tests: true
+          - runner: macos-15
             platform: macos-x64
+            rust_target: x86_64-apple-darwin
+            target_args: "--target x86_64-apple-darwin "
             bundle: dmg,app
+            run_tests: false
           - runner: windows-2025
             platform: windows-x64
             bundle: nsis
+            run_tests: true
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -112,18 +173,15 @@ jobs:
           node-version: 24
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-${{ matrix.platform }}
+          save-if: "false"
       - run: npm ci
-      - name: Verify updater signing secret
-        shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo "::error::Missing TAURI_SIGNING_PRIVATE_KEY repository secret. Configure the updater signing key before publishing a release."
-            exit 1
-          fi
-      - run: cargo test --locked --workspace
+      - if: matrix.run_tests == true
+        run: cargo test --locked --workspace
       - name: Build and upload release assets
         uses: tauri-apps/tauri-action@v1
         env:
@@ -137,31 +195,124 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: Pipit Mail ${{ github.ref_name }}
           releaseDraft: true
-          uploadUpdaterJson: true
-          updaterJsonPreferNsis: true
+          uploadUpdaterJson: false
           uploadUpdaterSignatures: true
-          args: --ci --bundles ${{ matrix.bundle }} --config src-tauri/tauri.release.conf.json -- --locked
+          args: --ci ${{ matrix.target_args }}--bundles ${{ matrix.bundle }} --config src-tauri/tauri.release.conf.json -- --locked
 
   publish:
     name: Publish release
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - name: Verify updater manifest and publish
+      - name: Generate updater manifest and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          mkdir -p "$RUNNER_TEMP/release"
-          gh release download "$TAG" --pattern latest.json --dir "$RUNNER_TEMP/release"
-          jq -e --arg tag "$TAG" '
-            .version == ($tag | ltrimstr("v")) and
-            .platforms["darwin-aarch64"].signature and
-            .platforms["darwin-aarch64"].url and
-            .platforms["darwin-x86_64"].signature and
-            .platforms["darwin-x86_64"].url and
-            .platforms["windows-x86_64"].signature and
-            .platforms["windows-x86_64"].url
-          ' "$RUNNER_TEMP/release/latest.json"
+          set -euo pipefail
+          version="${TAG#v}"
+          out_dir="$RUNNER_TEMP/release"
+          mkdir -p "$out_dir"
+
+          assets_json="$(gh release view "$TAG" --json assets --jq '.assets')"
+
+          require_asset() {
+            local suffix="$1"
+            local matches
+            matches="$(printf '%s\n' "$assets_json" | jq -r --arg suffix "$suffix" '[.[] | .name | select(endswith($suffix))]')"
+            local count
+            count="$(printf '%s\n' "$matches" | jq 'length')"
+            if [ "$count" -ne 1 ]; then
+              echo "::error::Expected exactly 1 release asset ending with '$suffix', found $count: $matches" >&2
+              exit 1
+            fi
+            printf '%s\n' "$matches" | jq -r '.[0]'
+          }
+
+          require_asset "_${version}_aarch64.dmg" >/dev/null
+          require_asset "_${version}_x64.dmg" >/dev/null
+
+          mac_arm64_asset="$(require_asset "_${version}_aarch64.app.tar.gz")"
+          mac_arm64_sig_asset="$(require_asset "_${version}_aarch64.app.tar.gz.sig")"
+          mac_x64_asset="$(require_asset "_${version}_x64.app.tar.gz")"
+          mac_x64_sig_asset="$(require_asset "_${version}_x64.app.tar.gz.sig")"
+          win_x64_asset="$(require_asset "_${version}_x64-setup.exe")"
+          win_x64_sig_asset="$(require_asset "_${version}_x64-setup.exe.sig")"
+
+          gh release download "$TAG" --pattern '*.sig' --dir "$out_dir" --clobber
+
+          read_sig() {
+            local file="$out_dir/$1"
+            if [ ! -s "$file" ]; then
+              echo "::error::Missing or empty signature file: $1" >&2
+              exit 1
+            fi
+            tr -d '\r\n' < "$file"
+          }
+
+          mac_arm64_sig="$(read_sig "$mac_arm64_sig_asset")"
+          mac_x64_sig="$(read_sig "$mac_x64_sig_asset")"
+          win_x64_sig="$(read_sig "$win_x64_sig_asset")"
+
+          pub_date="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          base_url="https://github.com/${GH_REPO}/releases/download"
+
+          jq -n \
+            --arg version "$version" \
+            --arg tag "$TAG" \
+            --arg pub_date "$pub_date" \
+            --arg base_url "$base_url" \
+            --arg mac_arm64_asset "$mac_arm64_asset" \
+            --arg mac_arm64_sig "$mac_arm64_sig" \
+            --arg mac_x64_asset "$mac_x64_asset" \
+            --arg mac_x64_sig "$mac_x64_sig" \
+            --arg win_x64_asset "$win_x64_asset" \
+            --arg win_x64_sig "$win_x64_sig" \
+            '{
+              version: $version,
+              notes: "",
+              pub_date: $pub_date,
+              platforms: {
+                "darwin-aarch64": {
+                  signature: $mac_arm64_sig,
+                  url: ($base_url + "/" + ($tag | @uri) + "/" + ($mac_arm64_asset | @uri))
+                },
+                "darwin-aarch64-app": {
+                  signature: $mac_arm64_sig,
+                  url: ($base_url + "/" + ($tag | @uri) + "/" + ($mac_arm64_asset | @uri))
+                },
+                "darwin-x86_64": {
+                  signature: $mac_x64_sig,
+                  url: ($base_url + "/" + ($tag | @uri) + "/" + ($mac_x64_asset | @uri))
+                },
+                "darwin-x86_64-app": {
+                  signature: $mac_x64_sig,
+                  url: ($base_url + "/" + ($tag | @uri) + "/" + ($mac_x64_asset | @uri))
+                },
+                "windows-x86_64": {
+                  signature: $win_x64_sig,
+                  url: ($base_url + "/" + ($tag | @uri) + "/" + ($win_x64_asset | @uri))
+                },
+                "windows-x86_64-nsis": {
+                  signature: $win_x64_sig,
+                  url: ($base_url + "/" + ($tag | @uri) + "/" + ($win_x64_asset | @uri))
+                }
+              }
+            }' > "$out_dir/latest.json"
+
+          jq -e --arg version "$version" '
+            .version == $version and
+            (.platforms["darwin-aarch64"].signature | length > 0) and
+            (.platforms["darwin-aarch64"].url | startswith("https://")) and
+            (.platforms["darwin-x86_64"].signature | length > 0) and
+            (.platforms["darwin-x86_64"].url | startswith("https://")) and
+            (.platforms["windows-x86_64"].signature | length > 0) and
+            (.platforms["windows-x86_64"].url | startswith("https://"))
+          ' "$out_dir/latest.json"
+
+          gh release upload "$TAG" "$out_dir/latest.json" --clobber
           gh release edit "$TAG" --draft=false
