@@ -118,7 +118,7 @@ pub(crate) fn tls_fixture() -> (TlsConnector, TlsAcceptor) {
     let not_after = now + time::Duration::days(1);
     let mut ca = CertificateParams::default();
     ca.distinguished_name
-        .push(DnType::CommonName, "Pipit Mail test CA");
+        .push(DnType::CommonName, "PipitMail test CA");
     ca.not_before = not_before;
     ca.not_after = not_after;
     ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
@@ -134,7 +134,7 @@ pub(crate) fn tls_fixture() -> (TlsConnector, TlsAcceptor) {
     .unwrap();
     server
         .distinguished_name
-        .push(DnType::CommonName, "Pipit Mail test server");
+        .push(DnType::CommonName, "PipitMail test server");
     server.not_before = not_before;
     server.not_after = not_after;
     server.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];

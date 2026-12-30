@@ -71,7 +71,7 @@ const GMAIL: &[SignInOption] = &[
     SignInOption {
         auth_type: AuthType::Oauth2,
         label: "使用浏览器授权",
-        guidance: "在浏览器中登录此 Google 账户，并授权 Pipit Mail 访问邮箱。",
+        guidance: "在浏览器中登录此 Google 账户，并授权 PipitMail 访问邮箱。",
         help_url: "https://developers.google.com/workspace/gmail/imap/imap-smtp?hl=zh-cn",
     },
     GOOGLE_APP_PASSWORD,
@@ -251,7 +251,7 @@ impl SetupProfileId {
             Self::Gmail => ("Gmail", &[SignInOption {
                 auth_type: AuthType::Oauth2,
                 label: "Authorize in Browser",
-                guidance: "Sign in to this Google Account in your browser and grant Pipit Mail access to your mailbox.",
+                guidance: "Sign in to this Google Account in your browser and grant PipitMail access to your mailbox.",
                 help_url: "https://developers.google.com/workspace/gmail/imap/imap-smtp?hl=en",
             }, GOOGLE_APP_PASSWORD_EN]),
             Self::GoogleWorkspace => ("Google Workspace", &[SignInOption {

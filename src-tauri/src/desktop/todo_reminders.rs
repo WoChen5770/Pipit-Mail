@@ -157,7 +157,7 @@ fn mac_failure(error: String) -> DeliveryFailure {
 }
 
 async fn deliver(app: &AppHandle, reminder: &ClaimedReminder) -> Result<(), DeliveryFailure> {
-    let title = i18n::pick("Pipit Mail · 待办提醒", "Pipit Mail · Todo Reminder");
+    let title = i18n::pick("PipitMail · 待办提醒", "PipitMail · Todo Reminder");
     let body: String = reminder
         .title
         .chars()

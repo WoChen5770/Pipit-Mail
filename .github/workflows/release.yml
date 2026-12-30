@@ -122,6 +122,7 @@ jobs:
           existing="$(gh release view "$TAG" --json databaseId,isDraft --jq 'if .isDraft then .databaseId else empty end' 2>/dev/null || true)"
           if [ -n "$existing" ]; then
             release_id="$existing"
+            gh release edit "$TAG" --title "PipitMail $TAG"
             if [ -f "$notes_file" ]; then
               gh release edit "$TAG" --notes-file "$notes_file"
             fi
@@ -131,9 +132,9 @@ jobs:
               exit 1
             fi
             if [ -f "$notes_file" ]; then
-              gh release create "$TAG" --draft --title "Pipit Mail $TAG" --notes-file "$notes_file"
+              gh release create "$TAG" --draft --title "PipitMail $TAG" --notes-file "$notes_file"
             else
-              gh release create "$TAG" --draft --title "Pipit Mail $TAG" --generate-notes
+              gh release create "$TAG" --draft --title "PipitMail $TAG" --generate-notes
             fi
             release_id="$(gh release view "$TAG" --json databaseId --jq .databaseId)"
           fi
@@ -193,7 +194,7 @@ jobs:
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: ${{ github.ref_name }}
-          releaseName: Pipit Mail ${{ github.ref_name }}
+          releaseName: PipitMail ${{ github.ref_name }}
           releaseDraft: true
           uploadUpdaterJson: false
           uploadUpdaterSignatures: true
@@ -221,27 +222,27 @@ jobs:
           assets_json="$(gh release view "$TAG" --json assets --jq '.assets')"
 
           require_asset() {
-            local suffix="$1"
+            local name="PipitMail_${version}_$1"
             local matches
-            matches="$(printf '%s\n' "$assets_json" | jq -r --arg suffix "$suffix" '[.[] | .name | select(endswith($suffix))]')"
+            matches="$(printf '%s\n' "$assets_json" | jq -r --arg name "$name" '[.[] | .name | select(. == $name)]')"
             local count
             count="$(printf '%s\n' "$matches" | jq 'length')"
             if [ "$count" -ne 1 ]; then
-              echo "::error::Expected exactly 1 release asset ending with '$suffix', found $count: $matches" >&2
+              echo "::error::Expected exactly 1 release asset named '$name', found $count: $matches" >&2
               exit 1
             fi
             printf '%s\n' "$matches" | jq -r '.[0]'
           }
 
-          require_asset "_${version}_aarch64.dmg" >/dev/null
-          require_asset "_${version}_x64.dmg" >/dev/null
+          require_asset "aarch64.dmg" >/dev/null
+          require_asset "x64.dmg" >/dev/null
 
-          mac_arm64_asset="$(require_asset "_${version}_aarch64.app.tar.gz")"
-          mac_arm64_sig_asset="$(require_asset "_${version}_aarch64.app.tar.gz.sig")"
-          mac_x64_asset="$(require_asset "_${version}_x64.app.tar.gz")"
-          mac_x64_sig_asset="$(require_asset "_${version}_x64.app.tar.gz.sig")"
-          win_x64_asset="$(require_asset "_${version}_x64-setup.exe")"
-          win_x64_sig_asset="$(require_asset "_${version}_x64-setup.exe.sig")"
+          mac_arm64_asset="$(require_asset "aarch64.app.tar.gz")"
+          mac_arm64_sig_asset="$(require_asset "aarch64.app.tar.gz.sig")"
+          mac_x64_asset="$(require_asset "x64.app.tar.gz")"
+          mac_x64_sig_asset="$(require_asset "x64.app.tar.gz.sig")"
+          win_x64_asset="$(require_asset "x64-setup.exe")"
+          win_x64_sig_asset="$(require_asset "x64-setup.exe.sig")"
 
           gh release download "$TAG" --pattern '*.sig' --dir "$out_dir" --clobber
 

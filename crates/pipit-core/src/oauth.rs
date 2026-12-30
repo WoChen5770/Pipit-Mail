@@ -349,30 +349,30 @@ async fn wait_for_callback(listener: TcpListener, port: u16, state: &str) -> Res
             Ok(Some(Ok(code))) => (
                 "200 OK",
                 i18n::pick(
-                    "授权已返回 Pipit Mail，可以关闭此页面。",
-                    "Authorization was returned to Pipit Mail. You can close this page.",
+                    "授权已返回 PipitMail，可以关闭此页面。",
+                    "Authorization was returned to PipitMail. You can close this page.",
                 ),
                 Some(Ok(code)),
             ),
             Ok(Some(Err(error))) => (
                 "200 OK",
                 i18n::pick(
-                    "授权未完成，请返回 Pipit Mail。",
-                    "Authorization was not completed. Return to Pipit Mail.",
+                    "授权未完成，请返回 PipitMail。",
+                    "Authorization was not completed. Return to PipitMail.",
                 ),
                 Some(Err(error)),
             ),
             _ => (
                 "400 Bad Request",
                 i18n::pick(
-                    "此请求不是有效的 Pipit Mail OAuth 回调。",
-                    "This request is not a valid Pipit Mail OAuth callback.",
+                    "此请求不是有效的 PipitMail OAuth 回调。",
+                    "This request is not a valid PipitMail OAuth callback.",
                 ),
                 None,
             ),
         };
         let body =
-            format!("<!doctype html><meta charset=utf-8><title>Pipit Mail</title><p>{message}</p>");
+            format!("<!doctype html><meta charset=utf-8><title>PipitMail</title><p>{message}</p>");
         let reply = format!(
             "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\n\r\n{body}",
             body.len()

@@ -623,25 +623,14 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 [data-ui-style="obsidian_precision"] .brand-icon .brand-mark-light { display: none; }
 [data-ui-style="obsidian_precision"] .brand-icon .brand-mark-dark { display: block; }
 .brand-name {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
   font-family: "Avenir Next", "Gill Sans", "Trebuchet MS", -apple-system, sans-serif;
   font-style: italic;
   line-height: 1;
   user-select: none;
-}
-.brand-name-primary {
   font-size: 18px;
   font-weight: 650;
   letter-spacing: -0.015em;
   color: var(--foreground);
-}
-.brand-name-suffix {
-  font-size: 16.5px;
-  font-weight: 400;
-  letter-spacing: 0.01em;
-  color: var(--primary);
 }
 .brand-tagline {
   max-width: 100%;

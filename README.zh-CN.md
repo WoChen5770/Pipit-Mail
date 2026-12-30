@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/pipit.svg" width="84" height="84" alt="Pipit Mail" />
+<img src="assets/pipit.svg" width="84" height="84" alt="PipitMail" />
 
-<h1>Pipit Mail</h1>
+<h1>PipitMail</h1>
 
 <p><strong>克制、本地优先的桌面邮件客户端 —— 把收件箱读成一份每日邮报。</strong></p>
 
@@ -11,11 +11,11 @@
 </p>
 
 <p>
-  <a href="https://github.com/WoChen5770/Pipit-Mail/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/Pipit-Mail/ci.yml?branch=main&style=flat-square&label=CI&color=236455" alt="CI" /></a>
-  <a href="https://github.com/WoChen5770/Pipit-Mail/stargazers"><img src="https://img.shields.io/github/stars/WoChen5770/Pipit-Mail?style=flat-square&label=Stars&color=236455" alt="GitHub Stars" /></a>
-  <a href="https://github.com/WoChen5770/Pipit-Mail/commits/main"><img src="https://img.shields.io/github/last-commit/WoChen5770/Pipit-Mail?style=flat-square&label=Updated&color=475569" alt="Last Commit" /></a>
+  <a href="https://github.com/WoChen5770/PipitMail/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/PipitMail/ci.yml?branch=main&style=flat-square&label=CI&color=236455" alt="CI" /></a>
+  <a href="https://github.com/WoChen5770/PipitMail/stargazers"><img src="https://img.shields.io/github/stars/WoChen5770/PipitMail?style=flat-square&label=Stars&color=236455" alt="GitHub Stars" /></a>
+  <a href="https://github.com/WoChen5770/PipitMail/commits/main"><img src="https://img.shields.io/github/last-commit/WoChen5770/PipitMail?style=flat-square&label=Updated&color=475569" alt="Last Commit" /></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-475569?style=flat-square" alt="支持平台：macOS | Windows" />
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/WoChen5770/Pipit-Mail?style=flat-square&label=License&color=b85332" alt="GPL-3.0 协议" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/WoChen5770/PipitMail?style=flat-square&label=License&color=b85332" alt="GPL-3.0 协议" /></a>
 </p>
 
 <p>
@@ -30,9 +30,9 @@
 <br />
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/digest-dark-zh.webp" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/digest-zh.webp" />
-  <img src="assets/digest-zh.webp" alt="Pipit Mail 邮报工作台，展示今日邮报总览卡片与分类摘要行动卡片" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="assets/digest-dark-zh.jpg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/digest-zh.jpg" />
+  <img src="assets/digest-zh.jpg" alt="PipitMail 邮报工作台，展示今日邮报总览卡片与分类摘要行动卡片" width="100%" />
 </picture>
 
 </div>
@@ -41,7 +41,7 @@
 
 ## 邮报
 
-不必再一封接一封地翻检冗长的收件箱。**邮报（Mail Digest）** 是 Pipit Mail 首推的核心工作台，将每天涌入的邮件提炼为一份结构清晰、可随时行动的每日简报。
+不必再一封接一封地翻检冗长的收件箱。**邮报（Mail Digest）** 是 PipitMail 首推的核心工作台，将每天涌入的邮件提炼为一份结构清晰、可随时行动的每日简报。
 
 - **结构化每日总览** — 按「今天」「近 3 天」「近 7 天」或自定义日期段筛选，自动按 **重要、私人、通知、订阅** 归类，并一键生成「今日邮报」核心要点。
 - **从阅读直达行动** — 自动提取邮件截止时间，一键转为带提醒的 **待办事项**，随时跳转原文，或按分类批量标为已读与清理。
@@ -58,19 +58,19 @@
 
 <br />
 
-<img src="assets/workspace-zh.webp" alt="Pipit Mail 三栏主工作台，包含统一收件箱、多账户侧边栏与正文阅读器" width="100%" />
+<img src="assets/workspace-zh.jpg" alt="PipitMail 三栏主工作台，包含收件箱、账户侧边栏与正文阅读器" width="100%" />
 
 <br />
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/workspace-dark-zh.webp" alt="黑曜精密深色主题" />
+      <img src="assets/workspace-dark-zh.jpg" alt="黑曜精密深色主题" />
       <br />
       <sub><strong>黑曜精密</strong> — 低眩光深色工作台</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/themes-zh.webp" alt="四套视觉风格预设与中英文语言切换" />
+      <img src="assets/themes-zh.jpg" alt="四套视觉风格预设与中英文语言切换" />
       <br />
       <sub><strong>四套设计语言</strong> — 主题与界面语言即时切换</sub>
     </td>
@@ -81,7 +81,9 @@
 
 ## 下载安装
 
-前往 [GitHub Releases](https://github.com/WoChen5770/Pipit-Mail/releases/latest) 下载对应平台的最新安装包。
+前往 [GitHub Releases](https://github.com/WoChen5770/PipitMail/releases/latest) 下载对应平台的最新安装包。
+
+Windows 应用程序名为 `PipitMail.exe`，macOS 应用程序名为 `PipitMail.app`。发行文件保留现有版本及架构命名规则：`PipitMail_<version>_x64-setup.exe`、`PipitMail_<version>_aarch64.dmg` 和 `PipitMail_<version>_x64.dmg`。
 
 | 平台 | 安装包格式 |
 | --- | --- |
@@ -89,14 +91,14 @@
 | macOS · Intel | `.dmg` |
 | Windows · x64 | `.exe` |
 
-在 **偏好设置 → 同步与通知** 中开启 **允许开机自启动**，即可在登录电脑后自动启动 Pipit Mail；关闭开关即可取消。默认不注册自启动。
+在 **偏好设置 → 同步与通知** 中开启 **允许开机自启动**，即可在登录电脑后自动启动 PipitMail；关闭开关即可取消。默认不注册自启动。
 
 > [!NOTE]
-> macOS 安装包为临时签名（ad-hoc）且未经公证：首次打开请右键 Pipit Mail 选择 **打开**，或在 **系统设置 → 隐私与安全性** 中允许。Windows 安装包未签名，可能出现 SmartScreen 提示。
+> macOS 安装包为临时签名（ad-hoc）且未经公证：首次打开请右键 PipitMail 选择 **打开**，或在 **系统设置 → 隐私与安全性** 中允许。Windows 安装包未签名，可能出现 SmartScreen 提示。
 
 ### 自动更新
 
-Pipit Mail 会在启动后检查稳定版本更新（默认最多每 24 小时一次），发现新版本后默认在后台自动下载并验证更新包签名。在 **更新详情** 中可以分别控制 **自动检查更新** 和 **自动下载更新**。更新包下载并通过签名验证后会在后台自动准备就绪，点击 **重启并更新** 只会重启进入新版本，不会再次安装；重启前仍会保存草稿和待发送邮件，避免丢失未保存内容。
+PipitMail 会在启动后检查稳定版本更新（默认最多每 24 小时一次），发现新版本后默认在后台自动下载并验证更新包签名。在 **更新详情** 中可以分别控制 **自动检查更新** 和 **自动下载更新**。更新包下载并通过签名验证后会在后台自动准备就绪，点击 **重启并更新** 只会重启进入新版本，不会再次安装；重启前仍会保存草稿和待发送邮件，避免丢失未保存内容。
 
 <details>
 <summary><strong>邮箱账户连接说明（Gmail / Outlook / QQ / 网易 / iCloud / 自定义 IMAP）</strong></summary>
@@ -106,7 +108,7 @@ Pipit Mail 会在启动后检查稳定版本更新（默认最多每 24 小时�
 1. 在侧边栏或偏好设置中点击 **添加邮箱**，输入邮箱地址后点击 **继续**。
 2. 核对自动识别的 IMAP / SMTP 服务器参数与登录方式，验证通过后即可保存。
 
-对于自定义域名邮箱，Pipit Mail 会自动查询 DNS SRV 记录并探测常见服务器地址，也可点击 **手动设置** 自行填写主机名、端口、TLS/STARTTLS 加密方式及独立登录名。若自动探测到域外服务器，请核实后再确认使用。
+对于自定义域名邮箱，PipitMail 会自动查询 DNS SRV 记录并探测常见服务器地址，也可点击 **手动设置** 自行填写主机名、端口、TLS/STARTTLS 加密方式及独立登录名。若自动探测到域外服务器，请核实后再确认使用。
 
 - **QQ 邮箱与网易邮箱** — 使用网页端开启 IMAP/SMTP 后生成的客户端授权码登录。（[QQ 邮箱帮助](https://service.mail.qq.com/detail/123/141) · [网易授权码说明](https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2f4d4bd43fa3aaee0)）
 - **Gmail 与 Google Workspace** — 默认使用浏览器 OAuth 授权，开启两步验证后亦可使用应用专用密码；企业 Workspace 需管理员允许 IMAP 与 OAuth 访问。（[应用专用密码](https://support.google.com/accounts/answer/185833?hl=zh-Hans) · [Workspace IMAP 设置](https://support.google.com/a/answer/105694?hl=zh-Hans)）
@@ -133,6 +135,8 @@ Pipit Mail 会在启动后检查稳定版本更新（默认最多每 24 小时�
 需安装 **Node.js 22.12+**、**稳定版 Rust** 以及 [Tauri v2 平台依赖](https://v2.tauri.app/start/prerequisites/)。
 
 ```sh
+git clone https://github.com/WoChen5770/PipitMail.git
+cd PipitMail
 npm ci
 npm run tauri dev
 ```
@@ -146,6 +150,8 @@ npm run tauri dev
 运行测试：`cargo test -p pipit-core`。
 
 发布由 `.github/workflows/release.yml` 在推送 `v*` 标签时触发。发布前需在仓库 Secrets 中配置 `TAURI_SIGNING_PRIVATE_KEY`（以及可选的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）；工作流会为各平台生成签名更新包，并在校验 `latest.json` 后发布 Release。更新签名（Minisign）与 Windows/macOS 安装包代码签名相互独立。
+
+更新清单位于 `https://github.com/WoChen5770/PipitMail/releases/latest/download/latest.json`。发布时会严格校验 `PipitMail_<version>_<architecture>` 产物及签名文件名；macOS 签名更新包保留 `.app.tar.gz` 格式。
 
 <br />
 
@@ -163,11 +169,11 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## Star History
 
-<a href="https://www.star-history.com/#WoChen5770/Pipit-Mail&Date">
+<a href="https://www.star-history.com/#WoChen5770/PipitMail&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WoChen5770/PipitMail&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=WoChen5770/PipitMail&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=WoChen5770/PipitMail&type=Date" width="100%" />
   </picture>
 </a>
 
@@ -175,8 +181,8 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## 贡献者与开源协议
 
-<a href="https://github.com/WoChen5770/Pipit-Mail/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=WoChen5770/Pipit-Mail" alt="Contributors" />
+<a href="https://github.com/WoChen5770/PipitMail/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=WoChen5770/PipitMail" alt="Contributors" />
 </a>
 
-Pipit Mail 基于 [GNU General Public License v3.0](LICENSE) 协议开源。
+PipitMail 基于 [GNU General Public License v3.0](LICENSE) 协议开源。

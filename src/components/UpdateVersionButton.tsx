@@ -32,7 +32,7 @@ function emptyState(version: string): UpdateDetectionState {
 function officialReleaseUrl(release: UpdateRelease): string | null {
   try {
     const url = new URL(release.releaseUrl);
-    const prefix = "/WoChen5770/Pipit-Mail/releases/tag/";
+    const prefix = "/WoChen5770/PipitMail/releases/tag/";
     const expected = new Set([`${prefix}${release.version}`, `${prefix}v${release.version}`]);
     if (url.protocol !== "https:" || url.hostname !== "github.com" || url.port || url.username || url.password || url.search || url.hash || !expected.has(url.pathname)) {
       return null;

@@ -45,8 +45,8 @@ impl OpenError {
             Self::Unavailable => keychain_error(),
             Self::InvalidContents => CoreError::Storage(
                 i18n::pick(
-                    "Pipit Mail 的钥匙串记录格式无效",
-                    "The Pipit Mail Keychain record has an invalid format",
+                    "PipitMail 的钥匙串记录格式无效",
+                    "The PipitMail Keychain record has an invalid format",
                 )
                 .into(),
             ),
@@ -385,7 +385,13 @@ fn validate_account(account_id: &str) -> Result<()> {
 }
 
 fn keychain_error() -> CoreError {
-    CoreError::Storage(i18n::pick("无法访问 Pipit Mail 的钥匙串凭据，请解锁钥匙串或点击同步邮件重试", "Could not access Pipit Mail credentials. Unlock Keychain or select Sync Mail to retry.").into())
+    CoreError::Storage(
+        i18n::pick(
+            "无法访问 PipitMail 的钥匙串凭据，请解锁钥匙串或点击同步邮件重试",
+            "Could not access PipitMail credentials. Unlock Keychain or select Sync Mail to retry.",
+        )
+        .into(),
+    )
 }
 
 #[cfg(test)]

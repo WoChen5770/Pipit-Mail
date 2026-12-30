@@ -599,8 +599,8 @@ fn check_response(label: &str, result: &async_imap::error::Result<()>) -> Result
             .into(),
         )),
         Err(_) => Err(CoreError::Network(i18n::format!(
-            "未能确认{label}的结果，Pipit Mail 会重新同步服务器文件夹。",
-            "Could not confirm {label}. Pipit Mail will sync the server folder list again."
+            "未能确认{label}的结果，PipitMail 会重新同步服务器文件夹。",
+            "Could not confirm {label}. PipitMail will sync the server folder list again."
         ))),
     }
 }

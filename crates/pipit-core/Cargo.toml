@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Independent local-first mail engine for Pipit Mail"
+description = "Independent local-first mail engine for PipitMail"
+repository = "https://github.com/WoChen5770/PipitMail"
 
 [dependencies]
 serde.workspace = true

@@ -21,8 +21,8 @@ use tokio::sync::{watch, Notify};
 
 pub const UPDATE_STATE_EVENT: &str = "pipit:update-state";
 const GITHUB_RELEASE_API: &str =
-    "https://api.github.com/repos/WoChen5770/Pipit-Mail/releases/latest";
-const RELEASE_TAG_PATH: &str = "/WoChen5770/Pipit-Mail/releases/tag/";
+    "https://api.github.com/repos/WoChen5770/PipitMail/releases/latest";
+const RELEASE_TAG_PATH: &str = "/WoChen5770/PipitMail/releases/tag/";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_RELEASE_NOTES_BYTES: usize = 32 * 1024;
 const MAX_TIMESTAMP_BYTES: usize = 64;
@@ -1811,8 +1811,8 @@ mod tests {
             tag_name: format!("v{version}"),
             draft: false,
             prerelease: false,
-            body: Some(format!("## Pipit Mail v{version}\n\n- Updated feature")),
-            html_url: format!("https://github.com/WoChen5770/Pipit-Mail/releases/tag/v{version}"),
+            body: Some(format!("## PipitMail v{version}\n\n- Updated feature")),
+            html_url: format!("https://github.com/WoChen5770/PipitMail/releases/tag/v{version}"),
             published_at: Some("2026-12-19T08:00:00Z".into()),
         }
     }
@@ -1992,7 +1992,7 @@ mod tests {
         assert!(candidate.notes.contains("Updated feature"));
         assert_eq!(
             candidate.release_url,
-            "https://github.com/WoChen5770/Pipit-Mail/releases/tag/v0.2.0"
+            "https://github.com/WoChen5770/PipitMail/releases/tag/v0.2.0"
         );
 
         for version in ["0.1.1", "0.1.0"] {
@@ -2017,7 +2017,7 @@ mod tests {
 
         let mut invalid_url = newer;
         invalid_url.html_url =
-            "https://example.com/WoChen5770/Pipit-Mail/releases/tag/v0.2.0".into();
+            "https://example.com/WoChen5770/PipitMail/releases/tag/v0.2.0".into();
         assert_eq!(
             evaluate_release(&current, &invalid_url),
             Err(FetchError::InvalidResponse)
@@ -2028,17 +2028,17 @@ mod tests {
     fn release_notes_and_urls_are_bounded_and_official() {
         let version = Version::parse("0.2.0").unwrap();
         for valid in [
-            "https://github.com/WoChen5770/Pipit-Mail/releases/tag/v0.2.0",
-            "https://github.com/WoChen5770/Pipit-Mail/releases/tag/0.2.0",
+            "https://github.com/WoChen5770/PipitMail/releases/tag/v0.2.0",
+            "https://github.com/WoChen5770/PipitMail/releases/tag/0.2.0",
         ] {
             assert!(official_release_url(valid, &version));
         }
         for invalid in [
-            "http://github.com/WoChen5770/Pipit-Mail/releases/tag/v0.2.0",
+            "http://github.com/WoChen5770/PipitMail/releases/tag/v0.2.0",
             "https://github.com/WoChen5770/other/releases/tag/v0.2.0",
-            "https://github.com/WoChen5770/Pipit-Mail/releases/tag/v0.2.1",
-            "https://github.com/WoChen5770/Pipit-Mail/releases/tag/v0.2.0?from=app",
-            "https://github.com/WoChen5770/Pipit-Mail/releases/tag/v0.2.0#notes",
+            "https://github.com/WoChen5770/PipitMail/releases/tag/v0.2.1",
+            "https://github.com/WoChen5770/PipitMail/releases/tag/v0.2.0?from=app",
+            "https://github.com/WoChen5770/PipitMail/releases/tag/v0.2.0#notes",
         ] {
             assert!(!official_release_url(invalid, &version));
         }

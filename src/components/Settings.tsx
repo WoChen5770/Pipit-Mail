@@ -114,7 +114,7 @@ export function Settings() {
           </div>)}
         </div>
         <div className="settings-nav-foot">
-          <span>Pipit Mail</span>
+          <span>PipitMail</span>
           <UpdateVersionButton version={appVersion ?? ""} />
         </div>
       </aside>

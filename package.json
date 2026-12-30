@@ -4,6 +4,15 @@
   "version": "0.1.8",
   "type": "module",
   "license": "GPL-3.0-only",
+  "description": "PipitMail desktop application",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WoChen5770/PipitMail.git"
+  },
+  "homepage": "https://github.com/WoChen5770/PipitMail",
+  "bugs": {
+    "url": "https://github.com/WoChen5770/PipitMail/issues"
+  },
   "engines": {
     "node": ">=22.12.0"
   },

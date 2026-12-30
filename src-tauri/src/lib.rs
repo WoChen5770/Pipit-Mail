@@ -504,6 +504,6 @@ pub fn run() {
         ])
         .on_window_event(desktop::window_event)
         .build(context)
-        .expect("failed to start Pipit Mail")
+        .expect("failed to start PipitMail")
         .run(desktop::run_event);
 }

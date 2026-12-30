@@ -655,11 +655,11 @@ fn tray_status_text(count: u64) -> String {
 }
 
 fn tray_open_text() -> &'static str {
-    i18n::pick("打开 Pipit Mail", "Open Pipit Mail")
+    i18n::pick("打开 PipitMail", "Open PipitMail")
 }
 
 fn tray_quit_text() -> &'static str {
-    i18n::pick("退出 Pipit Mail", "Quit Pipit Mail")
+    i18n::pick("退出 PipitMail", "Quit PipitMail")
 }
 
 #[cfg(all(target_os = "windows", not(debug_assertions)))]
@@ -693,7 +693,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let menu = Menu::with_items(app, &[&open, &status, &separator, &quit])?;
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(base.clone())
-        .tooltip(format!("Pipit Mail · {text}"))
+        .tooltip(format!("PipitMail · {text}"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -934,7 +934,7 @@ pub fn update_tray(app: &AppHandle, count: u64) {
         }
         let text = tray_status_text(count);
         let _ = state.status.set_text(&text);
-        let _ = tray.set_tooltip(Some(format!("Pipit Mail · {text}")));
+        let _ = tray.set_tooltip(Some(format!("PipitMail · {text}")));
         let _ = tray.set_icon(Some(if count == 0 {
             state.base.clone()
         } else {
@@ -955,7 +955,7 @@ pub fn refresh_tray_language(app: &AppHandle) {
         let _ = state.quit.set_text(tray_quit_text());
         let text = tray_status_text(state.count.load(Ordering::Relaxed));
         let _ = state.status.set_text(&text);
-        let _ = tray.set_tooltip(Some(format!("Pipit Mail · {text}")));
+        let _ = tray.set_tooltip(Some(format!("PipitMail · {text}")));
     });
 }
 
@@ -1010,14 +1010,14 @@ pub fn notifications(app: &AppHandle) -> mpsc::UnboundedSender<Vec<MailNotice>> 
             let total = batch.len().saturating_add(overflow);
             let title = if total == 1 {
                 if first.sender.is_empty() {
-                    "Pipit Mail".to_owned()
+                    "PipitMail".to_owned()
                 } else {
                     first.sender.chars().take(120).collect()
                 }
             } else {
                 i18n::format!(
-                    "Pipit Mail · {} 封新邮件",
-                    "Pipit Mail · {} new messages",
+                    "PipitMail · {} 封新邮件",
+                    "PipitMail · {} new messages",
                     total
                 )
             };
@@ -1077,7 +1077,7 @@ pub async fn test_desktop_notification(app: AppHandle) -> Result<bool, IpcError>
         macos_notifications::send(
             &app,
             macos_notifications::TEST_ID.into(),
-            i18n::pick("Pipit Mail 测试通知", "Pipit Mail · Test Notification").into(),
+            i18n::pick("PipitMail 测试通知", "PipitMail · Test Notification").into(),
             i18n::pick(
                 "新邮件通知测试。",
                 "This is a test of new mail notifications.",
@@ -1092,8 +1092,8 @@ pub async fn test_desktop_notification(app: AppHandle) -> Result<bool, IpcError>
         let _ = app;
         Err(CoreError::InvalidInput(
             i18n::pick(
-                "请在 macOS 版 Pipit Mail 中测试通知。",
-                "Test notifications in Pipit Mail for macOS.",
+                "请在 macOS 版 PipitMail 中测试通知。",
+                "Test notifications in PipitMail for macOS.",
             )
             .into(),
         )
@@ -1167,13 +1167,13 @@ pub fn window_event(window: &Window, event: &WindowEvent) {
                 show_notification(
                     &app,
                     i18n::pick(
-                        "Pipit Mail 仍在后台运行",
-                        "Pipit Mail is running in the background",
+                        "PipitMail 仍在后台运行",
+                        "PipitMail is running in the background",
                     )
                     .into(),
                     i18n::pick(
                         "从系统托盘重新打开，或选择退出停止同步。",
-                        "Reopen Pipit Mail from the system tray, or choose Quit to stop syncing.",
+                        "Reopen PipitMail from the system tray, or choose Quit to stop syncing.",
                     )
                     .into(),
                     None,
@@ -1247,8 +1247,8 @@ pub(crate) fn begin_update_exit(app: &AppHandle) -> Result<(), String> {
     {
         state.update_exit.store(false, Ordering::Release);
         return Err(i18n::pick(
-            "Pipit Mail 正在退出或更新，请稍后重试。",
-            "Pipit Mail is already exiting or updating. Try again shortly.",
+            "PipitMail 正在退出或更新，请稍后重试。",
+            "PipitMail is already exiting or updating. Try again shortly.",
         )
         .into());
     }

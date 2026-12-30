@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Pipit Mail desktop application"
+description = "PipitMail desktop application"
+repository = "https://github.com/WoChen5770/PipitMail"
 
 [lib]
 name = "pipit_mail_lib"

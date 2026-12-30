@@ -8,7 +8,7 @@ This policy covers Windows release artifacts built from this repository through 
 
 ## Team roles
 
-Pipit Mail is currently maintained by [WoChen5770](https://github.com/WoChen5770):
+PipitMail is currently maintained by [WoChen5770](https://github.com/WoChen5770):
 
 - **Authors/Committers:** [WoChen5770](https://github.com/WoChen5770)
 - **Reviewers:** [WoChen5770](https://github.com/WoChen5770) reviews every pull request from non-committers before merge.
@@ -27,4 +27,4 @@ All maintainers use multi-factor authentication for GitHub and SignPath accounts
 
 <https://pipit.jaycq.com/privacy/>
 
-Pipit Mail is local-first. It does not transfer information to other networked systems unless specifically requested by the user or the person installing or operating it (for example, when the user configures an email account, enables translation or summaries, or downloads remote images).
+PipitMail is local-first. It does not transfer information to other networked systems unless specifically requested by the user or the person installing or operating it (for example, when the user configures an email account, enables translation or summaries, or downloads remote images).

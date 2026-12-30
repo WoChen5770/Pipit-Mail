@@ -28,7 +28,7 @@ pub mod todos;
 
 pub use error::{CoreError, Result};
 
-pub const APP_NAME: &str = "Pipit Mail";
+pub const APP_NAME: &str = "PipitMail";
 
 #[cfg(test)]
 mod workflow_tests;

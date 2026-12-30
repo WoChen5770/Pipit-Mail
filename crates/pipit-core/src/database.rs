@@ -56,7 +56,7 @@ impl Database {
         )?;
         if version > migrations.len() {
             return Err(CoreError::Storage(
-                i18n::pick("邮件数据库由较新的 Pipit Mail 创建，请升级应用", "This mail database was created by a newer version of Pipit Mail. Update the app.").into(),
+                i18n::pick("邮件数据库由较新的 PipitMail 创建，请升级应用", "This mail database was created by a newer version of PipitMail. Update the app.").into(),
             ));
         }
         for (index, migration) in migrations.iter().enumerate().skip(version) {

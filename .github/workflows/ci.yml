@@ -207,7 +207,7 @@ jobs:
         run: npm run tauri build -- --ci ${{ matrix.target_args }}--bundles ${{ matrix.bundle }} -- --locked
       - uses: actions/upload-artifact@v7
         with:
-          name: pipit-mail-${{ matrix.platform }}
+          name: PipitMail-${{ matrix.platform }}
           path: ${{ matrix.installer }}
           retention-days: 14
           if-no-files-found: error

@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/pipit.svg" width="84" height="84" alt="Pipit Mail" />
+<img src="assets/pipit.svg" width="84" height="84" alt="PipitMail" />
 
-<h1>Pipit Mail</h1>
+<h1>PipitMail</h1>
 
 <p><strong>A calm, local-first desktop mail client — read your inbox like a daily Mail Digest.</strong></p>
 
@@ -11,11 +11,11 @@
 </p>
 
 <p>
-  <a href="https://github.com/WoChen5770/Pipit-Mail/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/Pipit-Mail/ci.yml?branch=main&style=flat-square&label=CI&color=236455" alt="CI" /></a>
-  <a href="https://github.com/WoChen5770/Pipit-Mail/stargazers"><img src="https://img.shields.io/github/stars/WoChen5770/Pipit-Mail?style=flat-square&label=Stars&color=236455" alt="GitHub Stars" /></a>
-  <a href="https://github.com/WoChen5770/Pipit-Mail/commits/main"><img src="https://img.shields.io/github/last-commit/WoChen5770/Pipit-Mail?style=flat-square&label=Updated&color=475569" alt="Last Commit" /></a>
+  <a href="https://github.com/WoChen5770/PipitMail/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/PipitMail/ci.yml?branch=main&style=flat-square&label=CI&color=236455" alt="CI" /></a>
+  <a href="https://github.com/WoChen5770/PipitMail/stargazers"><img src="https://img.shields.io/github/stars/WoChen5770/PipitMail?style=flat-square&label=Stars&color=236455" alt="GitHub Stars" /></a>
+  <a href="https://github.com/WoChen5770/PipitMail/commits/main"><img src="https://img.shields.io/github/last-commit/WoChen5770/PipitMail?style=flat-square&label=Updated&color=475569" alt="Last Commit" /></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-475569?style=flat-square" alt="Platform: macOS | Windows" />
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/WoChen5770/Pipit-Mail?style=flat-square&label=License&color=b85332" alt="GPL-3.0 License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/WoChen5770/PipitMail?style=flat-square&label=License&color=b85332" alt="GPL-3.0 License" /></a>
 </p>
 
 <p>
@@ -30,9 +30,9 @@
 <br />
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/digest-dark.webp" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/digest.webp" />
-  <img src="assets/digest.webp" alt="Pipit Mail's Mail Digest workspace with categorized Daily Mail Digest overview and actionable summary cards" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="assets/digest-dark.jpg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/digest.jpg" />
+  <img src="assets/digest.jpg" alt="PipitMail's Mail Digest workspace with categorized Daily Mail Digest overview and actionable summary cards" width="100%" />
 </picture>
 
 </div>
@@ -41,7 +41,7 @@
 
 ## Mail Digest
 
-Stop triaging dozens of threads one by one. **Mail Digest** is Pipit Mail's flagship workspace—distilling your inbox into a structured briefing you can scan in seconds.
+Stop triaging dozens of threads one by one. **Mail Digest** is PipitMail's flagship workspace—distilling your inbox into a structured briefing you can scan in seconds.
 
 - **Structured daily briefings** — Filter by *Today*, *Past 3 Days*, *Past 7 Days*, or a custom date range, then generate a categorized **Daily Mail Digest** across *Important*, *Personal*, *Notifications*, and *Newsletters*.
 - **One-click action** — Extract deadlines automatically, turn any digest card into a tracked **Todo** with reminders, jump straight to the original email, or bulk-mark categories as read.
@@ -58,19 +58,19 @@ Stop triaging dozens of threads one by one. **Mail Digest** is Pipit Mail's flag
 
 <br />
 
-<img src="assets/workspace.webp" alt="Pipit Mail three-pane workspace showing unified inbox, accounts, and message reader" width="100%" />
+<img src="assets/workspace.jpg" alt="PipitMail three-pane workspace showing inbox, account sidebar, and message reader" width="100%" />
 
 <br />
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/workspace-dark.webp" alt="Obsidian Precision dark theme" />
+      <img src="assets/workspace-dark.jpg" alt="Obsidian Precision dark theme" />
       <br />
       <sub><strong>Obsidian Precision</strong> — Low-glare dark workspace</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/themes.webp" alt="Four curated themes and bilingual interface settings" />
+      <img src="assets/themes.jpg" alt="Four curated themes and bilingual interface settings" />
       <br />
       <sub><strong>Four Curated Themes</strong> — Instant theme & language switching</sub>
     </td>
@@ -81,7 +81,9 @@ Stop triaging dozens of threads one by one. **Mail Digest** is Pipit Mail's flag
 
 ## Install
 
-Download the latest installer for your platform from [GitHub Releases](https://github.com/WoChen5770/Pipit-Mail/releases/latest).
+Download the latest installer for your platform from [GitHub Releases](https://github.com/WoChen5770/PipitMail/releases/latest).
+
+The application is named `PipitMail.exe` on Windows and `PipitMail.app` on macOS. Release filenames retain the version and architecture convention: `PipitMail_<version>_x64-setup.exe`, `PipitMail_<version>_aarch64.dmg`, and `PipitMail_<version>_x64.dmg`.
 
 | Platform | Package |
 | --- | --- |
@@ -89,14 +91,14 @@ Download the latest installer for your platform from [GitHub Releases](https://g
 | macOS · Intel | `.dmg` |
 | Windows · x64 | `.exe` |
 
-Enable **Launch at Startup** under **Settings → Sync & Notifications** to start Pipit Mail automatically when you sign in. Turn the switch off to remove it from startup. Startup is disabled by default.
+Enable **Launch at Startup** under **Settings → Sync & Notifications** to start PipitMail automatically when you sign in. Turn the switch off to remove it from startup. Startup is disabled by default.
 
 > [!NOTE]
-> macOS builds are ad-hoc signed and not notarized: on first launch, right-click Pipit Mail and choose **Open**, or allow it in **System Settings → Privacy & Security**. Windows builds are unsigned, so SmartScreen may show a warning.
+> macOS builds are ad-hoc signed and not notarized: on first launch, right-click PipitMail and choose **Open**, or allow it in **System Settings → Privacy & Security**. Windows builds are unsigned, so SmartScreen may show a warning.
 
 ### Automatic updates
 
-Pipit Mail checks for stable releases after launch (at most once every 24 hours by default), downloads new update packages in the background by default, and verifies their signatures. In **Update Details**, you can control **Check for Updates Automatically** and **Download Updates Automatically**. Once a package is downloaded and verified, the update is prepared in the background, and **Restart to Update** simply relaunches Pipit Mail into the new version without installing it again. Restarting still saves drafts and held sends first, so unsaved work is not lost.
+PipitMail checks for stable releases after launch (at most once every 24 hours by default), downloads new update packages in the background by default, and verifies their signatures. In **Update Details**, you can control **Check for Updates Automatically** and **Download Updates Automatically**. Once a package is downloaded and verified, the update is prepared in the background, and **Restart to Update** simply relaunches PipitMail into the new version without installing it again. Restarting still saves drafts and held sends first, so unsaved work is not lost.
 
 <details>
 <summary><strong>Account setup guide (Gmail, Outlook, QQ, NetEase, iCloud, Custom IMAP)</strong></summary>
@@ -104,9 +106,9 @@ Pipit Mail checks for stable releases after launch (at most once every 24 hours 
 <br />
 
 1. Click **Add Account** in the sidebar or Settings, enter your email address, and choose **Continue**.
-2. Review the detected IMAP/SMTP settings and sign-in method. Pipit Mail verifies both connections before saving the account.
+2. Review the detected IMAP/SMTP settings and sign-in method. PipitMail verifies both connections before saving the account.
 
-For custom domains, Pipit Mail probes DNS SRV records and standard mail hostnames automatically (or choose **Manual Setup** to enter hostnames, ports, TLS/STARTTLS, and custom login names directly). Confirm any discovered server outside your domain before proceeding.
+For custom domains, PipitMail probes DNS SRV records and standard mail hostnames automatically (or choose **Manual Setup** to enter hostnames, ports, TLS/STARTTLS, and custom login names directly). Confirm any discovered server outside your domain before proceeding.
 
 - **Gmail & Google Workspace** — Browser OAuth by default, or an App Password when 2-Step Verification is enabled. Workspace admins control IMAP and OAuth access. ([App Passwords](https://support.google.com/accounts/answer/185833?hl=en) · [Workspace IMAP](https://support.google.com/a/answer/105694?hl=en))
 - **Outlook.com & Microsoft 365** — Browser OAuth. Enable IMAP in Outlook.com settings for personal accounts; Microsoft 365 work/school mailboxes require administrator-enabled IMAP and authenticated SMTP. ([Outlook.com IMAP](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com) · [Exchange SMTP AUTH](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission))
@@ -133,6 +135,8 @@ For custom domains, Pipit Mail probes DNS SRV records and standard mail hostname
 Requires **Node.js 22.12+**, **stable Rust**, and the [Tauri v2 platform prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
+git clone https://github.com/WoChen5770/PipitMail.git
+cd PipitMail
 npm ci
 npm run tauri dev
 ```
@@ -146,6 +150,8 @@ npm run tauri dev
 Run Rust tests with `cargo test -p pipit-core`.
 
 Releases are built by `.github/workflows/release.yml` when a `v*` tag is pushed. Configure the `TAURI_SIGNING_PRIVATE_KEY` repository secret (and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) before publishing; the workflow creates signed updater artifacts for each platform and publishes the GitHub Release only after `latest.json` contains every platform entry. Updater signing (Minisign) is separate from Windows/macOS installer code signing.
+
+The updater manifest is hosted at `https://github.com/WoChen5770/PipitMail/releases/latest/download/latest.json`. Publishing requires the exact `PipitMail_<version>_<architecture>` assets and their signatures; signed macOS updater archives retain the `.app.tar.gz` format.
 
 <br />
 
@@ -163,11 +169,11 @@ See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for the full signing proces
 
 ## Star History
 
-<a href="https://www.star-history.com/#WoChen5770/Pipit-Mail&Date">
+<a href="https://www.star-history.com/#WoChen5770/PipitMail&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=WoChen5770/Pipit-Mail&type=Date" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WoChen5770/PipitMail&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=WoChen5770/PipitMail&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=WoChen5770/PipitMail&type=Date" width="100%" />
   </picture>
 </a>
 
@@ -175,8 +181,8 @@ See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for the full signing proces
 
 ## Contributors & License
 
-<a href="https://github.com/WoChen5770/Pipit-Mail/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=WoChen5770/Pipit-Mail" alt="Contributors" />
+<a href="https://github.com/WoChen5770/PipitMail/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=WoChen5770/PipitMail" alt="Contributors" />
 </a>
 
-Pipit Mail is open-source software licensed under the [GNU General Public License v3.0](LICENSE).
+PipitMail is open-source software licensed under the [GNU General Public License v3.0](LICENSE).

@@ -1217,8 +1217,8 @@ fn acquire_process_lock(path: &Path) -> Result<DirectoryLock> {
     directory.acquire_lock(&lock).map_err(|_| {
         CoreError::Storage(
             i18n::pick(
-                "搜索索引正在由另一个 Pipit Mail 进程使用",
-                "The search index is in use by another Pipit Mail process",
+                "搜索索引正在由另一个 PipitMail 进程使用",
+                "The search index is in use by another PipitMail process",
             )
             .into(),
         )
@@ -1284,8 +1284,8 @@ fn search_error(error: TantivyError) -> CoreError {
     if matches!(error, TantivyError::LockFailure(_, _)) {
         CoreError::Storage(
             i18n::pick(
-                "搜索索引正在由另一个 Pipit Mail 进程使用",
-                "The search index is in use by another Pipit Mail process",
+                "搜索索引正在由另一个 PipitMail 进程使用",
+                "The search index is in use by another PipitMail process",
             )
             .into(),
         )

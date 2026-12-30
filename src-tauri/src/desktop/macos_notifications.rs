@@ -23,9 +23,9 @@ pub(super) const TODO_PREFIX: &str = "pipit:todo:";
 pub(super) const TEST_ID: &str = "pipit:test";
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(60);
-const PERMISSION_DISABLED_ZH: &str = "请在 macOS 系统设置的「通知」里允许 Pipit Mail 发送通知。";
+const PERMISSION_DISABLED_ZH: &str = "请在 macOS 系统设置的「通知」里允许 PipitMail 发送通知。";
 const PERMISSION_DISABLED_EN: &str =
-    "Allow Pipit Mail to send notifications in macOS System Settings.";
+    "Allow PipitMail to send notifications in macOS System Settings.";
 
 pub(super) fn is_permission_disabled(error: &str) -> bool {
     matches!(error, PERMISSION_DISABLED_ZH | PERMISSION_DISABLED_EN)
@@ -184,7 +184,7 @@ pub(super) async fn send(
 pub(super) async fn authorize(app: &AppHandle) -> Result<bool, String> {
     let state = app.try_state::<NativeNotifications>().ok_or_else(|| {
         i18n::pick(
-            "请从已打包的 macOS 版 Pipit Mail 测试系统通知。",
+            "请从已打包的 macOS 版 PipitMail 测试系统通知。",
             "Test system notifications from the packaged macOS app.",
         )
     })?;
