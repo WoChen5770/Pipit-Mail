@@ -37,7 +37,7 @@ interface AppStore {
   preferences: Preferences;
   error: string | null;
   settingsOpen: boolean;
-  settingsMailPage: "summary" | null;
+  settingsMailPage: "models" | "translation" | "summary" | null;
   accounts: Account[];
   aliases: AccountAlias[];
   accountForm: "new" | Account | null;
@@ -45,7 +45,7 @@ interface AppStore {
   refreshAccounts: () => Promise<void>;
   setBootstrap: (bootstrap: Bootstrap) => void;
   setError: (error: string | null) => void;
-  setSettingsOpen: (open: boolean, page?: "summary") => void;
+  setSettingsOpen: (open: boolean, page?: "models" | "translation" | "summary") => void;
   updatePreferences: (patch: Partial<Preferences>) => Promise<void>;
 }
 

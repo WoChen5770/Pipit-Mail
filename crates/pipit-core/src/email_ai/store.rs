@@ -55,7 +55,7 @@ struct StoredSettings {
     #[serde(default)]
     custom_rules: Vec<PrivacyRule>,
     providers: Vec<StoredProvider>,
-    #[serde(default)]
+    #[serde(default = "default_legacy_translation_service")]
     translation_service: TranslationService,
     #[serde(default)]
     azure_translation: Option<StoredTranslationProvider>,
@@ -88,7 +88,7 @@ impl Default for StoredSettings {
             privacy_mode: default_privacy_mode(),
             custom_rules: vec![],
             providers: vec![],
-            translation_service: TranslationService::AiModel,
+            translation_service: TranslationService::Microsoft,
             azure_translation: None,
             deepl_translation: None,
             translation_enabled: false,
@@ -390,6 +390,11 @@ pub(super) struct SettingsStore {
     secrets: Arc<dyn SecretStore>,
     current: Mutex<StoredSettings>,
     changed: watch::Sender<()>,
+}
+
+fn default_legacy_translation_service() -> TranslationService {
+    // Older config files predating this field used the active AI model for translation.
+    TranslationService::AiModel
 }
 
 impl SettingsStore {

@@ -54,7 +54,7 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
   onSaved: (settings: EmailAiSettings) => void;
   onClose: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, formatNumber, plural } = useI18n();
   const initial = providerDraft(provider);
   const [draft, setDraft] = useState<EditorDraft>(() => ({
     ...initial, models: initial.models.map((entry, rowId) => ({ ...entry, rowId })),
@@ -72,6 +72,14 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
   const catalogLoading = catalog?.status === "loading";
   const catalogModels = catalog?.status === "ready" ? catalog.models : [];
   const rowsByModel = new Map(draft.models.map((row) => [row.model, row]));
+  const selectedCatalogCount = catalogModels.filter((model) => rowsByModel.has(model)).length;
+  const modelPickerLabel = catalogLoading
+    ? t("emailAi.fetchingModels")
+    : catalogModels.length === 0
+      ? (catalog?.status === "ready" ? t("emailAi.emptyModels") : t("emailAi.fetchModelsFirst"))
+      : selectedCatalogCount > 0
+        ? plural(selectedCatalogCount, "emailAi.selectedModelsCountOne", "emailAi.selectedModelsCount", { count: formatNumber(selectedCatalogCount) })
+        : t("emailAi.selectModels");
   const destination = normalizedEndpoint(draft.endpoint);
   const savedDestination = provider && normalizedEndpoint(provider.endpoint);
   const keptKey = draft.credential.mode === "keep";
@@ -248,8 +256,8 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
             </div>
             <Dropdown.Root>
               <Dropdown.Trigger id={`${id}-model-picker`} type="button" className="field-input select-trigger"
-                disabled={busy || catalogModels.length === 0}>
-                <span className="select-trigger-label">{t("emailAi.selectModels")}</span>
+                disabled={busy || catalogModels.length === 0} data-placeholder={catalogModels.length === 0 || selectedCatalogCount === 0 ? "true" : undefined}>
+                <span className="select-trigger-label">{modelPickerLabel}</span>
                 <ChevronDown size={14} className="select-trigger-chevron" aria-hidden="true" />
               </Dropdown.Trigger>
               <Dropdown.Portal>
@@ -280,14 +288,15 @@ export function EmailAiProviderEditor({ provider, currentModel, usesModelForTran
               </label>
               {draft.models.map((row) => {
                 const label = row.model;
-                return <div className="email-ai-draft-row" key={row.rowId}>
-                  <code className="email-ai-draft-model-name">{label}</code>
+                const isSelected = selectedRow?.rowId === row.rowId;
+                return <div className={"email-ai-draft-row" + (isSelected ? " is-selected" : "")} key={row.rowId}>
+                  <label className="email-ai-model-choice email-ai-draft-choice">
+                    <input name={`${id}-draft-choice`} type="radio" value={row.rowId} aria-label={t("emailAi.chooseModel", { label })}
+                      checked={isSelected} onChange={() => selectRow(row.rowId)} />
+                    <code className="email-ai-model-pill email-ai-draft-model-name">{label}</code>
+                    {isSelected && <span className="email-ai-selected-label" aria-hidden="true">{t("emailAi.selected")}</span>}
+                  </label>
                   <div className="email-ai-actions">
-                    <label className="email-ai-model-choice">
-                      <input name={`${id}-draft-choice`} type="radio" value={row.rowId} aria-label={t("emailAi.chooseModel", { label })}
-                        checked={selectedRow?.rowId === row.rowId} onChange={() => selectRow(row.rowId)} />
-                      <span>{selectedRow?.rowId === row.rowId ? t("emailAi.selected") : t("emailAi.select")}</span>
-                    </label>
                     <Button type="button" size="sm" variant="outline" aria-label={t("emailAi.testModel", { label })} onClick={() => void submit(row)}>
                       {pending === row.rowId ? t("emailAi.testing") : t("emailAi.test")}
                     </Button>

@@ -153,6 +153,8 @@ async fn translation_protects_table_password_and_multinode_private_key_and_resto
         reply_service(|request| completion(&model_input(request).to_string())).await;
     ai.save_provider(draft(None, &endpoint, CredentialUpdate::Remove))
         .unwrap();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let settings = ai.select_features(selection(true, false)).unwrap();
     let result = ai
         .generate(
@@ -224,6 +226,8 @@ async fn translation_rejects_changed_placeholders_before_emitting_edits() {
     .await;
     ai.save_provider(draft(None, &endpoint, CredentialUpdate::Remove))
         .unwrap();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let settings = ai.select_features(selection(true, false)).unwrap();
     let mut updates = 0;
     let result = ai
@@ -267,6 +271,8 @@ async fn privacy_toggle_discards_inflight_translation_and_summary() {
         )
         .await;
         ai.save_provider(draft(None, &endpoint, CredentialUpdate::Remove))
+            .unwrap();
+        ai.select_translation_service(TranslationService::AiModel)
             .unwrap();
         let settings = ai.select_features(selection(true, true)).unwrap();
         let version = if action == EmailAiAction::Translate {

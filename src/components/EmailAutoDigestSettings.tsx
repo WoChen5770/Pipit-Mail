@@ -1,11 +1,10 @@
-import type { MessageKey } from "../lib/i18n/types";
 import { useI18n } from "../lib/i18n";
-import { useEffect, useId, useState } from "react";
-import { useAppStore } from "../lib/app-state";
+import { useEffect, useState } from "react";
 import { dateRangeError, todayRange } from "../lib/email-ai-summary";
 import { useEmailAiStore } from "../lib/email-ai-store";
 import { command, onCoreEvent } from "../lib/ipc";
-import type { AutoDigestPreview, AutoDigestScope, AutoDigestSelection, DigestDateRange, ReaderContent } from "../lib/types";
+import type { AutoDigestPreview, AutoDigestScope, AutoDigestSelection, DigestDateRange } from "../lib/types";
+import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Select } from "./ui/select";
@@ -17,10 +16,6 @@ const scopes = [
   { value: "7", label: "emailAi.lastSeven" },
   { value: "date_range", label: "summary.customRange" },
 ] as const;
-const readerOptions: { value: ReaderContent; label: MessageKey }[] = [
-  { value: "summary", label: "emailAi.readerSummary" },
-  { value: "body", label: "emailAi.readerBody" },
-];
 
 export function DigestDateInputs({ range, onChange, disabled }: {
   range: DigestDateRange;
@@ -39,8 +34,6 @@ export function DigestDateInputs({ range, onChange, disabled }: {
 export function EmailAutoDigestSettings({ disabled, canEnable }: { disabled: boolean; canEnable: boolean }) {
   const { t, language, formatNumber } = useI18n();
   const { settings, accept, refresh } = useEmailAiStore();
-  const readerContent = useAppStore((state) => state.preferences.reader_default_content);
-  const readerContentLabelId = useId();
   const savedScope = settings.auto_digest_scope;
   const savedEnabled = settings.auto_digest_enabled;
   const [draft, setDraft] = useState<AutoDigestSelection | null>(null);
@@ -96,7 +89,17 @@ export function EmailAutoDigestSettings({ disabled, canEnable }: { disabled: boo
     finally { setBusy(false); }
   };
 
-  return <section className="settings-card settings-card-padded email-auto-digest" aria-label={t("emailAi.automatic")}>
+  const showDetails = Boolean(
+    (enabled && scope.type === "date_range")
+    || (enabled && scope.type !== "new_only")
+    || !canEnable
+    || (enabled && validation)
+    || previewScope
+    || (savedEnabled && settings.auto_digest_error)
+    || notice,
+  );
+
+  return <section className="settings-card email-auto-digest" aria-label={t("emailAi.automatic")}>
     <label className="settings-toggle">
       <span><strong>{t("emailAi.automatic")}</strong><small>{t("emailAi.automaticHint")}</small></span>
       <input type="checkbox" role="switch" checked={enabled} disabled={disabled || busy || !canEnable}
@@ -106,17 +109,6 @@ export function EmailAutoDigestSettings({ disabled, canEnable }: { disabled: boo
           else setDraft(null);
         }} />
     </label>
-    <div className="settings-field-row email-reader-default">
-      <strong id={readerContentLabelId}>{t("emailAi.readerDefault")}</strong>
-      <div className="email-ai-actions" role="radiogroup" aria-labelledby={readerContentLabelId}>
-        {readerOptions.map(({ value, label }) => <label key={value} className="email-ai-model-choice">
-          <input type="radio" name={readerContentLabelId} value={value} checked={readerContent === value} onChange={() => {
-            const { updatePreferences } = useAppStore.getState();
-            void updatePreferences({ reader_default_content: value }).catch(() => {});
-          }} />{t(label)}
-        </label>)}
-      </div>
-    </div>
     <div className="settings-field-row">
       <strong>{t("emailAi.automaticScope")}</strong>
       <Select className="settings-select" ariaLabel={t("emailAi.automaticScope")} align="end"
@@ -124,31 +116,33 @@ export function EmailAutoDigestSettings({ disabled, canEnable }: { disabled: boo
         onValueChange={(value) => choose(value === "new_only" ? { type: "new_only" }
           : value === "date_range" ? todayRange() : { type: "recent_days", days: Number(value) as 1 | 3 | 7 })} />
     </div>
-    {enabled && scope.type === "date_range" && <DigestDateInputs range={scope} onChange={choose} disabled={disabled || busy} />}
-    {enabled && scope.type !== "new_only" && <p className="settings-help">{t("emailAi.automaticFuture")}</p>}
-    {!canEnable && <p className="settings-help">{t("emailAi.automaticNeedsModel")}</p>}
-    {enabled && validation && <p className="email-ai-notice" role="alert">{validation}</p>}
-    {previewScope && <div className="email-auto-digest-preview">
-      {!validation && (currentPreview?.error ? <p role="alert" className="settings-help">{currentPreview.error}
-        <button type="button" className="privacy-link ml-2" onClick={() => { setPreview(null); setPreviewRetry((value) => value + 1); }}>{t("drafts.retryPreview")}</button>
-      </p> : <p role="status" className="settings-help">{currentPreview?.data
-        ? t("emailAi.estimate", { pending: formatNumber(currentPreview.data.pending), withoutBody: formatNumber(currentPreview.data.without_body) }) : t("emailAi.estimating")}</p>)}
-      <p className="settings-help"><strong>{t("emailAi.historicalCost")}</strong> {t("emailAi.confirmBackground")}</p>
-      <div className="email-ai-actions">
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setDraft(null)}>{t("common.cancel")}</Button>
-        <Button type="button" size="sm" disabled={disabled || busy || Boolean(validation) || !currentPreview?.data}
-          onClick={() => void update({ enabled: true, scope: previewScope, confirmed: true })}>{t("emailAi.confirmApply")}</Button>
-      </div>
+    {showDetails && <div className="email-auto-digest-details">
+      {enabled && scope.type === "date_range" && <DigestDateInputs range={scope} onChange={choose} disabled={disabled || busy} />}
+      {enabled && scope.type !== "new_only" && <p className="settings-help">{t("emailAi.automaticFuture")}</p>}
+      {!canEnable && <p className="settings-help">{t("emailAi.automaticNeedsModel")}</p>}
+      {enabled && validation && <p className="email-ai-notice" role="alert">{validation}</p>}
+      {previewScope && <div className="email-auto-digest-preview">
+        {!validation && (currentPreview?.error ? <p role="alert" className="settings-help">{currentPreview.error}
+          <button type="button" className="privacy-link ml-2" onClick={() => { setPreview(null); setPreviewRetry((value) => value + 1); }}>{t("drafts.retryPreview")}</button>
+        </p> : <p role="status" className="settings-help">{currentPreview?.data
+          ? t("emailAi.estimate", { pending: formatNumber(currentPreview.data.pending), withoutBody: formatNumber(currentPreview.data.without_body) }) : t("emailAi.estimating")}</p>)}
+        <p className="settings-help"><strong>{t("emailAi.historicalCost")}</strong> {t("emailAi.confirmBackground")}</p>
+        <div className="email-ai-actions">
+          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setDraft(null)}>{t("common.cancel")}</Button>
+          <Button type="button" size="sm" disabled={disabled || busy || Boolean(validation) || !currentPreview?.data}
+            onClick={() => void update({ enabled: true, scope: previewScope, confirmed: true })}>{t("emailAi.confirmApply")}</Button>
+        </div>
+      </div>}
+      {savedEnabled && settings.auto_digest_error && <div className="email-ai-notice email-auto-digest-error">
+        <p role="alert">{t("emailAi.automaticPaused")} {settings.auto_digest_error}</p>
+        <Button type="button" size="sm" variant="outline" disabled={disabled || busy} onClick={() => void resume()}>{t("emailAi.resumeAutomatic")}</Button>
+      </div>}
+      {notice && <p className="email-ai-notice" role="alert">{notice}</p>}
     </div>}
-    {savedEnabled && settings.auto_digest_error && <div className="email-ai-notice">
-      <p role="alert">{t("emailAi.automaticPaused")} {settings.auto_digest_error}</p>
-      <Button type="button" size="sm" variant="outline" disabled={disabled || busy} onClick={() => void resume()}>{t("emailAi.resumeAutomatic")}</Button>
-    </div>}
-    {notice && <p className="email-ai-notice" role="alert">{notice}</p>}
   </section>;
 }
 
-export function EmailDigestCacheSettings({ disabled }: { disabled: boolean }) {
+export function EmailDigestCacheSettings({ disabled, className }: { disabled: boolean; className?: string }) {
   const { t, formatNumber, plural } = useI18n();
   const [count, setCount] = useState<number | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -183,18 +177,23 @@ export function EmailDigestCacheSettings({ disabled }: { disabled: boolean }) {
       setBusy(false);
     }
   };
-  return <section className="settings-card" aria-label={t("emailAi.digestCache")}>
+  return <section className={cn("settings-card", className)} aria-label={t("emailAi.digestCache")}>
     <div className="settings-field-row">
-      <span><small>{count === null ? t("emailAi.readingCache") : plural(count, "emailAi.cachedCountOne", "emailAi.cachedCount", { count: formatNumber(count) })}</small></span>
+      <span>
+        <strong>{t("emailAi.digestCache")}</strong>
+        <small>{count === null ? t("emailAi.readingCache") : plural(count, "emailAi.cachedCountOne", "emailAi.cachedCount", { count: formatNumber(count) })}</small>
+      </span>
       <Button type="button" variant="outline" size="sm" disabled={disabled || !count} onClick={() => setConfirming(true)}>{t("emailAi.clearCache")}</Button>
     </div>
-    {!confirming && error && <p role="alert" className="email-ai-notice px-3.5 pb-3">{error}</p>}
+    {!confirming && error && <p role="alert" className="email-ai-notice px-4 pb-3">{error}</p>}
     {confirming && <Dialog open onOpenChange={(open) => { if (!open && !busy) setConfirming(false); }}
       title={t("emailAi.clearCache")} description={plural(count ?? 0, "emailAi.confirmCacheOne", "emailAi.confirmCache", { count: formatNumber(count ?? 0) })}>
-      {error && <p role="alert" className="email-ai-notice">{error}</p>}
-      <div className="email-ai-form-actions">
-        <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirming(false)}>{t("common.cancel")}</Button>
-        <Button type="button" variant="destructive" disabled={busy} onClick={() => void clear()}>{t("emailAi.confirmClearCache")}</Button>
+      <div className="email-ai-confirm-dialog">
+        {error && <p role="alert" className="email-ai-notice">{error}</p>}
+        <div className="email-ai-form-actions">
+          <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirming(false)}>{t("common.cancel")}</Button>
+          <Button type="button" variant="destructive" disabled={busy} onClick={() => void clear()}>{t("emailAi.confirmClearCache")}</Button>
+        </div>
       </div>
     </Dialog>}
   </section>;

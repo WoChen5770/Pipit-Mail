@@ -76,7 +76,7 @@ export function EmailAiTranslationStatus({ result, retry, close }: {
   return <div className="reader-translation-status">
     <span role="alert">{result.error}</span>
     {result.retryable && <button type="button" className="privacy-link" onClick={retry}>{t("common.retry")}</button>}
-    <button type="button" className="privacy-link" onClick={() => openSettings(true)}>{t("summary.openSettings")}</button>
+    <button type="button" className="privacy-link" onClick={() => openSettings(true, "translation")}>{t("summary.openSettings")}</button>
     <button type="button" className="reader-tb-btn reader-tb-icon ml-auto" aria-label={t("summary.closeTranslation")} onClick={close}><X size={13} /></button>
   </div>;
 }

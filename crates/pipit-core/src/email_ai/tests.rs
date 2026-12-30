@@ -119,12 +119,72 @@ fn defaults_are_disabled_and_do_not_write_a_file() {
     let (temp, secrets, ai) = fixture();
     let config = ai.settings().unwrap();
     assert!(config.providers.is_empty());
+    assert_eq!(config.translation_service, TranslationService::Microsoft);
     assert!(!config.translation_enabled);
     assert!(!config.summarization_enabled);
     assert_eq!(config.target_language, TargetLanguage::SimplifiedChinese);
     assert!(!temp.path().join(SETTINGS_FILE).exists());
+    let enabled = ai.select_features(selection(true, false)).unwrap();
+    assert!(enabled.translation_enabled);
+    assert_eq!(enabled.translation_service, TranslationService::Microsoft);
     let reopened = EmailAi::open(temp.path().join(SETTINGS_FILE), secrets).unwrap();
-    assert!(!reopened.settings().unwrap().translation_enabled);
+    let restored = reopened.settings().unwrap();
+    assert_eq!(restored.translation_service, TranslationService::Microsoft);
+    assert!(restored.translation_enabled);
+}
+
+#[test]
+fn legacy_settings_without_translation_service_keep_ai_model() {
+    let (temp, secrets, ai) = fixture();
+    ai.save_provider(draft(
+        None,
+        "https://example.com/v1",
+        CredentialUpdate::Remove,
+    ))
+    .unwrap();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
+    ai.select_features(selection(true, true)).unwrap();
+    let path = temp.path().join(SETTINGS_FILE);
+    let mut legacy: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    legacy.as_table_mut().unwrap().remove("translation_service");
+    fs::write(&path, toml::to_string_pretty(&legacy).unwrap()).unwrap();
+
+    let reopened = EmailAi::open(path, secrets).unwrap();
+    let restored = reopened.settings().unwrap();
+    assert_eq!(restored.translation_service, TranslationService::AiModel);
+    assert!(restored.translation_enabled && restored.summarization_enabled);
+    let cleared = reopened.select_model(None).unwrap();
+    assert_eq!(cleared.translation_service, TranslationService::AiModel);
+    assert!(!cleared.translation_enabled && !cleared.summarization_enabled);
+}
+
+#[test]
+fn clearing_or_deleting_model_preserves_builtin_translation_service() {
+    let (_temp, _, ai) = fixture();
+    let id = ai
+        .save_provider(draft(
+            None,
+            "https://example.com/v1",
+            CredentialUpdate::Remove,
+        ))
+        .unwrap()
+        .providers[0]
+        .id
+        .clone();
+    let active = ai.select_features(selection(true, true)).unwrap();
+    assert_eq!(active.translation_service, TranslationService::Microsoft);
+    let cleared = ai.select_model(None).unwrap();
+    assert!(cleared.translation_enabled);
+    assert!(!cleared.summarization_enabled);
+    assert_eq!(cleared.translation_service, TranslationService::Microsoft);
+
+    ai.select_model(Some((&id, SAMPLE_MODEL))).unwrap();
+    ai.select_features(selection(true, true)).unwrap();
+    let deleted = ai.delete_provider(&id).unwrap();
+    assert!(deleted.translation_enabled);
+    assert!(!deleted.summarization_enabled);
+    assert_eq!(deleted.translation_service, TranslationService::Microsoft);
 }
 
 #[test]
@@ -277,6 +337,8 @@ fn configurations_and_selections_survive_restart_and_never_expose_keys() {
         selected_model(&available),
         Some((available.providers[1].id.as_str(), SAMPLE_MODEL))
     );
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let saved = ai.select_features(selection(true, true)).unwrap();
     let file = fs::read_to_string(temp.path().join(SETTINGS_FILE)).unwrap();
     assert!(file.contains("credential_ref"));
@@ -386,6 +448,8 @@ fn assert_no_selection_rejects_features(ai: &EmailAi) {
 #[test]
 fn features_require_a_selected_model() {
     let (_temp, _, ai) = fixture();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     assert_no_selection_rejects_features(&ai);
     let mut empty = draft(None, "https://empty.example", CredentialUpdate::Remove);
     empty.models.clear();
@@ -437,6 +501,8 @@ fn features_require_a_selected_model() {
 #[test]
 fn clearing_the_selected_model_turns_features_off_until_explicitly_reselected_and_enabled() {
     let (temp, secrets, ai) = fixture();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let endpoint = "https://example.com/v1";
     let saved = ai
         .save_provider(draft(None, endpoint, CredentialUpdate::Remove))
@@ -503,6 +569,8 @@ fn opening_current_settings_rejects_multiple_selections() {
 #[test]
 fn legacy_provider_flags_preserve_the_selection_and_make_all_models_available() {
     let (temp, secrets, ai) = fixture();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     ai.save_provider(draft(None, "https://first.example", key("first-key")))
         .unwrap();
     let mut second = draft(None, "https://second.example", key("second-key"));
@@ -657,11 +725,14 @@ fn cleanup_failure_is_visible_and_can_be_retried_after_restart() {
         .providers[0]
         .id
         .clone();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     ai.select_features(selection(true, true)).unwrap();
     secrets.fail_delete.store(true, Ordering::SeqCst);
     let saved = ai.delete_provider(&id).unwrap();
     assert_eq!(saved.cleanup_pending, 1);
     assert!(!saved.translation_enabled && !saved.summarization_enabled);
+    assert_eq!(saved.translation_service, TranslationService::AiModel);
     let restarted = EmailAi::open(path, secrets.clone()).unwrap();
     assert_eq!(restarted.retry_cleanup().unwrap().cleanup_pending, 1);
     secrets.fail_delete.store(false, Ordering::SeqCst);
@@ -681,6 +752,8 @@ fn failure_after_storing_a_new_key_preserves_the_old_route_and_key() {
         .providers[0]
         .id
         .clone();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let original = ai.select_features(selection(true, true)).unwrap();
     *secrets.sabotage_commit.lock().unwrap() = Some(path.clone());
     let error: IpcError = ai
@@ -769,6 +842,8 @@ fn language_and_shared_model_changes_invalidate_both_actions() {
         .providers[0]
         .id
         .clone();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let first = ai.select_features(selection(true, true)).unwrap();
     let mut choices = selection(true, true);
     choices.target_language = TargetLanguage::English;
@@ -809,6 +884,8 @@ fn a_model_selection_switches_within_and_across_providers_in_one_update() {
     let mut second = draft(None, "https://second.example/v1", key("second-key"));
     second.models = vec![member(SAMPLE_MODEL, false), member("second-large", false)];
     let second_id = ai.save_provider(second).unwrap().providers[1].id.clone();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let mut current = ai.select_features(selection(true, true)).unwrap();
     assert_action_routes(&ai, &current, &first_id, SAMPLE_MODEL, None);
 
@@ -845,6 +922,8 @@ fn an_editor_save_switches_the_selection_or_preserves_another_providers_choice()
         .providers[0]
         .id
         .clone();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let initial = ai.select_features(selection(false, true)).unwrap();
     let mut second = draft(None, second_endpoint, key("second-key"));
     second.models[0].enabled = false;
@@ -905,6 +984,8 @@ fn a_draft_with_two_selected_models_is_rejected_before_committing_settings_or_cr
         .save_provider(draft(None, endpoint, key("original-key")))
         .unwrap();
     let id = &saved.providers[0].id;
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let active = ai.select_features(selection(true, true)).unwrap();
     let path = temp.path().join(SETTINGS_FILE);
     let original_file = fs::read(&path).unwrap();
@@ -1578,6 +1659,8 @@ async fn translation_uses_one_provider_model_and_key_for_every_batch() {
         member("disabled", false),
     ];
     let selected_id = ai.save_provider(second).unwrap().providers[1].id.clone();
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let config = ai.select_features(selection(true, false)).unwrap();
     let (release_second, second_gate) = oneshot::channel();
     let server = tokio::spawn(async move {
@@ -2084,6 +2167,8 @@ async fn email_actions_send_only_original_mail_to_the_selected_model() {
     }
     let mut choices = selection(true, true);
     choices.target_language = TargetLanguage::English;
+    ai.select_translation_service(TranslationService::AiModel)
+        .unwrap();
     let config = ai.select_features(choices).unwrap();
     mail.read_message(&id, false, "pipit-cid://").await.unwrap();
     assert!(
@@ -2232,6 +2317,8 @@ async fn a_failed_mail_action_contacts_only_the_selected_provider() {
             selected_model(&saved),
             Some((saved.providers[1].id.as_str(), SAMPLE_MODEL))
         );
+        ai.select_translation_service(TranslationService::AiModel)
+            .unwrap();
         let active = ai.select_features(selection(true, true)).unwrap();
         let version = action_version(&active, action);
         let error: IpcError = ai
@@ -2283,6 +2370,8 @@ async fn switching_providers_rejects_in_flight_results_and_allows_a_fresh_reques
         let new_id = ai.save_provider(new_provider).unwrap().providers[1]
             .id
             .clone();
+        ai.select_translation_service(TranslationService::AiModel)
+            .unwrap();
         let active = ai.select_features(selection(true, true)).unwrap();
         let old_version = action_version(&active, action);
         let running = {

@@ -1,6 +1,6 @@
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/i18n/types";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { BellRing, Bot, Check, FileText, Filter, Languages, Mail, Palette, PenLine, User, X } from "lucide-react";
 import { Dialog } from "./ui/dialog";
@@ -87,19 +87,49 @@ export function Settings() {
     appVersion: state.bootstrap?.version,
   })));
   const [tab, setTab] = useState<Tab>("appearance");
+  const [scrollTarget, setScrollTarget] = useState<{ page: EmailAiSettingsPage; section: "privacy"; nonce: number } | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const scrollNonce = useRef(0);
   useEffect(() => {
     if (settingsMailPage) setTab(settingsMailPage);
   }, [settingsMailPage]);
   const emailPage = tab === "models" || tab === "translation" || tab === "summary" ? tab : null;
+  const resetContentScroll = useCallback(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, []);
+  const clearScrollTarget = useCallback(() => {
+    setScrollTarget(null);
+  }, []);
   const update = (patch: Partial<Preferences>) => { void updatePreferences(patch).catch(() => {}); };
   const setUnifiedViewVisible = (id: UnifiedView, visible: boolean) => {
     const hidden = useAppStore.getState().preferences.hidden_unified_views;
     update({ hidden_unified_views: visible ? hidden.filter((entry) => entry !== id) : hidden.includes(id) ? hidden : [...hidden, id] });
   };
-  const switchTab = (next: Tab) => {
-    if (next === tab) cancelPendingCrossfade("settings");
-    else crossfadeSurface("settings", () => setTab(next));
+  const switchTab = (next: Tab, keepScrollTarget = false) => {
+    if (!keepScrollTarget) setScrollTarget(null);
+    if (next === tab) {
+      cancelPendingCrossfade("settings");
+      if (!keepScrollTarget) resetContentScroll();
+    } else {
+      crossfadeSurface("settings", () => {
+        setTab(next);
+        if (!keepScrollTarget) resetContentScroll();
+      });
+    }
   };
+  const navigateEmailAi = useCallback((next: EmailAiSettingsPage, section?: "privacy") => {
+    if (section) setScrollTarget({ page: next, section, nonce: ++scrollNonce.current });
+    else setScrollTarget(null);
+    if (next === tab) {
+      cancelPendingCrossfade("settings");
+      if (!section) resetContentScroll();
+    } else {
+      crossfadeSurface("settings", () => {
+        setTab(next);
+        if (!section) resetContentScroll();
+      });
+    }
+  }, [tab, resetContentScroll]);
   return <Dialog open={settingsOpen} onOpenChange={(open) => {
     if (!open) cancelSurfaceCrossfade("settings");
     setSettingsOpen(open);
@@ -118,7 +148,7 @@ export function Settings() {
           <UpdateVersionButton version={appVersion ?? ""} />
         </div>
       </aside>
-      <div className="settings-content" data-crossfade-surface="settings">
+      <div ref={contentRef} className="settings-content" data-crossfade-surface="settings">
         {error && <div role="alert" className="mb-4 flex items-start gap-2 text-sm text-destructive">
           <p className="min-w-0 flex-1 break-words">{error}</p>
           <button type="button" aria-label={t("workspace.dismissNotice")} onClick={() => setError(null)}><X size={16} /></button>
@@ -234,7 +264,8 @@ export function Settings() {
         {tab === "accounts" && <AccountSettingsList />}
         {tab === "signatures" && <Signatures />}
         {tab === "rules" && <Rules />}
-        {emailPage && <EmailAiSettings page={emailPage} />}
+        {emailPage && <EmailAiSettings page={emailPage} onNavigate={navigateEmailAi}
+          scrollTarget={scrollTarget} onScrollTargetHandled={clearScrollTarget} onResetScroll={resetContentScroll} />}
         </div>
       </div>
     </div>

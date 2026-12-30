@@ -3211,15 +3211,56 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .settings-appearance .settings-unified-view-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .settings-appearance .settings-unified-view-options > .settings-toggle { min-height: 41px; padding: 6px 14px; }
 
-.email-ai-privacy-content { display: grid; gap: 10px; padding: 2px 16px 14px; }
-.email-ai-privacy-notice { display: flex; align-items: center; gap: 8px; }
+.email-ai-privacy-section { scroll-margin-top: 20px; }
+.email-ai-privacy-content {
+  display: grid;
+  gap: 12px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--settings-card-border);
+}
+.email-ai-privacy-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--settings-card-border);
+  border-radius: 8px;
+  background: var(--subtle-surface);
+}
 .email-ai-privacy-rules { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
+.email-ai-privacy-rules.is-disabled > strong { color: var(--muted-foreground); }
 .email-ai-privacy-rules textarea {
   width: 100%; min-width: 0; resize: vertical; padding: 8px 10px;
-  border: 1px solid var(--border); border-radius: 6px;
-  background: var(--background); color: var(--foreground); font: 13px/1.6 var(--font-mono, monospace);
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--background); color: var(--foreground); font: 12.5px/1.6 var(--font-mono, monospace);
+}
+.email-ai-privacy-rules textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  background: var(--subtle-surface);
 }
 .email-ai-privacy-rules textarea[aria-invalid="true"] { border-color: var(--destructive); }
+.email-ai-privacy-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 10px 12px 10px 16px;
+}
+.email-ai-privacy-strip-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 14rem;
+}
+.email-ai-privacy-strip-info > span { min-width: 0; }
+.email-ai-privacy-strip-info strong { display: block; font-size: 12.5px; font-weight: 580; color: var(--foreground); }
+.email-ai-privacy-strip-info small { display: block; margin-top: 1px; font-size: 12px; color: var(--muted-foreground); line-height: 1.4; }
+.email-ai-privacy-strip-icon { flex-shrink: 0; color: var(--muted-foreground); }
+.email-ai-privacy-strip-icon.is-on { color: var(--online-dot); }
 
 .settings-card {
   background: var(--settings-card-bg);
@@ -3380,10 +3421,13 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .email-ai-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .email-ai-settings, .email-ai-editor { min-width: 0; container-type: inline-size; overflow-wrap: anywhere; }
 .email-ai-settings > .settings-section-heading { flex-wrap: wrap; }
-.email-ai-provider-heading { flex-wrap: wrap; }
-.email-ai-settings > h3,
-.email-ai-providers > h3,
-.email-ai-providers > div:has(> h3) { margin-bottom: -8px; }
+.email-ai-subsection-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
 .email-ai-features .settings-field-row { flex-wrap: wrap; gap: 8px 16px; }
 .email-ai-features .settings-select { max-width: 100%; }
 .email-ai-feature-hint, .email-ai-provider-note, .email-ai-delete {
@@ -3414,10 +3458,65 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 .email-ai-section-bar h3, .email-ai-provider-tools > span { display: inline-flex; align-items: center; gap: 7px; }
 .email-ai-section-bar h4 { flex: 1 1 10ch; min-width: 0; }
-.email-ai-current-model { padding: 9px 16px; }
-.email-ai-current-model p { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-width: 0; flex: 1 1 10rem; margin: 0; font-size: 13px; }
+.email-ai-current-model { padding: 11px 16px; min-height: 50px; }
+.email-ai-current-model p { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; min-width: 0; flex: 1 1 10rem; margin: 0; font-size: 13px; }
 .email-ai-current-model strong { color: var(--foreground); font-size: 13px; font-weight: 580; flex-shrink: 0; }
-.email-ai-current-model span { color: var(--fg-secondary); min-width: 0; }
+.email-ai-current-model .email-ai-unconfigured-label { color: var(--muted-foreground); font-weight: 520; }
+.email-ai-current-model-value, .email-ai-model-summary-text {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  min-width: 0;
+  color: var(--fg-secondary);
+  font-size: 13px;
+}
+.email-ai-model-summary-value { justify-content: flex-end; gap: 6px 10px; }
+.email-ai-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--muted-foreground) 45%, var(--border));
+}
+.email-ai-status-dot.is-active {
+  background: var(--online-dot);
+  box-shadow: 0 0 0 3px var(--online-ring);
+}
+.email-ai-model-pill {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1.5px 7px;
+  border: 1px solid var(--pill-border);
+  border-radius: 6px;
+  background: var(--pill-bg);
+  color: var(--foreground);
+  font: 12px/1.45 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.email-ai-warning-text { color: var(--destructive); font-weight: 560; }
+.email-ai-empty-state {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 28px 20px;
+  text-align: center;
+}
+.email-ai-empty-state strong { font-size: 14px; font-weight: 620; color: var(--foreground); }
+.email-ai-empty-state .settings-help { max-width: 34ch; }
+.email-ai-empty-state > button { margin-top: 4px; }
+.email-ai-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid var(--tb-primary-border);
+  background: var(--tb-primary-bg);
+  color: var(--tb-primary-fg);
+}
 .email-ai-scheduling-row { flex-wrap: wrap; gap: 8px 16px; }
 .email-ai-scheduling-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .email-ai-scheduling-controls .email-ai-actions { gap: 4px 14px; }
@@ -3434,10 +3533,10 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .email-ai-endpoint, .email-ai-provider-tools > span { margin: 0; color: var(--muted-foreground); font-size: 12px; }
 .email-ai-no-key { flex-shrink: 0; padding: 1px 6px; border-radius: 999px; font-size: 11px; color: var(--muted-foreground); background: var(--pill-bg); }
 .email-ai-endpoint, .email-ai-model-row code { -webkit-user-select: text; user-select: text; }
-.email-ai-model-list { list-style: none; margin: 0; padding: 2px 16px; border-top: 1px solid var(--settings-card-border); }
-.email-ai-model-row { padding: 5px 0; }
+.email-ai-model-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--settings-card-border); }
+.email-ai-model-row { padding: 7px 16px; transition: background-color 0.14s ease; }
 .email-ai-model-row + .email-ai-model-row { border-top: 1px solid var(--settings-card-border); }
-.email-ai-model-row code { min-width: 0; font: 13px/1.5 var(--font-mono, monospace); }
+.email-ai-model-row.is-selected { background: color-mix(in srgb, var(--primary) 6%, transparent); }
 .email-ai-model-choice { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 30px; font-size: 13px; cursor: pointer; }
 .email-ai-model-row > .email-ai-model-choice { flex: 1 1 14ch; }
 .email-ai-model-choice input[type="radio"],
@@ -3495,8 +3594,15 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .email-ai-selected-label { flex: none; padding: 2px 6px; border-radius: 4px; color: var(--count-fg); background: var(--count-bg); font-size: 11px; }
 .email-ai-model-row > .email-ai-notice { flex-basis: 100%; }
 .email-ai-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.email-auto-digest > :is(.settings-toggle, .settings-field-row) { padding-inline: 0; }
+.email-auto-digest-details {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--settings-card-border);
+}
+.email-auto-digest-error { display: grid; justify-items: start; gap: 8px; }
 .email-reader-default { flex-wrap: wrap; gap: 4px 16px; }
+.email-reader-default.is-disabled > strong { opacity: 0.55; }
 .email-reader-default .email-ai-actions { gap: 4px 14px; }
 .email-ai-settings input[role="switch"]:disabled { opacity: 0.55; cursor: default; }
 .email-ai-delete { display: grid; gap: 8px; font-size: 13px; }
@@ -3504,28 +3610,102 @@ input[type="checkbox"] { accent-color: var(--primary); }
 .email-ai-notice[role="alert"] { color: var(--destructive); }
 .email-ai-provider > .email-ai-notice, .email-ai-features > .email-ai-notice { padding: 10px 16px; }
 
-/* The provider editor opens above the settings dialog and below select menus. */
-.dialog-overlay:has(+ .dialog-viewport .email-ai-editor) { z-index: 51; }
-.dialog-viewport:has(.email-ai-editor) { z-index: 52; grid-template-columns: minmax(0, 1fr); }
+/* Summary locked frosted overlay covering the right settings panel only. */
+.settings-content:has(.email-ai-summary-overlay) {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  z-index: 0;
+}
+.email-ai-summary-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  background: color-mix(in srgb, var(--reader) 78%, transparent);
+  backdrop-filter: blur(10px) saturate(1.08);
+  -webkit-backdrop-filter: blur(10px) saturate(1.08);
+}
+.email-ai-summary-overlay-top { padding: 18px 56px 12px 28px; }
+.email-ai-summary-overlay-inner { width: 100%; max-width: 720px; margin: 0 auto; }
+.email-ai-summary-cache-bar {
+  background: var(--settings-card-bg);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.07);
+}
+.email-ai-summary-cache-bar .settings-field-row { flex-wrap: wrap; gap: 8px 12px; }
+.email-ai-summary-overlay-center {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 12px 28px 36px;
+}
+.email-ai-summary-lock-card {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: min(100%, 390px);
+  padding: 28px 24px;
+  border: 1px solid var(--settings-card-border);
+  border-radius: 16px;
+  background: var(--settings-preset-bg);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.12);
+  text-align: center;
+}
+.email-ai-summary-lock-card h3 {
+  margin: 2px 0 0;
+  font-family: var(--heading-font);
+  font-size: 16px;
+  font-weight: 680;
+  color: var(--foreground);
+}
+.email-ai-summary-lock-card > button { margin-top: 6px; }
+
+/* The provider editor and confirmation dialogs open above the settings dialog and below select menus. */
+.dialog-overlay:has(+ .dialog-viewport :is(.email-ai-editor, .email-ai-confirm-dialog)) { z-index: 51; }
+.dialog-viewport:has(:is(.email-ai-editor, .email-ai-confirm-dialog)) { z-index: 52; grid-template-columns: minmax(0, 1fr); }
 .email-ai-editor { margin-top: 16px; }
 .email-ai-editor-fields { display: grid; gap: 18px; min-width: 0; margin: 0; border: 0; padding: 0; }
 .email-ai-field-group { gap: 6px; }
 .email-ai-editor .field-input[aria-invalid="true"] { border-color: var(--destructive); }
 .email-ai-draft-models, .email-ai-editor-footer { padding-top: 14px; border-top: 1px solid var(--settings-card-border); }
 .email-ai-draft-choices { display: grid; gap: 6px; }
-.email-ai-draft-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; }
-.email-ai-draft-model-name { font-size: 13px; overflow-wrap: anywhere; }
+.email-ai-draft-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.email-ai-draft-row.is-selected {
+  background: color-mix(in srgb, var(--primary) 6%, transparent);
+  border-color: color-mix(in srgb, var(--primary) 18%, var(--settings-card-border));
+}
+.email-ai-draft-choice { min-width: 0; }
+.email-ai-draft-model-name { overflow-wrap: anywhere; }
 .email-ai-draft-row .email-ai-notice { grid-column: 1 / -1; }
 .email-ai-editor form > .email-ai-notice { margin-top: 12px; }
 .email-ai-editor-footer { margin-top: 16px; justify-content: flex-end; }
 
 @container (max-width: 25rem) {
   .email-ai-draft-row { grid-template-columns: minmax(0, 1fr); }
-  .email-ai-draft-row + .email-ai-draft-row { border-top: 1px solid var(--settings-card-border); padding-top: 10px; }
+  .email-ai-draft-row + .email-ai-draft-row { border-top: 1px solid var(--settings-card-border); border-radius: 0; padding-top: 10px; }
   .email-ai-draft-row .email-ai-actions { justify-content: flex-end; }
   .email-ai-settings > .settings-card-padded,
   .email-ai-features > .settings-toggle, .email-ai-features > .settings-field-row,
-  .email-ai-feature-hint, .email-ai-current-model, .email-ai-provider-details, .email-ai-model-list, .email-ai-provider-note, .email-ai-delete { padding-inline: 12px; }
+  .email-ai-feature-hint, .email-ai-current-model, .email-ai-provider-details, .email-ai-model-row,
+  .email-ai-provider-note, .email-ai-delete, .email-ai-privacy-content, .email-ai-privacy-strip,
+  .email-auto-digest-details { padding-inline: 12px; }
+}
+@media (max-width: 760px) {
+  .email-ai-summary-overlay-top { padding: 16px 52px 12px 20px; }
+  .email-ai-summary-overlay-center { padding: 12px 20px 28px; }
 }
 @media (max-width: 560px) {
   .settings-layout:has(.email-ai-settings) { grid-template-columns: 76px minmax(0, 1fr); }
@@ -3535,6 +3715,8 @@ input[type="checkbox"] { accent-color: var(--primary); }
   .settings-layout:has(.email-ai-settings) .settings-nav-group > button { flex-direction: column; gap: 2px; height: auto; padding: 5px 2px; font-size: 11px; }
   .settings-layout:has(.email-ai-settings) .settings-nav-foot { flex-wrap: wrap; padding: 6px 2px; }
   .settings-layout:has(.email-ai-settings) .settings-content { padding: 20px 12px; }
+  .email-ai-summary-overlay-top { padding: 14px 50px 10px 12px; }
+  .email-ai-summary-overlay-center { padding: 10px 12px 24px; }
 }
 .account-settings-card {
   display: flex;
